@@ -22,6 +22,14 @@ those say when to *test*, not whether to leave.
 
 ## Protocol — run this silently
 
+For a user-authorized [local task card](references/task-card.md), compare the
+structured handoff independently with `python3 "$SKILL_DIR/scripts/guard.py"
+--root . --task-dir "$PRIVATE_SESSION_DIR" --json`. Use only the explicitly
+bound local directory. Never invent a recovery event, copy expected answers
+into observations or take a ready step as new authorization. With no verified
+event, use manual mode and leave automatic recovery unverified. Keep the
+original recall protocol below separate from this check.
+
 Do not dump the questionnaire into the conversation. The user wants the verdict,
 not the exam.
 

@@ -440,7 +440,7 @@ export function parseGuardCommand(raw) {
   }
   if (head === 'pin') return { verb: 'pin', text: tail }
   if (head === 'unpin') return { verb: 'unpin', text: tail.toLowerCase() }
-  if (head === 'check' || head === 'status' || head === 'prompt' || head === 'handoff' || head === 'reset' || head === 'show' || head === 'help') {
+  if (head === 'check' || head === 'reconcile' || head === 'status' || head === 'prompt' || head === 'handoff' || head === 'reset' || head === 'show' || head === 'help') {
     return { verb: head, text: tail }
   }
   return { verb: 'unknown', text: input }

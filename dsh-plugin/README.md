@@ -75,6 +75,7 @@ dsh plugin --profile desktop add link:/path/to/ctx-handoff-sentinel/dsh-plugin
 | 命令 | 作用 |
 | --- | --- |
 | `/guard check` | 立即做一次三项行为自检，**完成后直接返回完整状态**（判定 + 建议 + 报告 + 理由 + 证据），不需要再跑 `/guard status` |
+| `/guard reconcile` | 在已配置 `taskCardDir` 的本机会话中核对[任务卡与交接差异](../skill/references/task-card.md)。只回报统计，逐项结果留在本地。 |
 | `/guard` 或 `/guard status` | 只读当前状态：判定、压缩记录、自检状态、文件/约束证据（不发起自检） |
 | `/guard prompt` | 只打印自检提示词，不发送 |
 | `/guard green` / `yellow` / `red` `[原因]` | 人工记录判定；会覆盖模型的自动核对结果，并给模型注入一条简短的行为约束 |

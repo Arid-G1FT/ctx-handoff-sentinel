@@ -5,6 +5,11 @@ until they diverge.
 
 ## Unreleased
 
+- **Local task cards.** The standalone skill and DSH plugin can compare a
+  scoped checklist against structured handoff observations. Each step reports
+  its missing prerequisites. Test, acceptance and release receipts are evaluated
+  separately. The integration is opt-in and does not send card data to a model.
+
 - **External compression is detected and re-checked.** Proxy-level compressors
   (billion-context and friends) fold history without emitting DSH's
   `compaction/end`, so the post-compaction probe never fired. At each `turn/end`
