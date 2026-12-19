@@ -121,7 +121,7 @@ dsh plugin --profile desktop add link:/path/to/ctx-handoff-sentinel/dsh-plugin
     probeDelayMs: 1200    # 压缩结束后稍等再排入，避免和压缩收尾抢同一时刻
     cooldownMs: 600000    # 10 分钟内不重复自动运行，避免自检自身再触发压缩时循环
     pressureProbe: true   # 上下文占用超过阈值也自动测一次（不等压缩）
-    pressureThreshold: 0.6 # 下一请求预估占窗口多少比例时触发（用 billion-context 时改成与它的压缩阈值一致，见下）
+    pressureThreshold: 0.7 # 默认达到 70% 时自检，保留 profile 显式设置
     stepProbeInterval: 0  # 每 N 步自动测一次；0 = 关闭
     rootsOnly: true       # 只测主对话，不测每个子代理
     injectAdvice: true    # /guard green|yellow|red 后给模型注入一条简短行为约束
@@ -133,7 +133,7 @@ dsh plugin --profile desktop add link:/path/to/ctx-handoff-sentinel/dsh-plugin
 判定永远只看行为测试；**结构信号只决定「什么时候测」**：
 
 1. **压缩后**（`autoProbe`）：成功压缩会让模型的工作记忆被重写。
-2. **上下文压力**（`pressureProbe`）：`tokenMeter` 的下一请求预估占窗口比例 ≥ `pressureThreshold` 时触发。长会话可能一直不压缩（例如 1M 窗口跑到 60% 也没有一次压缩），这条触发让它在明显变慢之前就被测到。
+2. **上下文压力**（`pressureProbe`）：`tokenMeter` 的下一请求预估占窗口比例 ≥ `pressureThreshold` 时触发。默认值为 70%，原有 profile 明确设置的值继续生效。
 3. **步数间隔**（`stepProbeInterval`）：每 N 步测一次，默认关闭。
 4. **外部压缩后的请求骤降**：代理层压缩器（billion-context 等）折叠历史时不会发 DSH 的 `compaction/end`。哨兵在每轮结束时记录请求 token，发现骤降 ≥40% 且 ≥10k token 就当作一次压缩，自动补做一次自检。这条不依赖任何插件，纯靠 `tokenMeter` 观测。
 

@@ -61,7 +61,7 @@ const DEFAULTS = {
   // Fire a background check when the next request would use this much of the
   // window, and/or every N steps. No compaction required.
   pressureProbe: true,
-  pressureThreshold: 0.6,
+  pressureThreshold: 0.7,
   stepProbeInterval: 0,
 }
 

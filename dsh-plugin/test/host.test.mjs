@@ -528,6 +528,29 @@ test('/guard check reviews in the background and returns the full status', async
   for (const cleanup of harness.cleanups) cleanup()
 })
 
+test('bundle config sets the default pressure threshold to 70%', async () => {
+  const patch = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+  assert.match(patch, /^\s*pressureThreshold:\s*0\.70?\s*$/m)
+})
+
+test('pressure defaults to 70% and preserves explicit profile thresholds', async () => {
+  const cases = [[{}, 700], [{ pressureThreshold: 0.6 }, 600], [{ pressureThreshold: 0.8 }, 800]]
+  for (const [options, threshold] of cases) {
+    const activations = []
+    let totalTokens = threshold - 1
+    const services = { ...forkServices(activations), tokenMeter: { measure: () => ({ totalTokens }) } }
+    const harness = createHarness(tmpdir(), { services })
+    apply(harness.ctx, { ...options, cooldownMs: 0 })
+    await harness.feed({ type: 'request/context', seq: 1, data: { contextWindow: 1000 } })
+    await harness.feed({ type: 'turn/end', seq: 2, data: { turn: 1 } })
+    assert.equal(activations.length, 0, `unexpected trigger at ${totalTokens}/1000`)
+    totalTokens = threshold
+    await harness.feed({ type: 'turn/end', seq: 3, data: { turn: 2 } })
+    assert.equal(activations.length, 1, `missing trigger at ${threshold}/1000`)
+    for (const cleanup of harness.cleanups) cleanup()
+  }
+})
+
 test('context pressure triggers a background check without any compaction', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'guard-pressure-'))
   const activations = []

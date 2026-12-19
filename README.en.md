@@ -65,7 +65,7 @@ Commands inside a conversation:
 | `/guard reset` | Clear the current check/verdict |
 
 Checks also fire automatically on **compaction**, when the next request would use
-more than 60% of the model window, or every N steps (`stepProbeInterval`). When a
+at least 70% of the model window by default, or every N steps (`stepProbeInterval`). When a
 check lands on **red**, a popup above the composer asks whether to write a
 handoff — no command to type. Choosing "write" wakes the model, which writes the
 document itself because only it knows why alternatives were rejected and what was
