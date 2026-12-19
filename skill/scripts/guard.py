@@ -23,10 +23,12 @@ Exit codes: 0 = green or yellow, 2 = red, 1 = malformed input.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 VERDICT_ORDER = {"green": 0, "yellow": 1, "red": 2}
 ORDER_VERDICT = {value: key for key, value in VERDICT_ORDER.items()}
@@ -325,6 +327,81 @@ def load_report(path: str) -> dict:
     return json.loads(clean_payload(payload))
 
 
+def task_check(args, root):
+    """Read only four fixed local inputs. Record a result only for an explicit host event."""
+    from task_card import reconcile
+
+    folder = Path(args.task_dir).absolute()
+    unverified = {"status": "unverified", "eventStatus": "unverified"}
+    if str(folder).startswith(("//", "\\\\")) or folder.is_symlink() or folder.resolve() != folder:
+        return unverified
+
+    def read(name):
+        path = folder / (name + ".json")
+        try:
+            if path.is_symlink() or not path.is_file() or path.resolve() != path or path.stat().st_nlink != 1:
+                return None
+            with path.open("rb") as stream:
+                data = stream.read(256 * 1024 + 1)
+            return json.loads(data.decode("utf-8-sig")) if len(data) <= 256 * 1024 else None
+        except (ValueError, OSError, RecursionError):
+            return None
+
+    current = read("current")
+    if not isinstance(current, dict):
+        return unverified
+    if "workspace" in current and current["workspace"] != root:
+        return unverified
+    if args.session and args.session != current.get("session"):
+        return unverified
+    observed = read("observed")
+    if args.event:
+        event = {"kind": args.event, "id": args.event_id}
+        if (
+            current.get("workspace") != root
+            or not isinstance(observed, dict)
+            or observed.get("event") != event
+        ):
+            return unverified
+        key = [args.session, root, current.get("scope"), current.get("target"), event]
+        digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+        receipt = folder / f"event-{digest}.json"
+        if receipt.exists() or receipt.is_symlink():
+            return {**unverified, "eventStatus": "duplicate"}
+
+    result = reconcile(current, read("card"), observed, read("receipts"))
+    result["eventStatus"] = "unverified"
+    if args.event and result["status"] == "checked":
+        result.update(eventStatus="recorded", event=event)
+        try:
+            with open(receipt, "x", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)) as out:
+                json.dump(result, out, ensure_ascii=False)
+        except FileExistsError:
+            return {**unverified, "eventStatus": "duplicate"}
+    return result
+
+
+def render_card(result):
+    lines = [f"CTX Guard · {result['status']} · event {result['eventStatus']}"]
+    if "scope" not in result:
+        return "\n".join(lines + ["Check current.json and card.json locally. No clearance."])
+    lines.extend([f"{result['scope']} · {result['target']}", str(result["evidence"])])
+    for row in result["items"]:
+        line = f"{row['id']} {row['status']} · {row['scope']} · {row['source']} → {row['steps']}"
+        if row["status"] == "conflict":
+            line += f" vs {row['observedSources']}"
+        if "effective" in row:
+            line += f" · revision {row['effective']}"
+        if "receipt" in row:
+            line += f" · {row['channel']} {row['receipt']} {row['state']}"
+        if "recheck" in row:
+            line += f" · recheck {row['recheck']}"
+        lines.append(line)
+    for step in result["steps"]:
+        lines.append(f"{step['id']} · {step['state']} {step['issues']}")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     _utf8_stdio()
     parser = argparse.ArgumentParser(description="Evidence-check a context handoff self-report.")
@@ -337,9 +414,26 @@ def main(argv: list[str] | None = None) -> int:
         help="optional newline-separated list of files the session wrote (native write log)",
     )
     parser.add_argument("--baseline", default="HEAD", help="git ref used as the change baseline")
+    parser.add_argument("--task-dir", help="private local task card directory (independent check)")
+    parser.add_argument("--session", help="host session binding for a task card")
+    parser.add_argument("--event", choices=["compact", "resume"], help="trusted host event only")
+    parser.add_argument("--event-id", help="stable host event identifier")
     args = parser.parse_args(argv)
 
     root = os.path.abspath(args.root)
+    if args.event is not None or args.event_id is not None:
+        if not all(s and s.strip() for s in (args.task_dir, args.session, args.event, args.event_id)):
+            parser.error("events require --task-dir, --session, --event and --event-id")
+    if args.task_dir is not None:
+        try:
+            result = task_check(args, root)
+        except (OSError, RuntimeError) as error:
+            print(f"ctx-guard: task check unavailable: {error}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, ensure_ascii=False) if args.json else render_card(result))
+        return 0
+    if args.session:
+        parser.error("--session requires --task-dir")
     try:
         report = load_report(args.report)
     except (OSError, ValueError) as error:

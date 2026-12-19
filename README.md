@@ -6,6 +6,8 @@
 
 [English](README.en.md) · [中文](README.zh-CN.md)
 
+[本地任务卡与接手差异核对 · Offline task cards](skill/references/task-card.md)
+
 **已在 DSH 插件市场上架** · [市场页面](https://awesome-dsh-plugin.com/p/Arid-G1FT/ctx-handoff-sentinel--dsh-plugin/) · 分类 `session`
 
 </div>

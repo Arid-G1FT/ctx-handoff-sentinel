@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
+import { reconcileTaskCard } from './lib/card-host.js'
 import {
   ADVICE_MARKER,
   PROBE_MARKER,
@@ -60,7 +61,7 @@ const DEFAULTS = {
   // Fire a background check when the next request would use this much of the
   // window, and/or every N steps. No compaction required.
   pressureProbe: true,
-  pressureThreshold: 0.6,
+  pressureThreshold: 0.7,
   stepProbeInterval: 0,
 }
 
@@ -126,6 +127,7 @@ function normalizeOptions(config) {
     probeDelayMs: numberOption(raw.probeDelayMs, DEFAULTS.probeDelayMs, 0, 60_000),
     cooldownMs: numberOption(raw.cooldownMs, DEFAULTS.cooldownMs, 0, 24 * 60 * 60 * 1000),
     rootsOnly: boolOption(raw.rootsOnly, DEFAULTS.rootsOnly),
+    taskCardDir: typeof raw.taskCardDir === 'string' ? raw.taskCardDir : null,
     injectAdvice: boolOption(raw.injectAdvice, DEFAULTS.injectAdvice),
     handoffDir:
       typeof raw.handoffDir === 'string' && raw.handoffDir.trim().length > 0
@@ -203,8 +205,8 @@ export function apply(ctx, config) {
   }
 
   /** Whether this session belongs to a runtime root agent (not a subagent). */
-  const isRootSession = (session) => {
-    if (!options.rootsOnly) return true
+  const isRootSession = (session, strict = false) => {
+    if (!strict && !options.rootsOnly) return true
     try {
       const roots = ctx.agents.roots()
       if (Array.isArray(roots) && roots.length > 0) {
@@ -213,7 +215,7 @@ export function apply(ctx, config) {
     } catch {
       // fall through to the header heuristic
     }
-    return (session.header?.delegationDepth ?? 0) === 0
+    return (session.header?.delegationDepth ?? (strict ? null : 0)) === 0
   }
 
   /** Resolve the live agent for one session. */
@@ -628,6 +630,11 @@ export function apply(ctx, config) {
     if (type === 'compaction/end') {
       if (event.data?.error !== undefined && event.data?.error !== null) return
       scheduleAutoProbe(session, event.seq)
+      const id = event.data?.compactionId
+      if (options.taskCardDir !== null && options.autoProbe && typeof id === 'string' && id.trim().length > 0 &&
+          isRootSession(session, true)) {
+        return reconcileTaskCard(options.taskCardDir, session, id)
+      }
       return
     }
     if (type === 'step/end') {
@@ -661,21 +668,36 @@ export function apply(ctx, config) {
     description:
       '上下文交接哨兵：压缩后做三项行为自检（约束 / 已改文件 / 下一步+验证命令），判定 🟢🟡🔴 并生成交接单',
     input: {
-      hint: '[status|check|green|yellow|red [原因]|pin <约束>|handoff|reset]',
+      hint: '[status|check|reconcile|green|yellow|red [原因]|pin <约束>|handoff|reset]',
     },
     handler: async ({ agent, rawInput }) => {
       if (agent === undefined || agent === null) {
         return { kind: 'error', text: '当前没有可用的 agent。' }
       }
       const session = agent.session
-      const state = readState(session)
       const command = parseGuardCommand(rawInput)
+
+      if (command.verb === 'reconcile') {
+        if (command.text !== '') return { kind: 'error', text: '用法：`/guard reconcile`' }
+        const summary = await reconcileTaskCard(options.taskCardDir, session)
+        if (summary === null) {
+          return { kind: 'error', text: '本地任务卡待核验：未启用、作用域不匹配，或材料目录不可用。' }
+        }
+        const { restored, omitted, conflict, unverifiable } = summary.counts
+        const stateText = summary.needsReview ? '存在待核验项。' : ''
+        return {
+          kind: 'success',
+          text: `已恢复 ${restored}，遗漏 ${omitted}，冲突 ${conflict}，不可核验 ${unverifiable}，步骤受限 ${summary.blocked}。${stateText}本次为手动核对，自动入口未验证。结果 ${summary.filename}。`,
+        }
+      }
+      const state = readState(session)
 
       if (command.verb === 'status' || command.verb === 'help') {
         const usage = [
           '',
           '用法：',
           '- `/guard check`：立即触发一次三项行为自检',
+          '- `/guard reconcile`：手动核对本地任务卡',
           '- `/guard green|yellow|red [原因]`：人工记录判定',
           '- `/guard pin <约束>`：固定一条不可动约束（会出现在交接单里）',
           '- `/guard unpin <序号|all>`：删除固定约束',
@@ -851,7 +873,7 @@ export function apply(ctx, config) {
 
       return {
         kind: 'error',
-        text: `未知的 /guard 子命令：${command.text}\n可用：check / green / yellow / red / pin / unpin / handoff / status / reset`,
+        text: `未知的 /guard 子命令：${command.text}\n可用：check / reconcile / green / yellow / red / pin / unpin / handoff / status / reset`,
       }
     },
   })

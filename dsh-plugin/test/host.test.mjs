@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply } from '../index.js'
@@ -29,7 +29,7 @@ function createHarness(cwd, options = {}) {
     },
   }
   const ctx = {
-    logger: () => ({ info() {}, warn() {}, error() {} }),
+    logger: () => options.logger ?? { info() {}, warn() {}, error() {} },
     sessionProjections: {
       register(definition) {
         projection.definition = definition
@@ -69,7 +69,7 @@ function createHarness(cwd, options = {}) {
   const feed = (event) => {
     projection.definition.apply = projection.definition.apply.bind(projection.definition)
     Object.assign(state, projection.definition.apply(state, event))
-    for (const entry of eventHandlers) entry.handler(session, event)
+    return Promise.all(eventHandlers.map((entry) => entry.handler(session, event)))
   }
   return { state, projection, commands, followups, injections, session, agent, ctx, feed, cleanups }
 }
@@ -85,6 +85,170 @@ function summary(seq, id = 'comp-1') {
 function end(seq, id = 'comp-1') {
   return { type: 'compaction/end', seq, time: seq * 1000, data: { compactionId: id, turn: 1 } }
 }
+
+async function taskCardFixture(t, options = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'guard-card-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const cwd = join(root, 'workspace')
+  const taskCardDir = join(root, 'private')
+  const dir = join(taskCardDir, 'session-test')
+  for (const path of [cwd, taskCardDir, dir]) await mkdir(path, { mode: 0o700 })
+  const scope = { project: 'private-project', task: 'private-task', branch: 'main' }
+  const target = { version: 'v2', snapshot: 's2', config: 'cfg', range: 'src' }
+  const item = { id: 'constraint', kind: 'constraint', value: 'private-body', source: 'private-source' }
+  const goal = { id: 'goal', kind: 'goal', value: 'task goal', source: 'owner' }
+  const observed = {
+    scope, version: target.version, snapshot: target.snapshot,
+    groups: [[{ id: item.id, value: item.value, source: item.source }, goal]],
+  }
+  const write = (file, data) => writeFile(join(dir, file + '.json'), JSON.stringify(data), { mode: 0o600 })
+  const read = async (file) => JSON.parse(await readFile(join(dir, file), 'utf8'))
+  const results = async () => (await readdir(dir)).filter((file) => /^auto-.*\.json$/.test(file))
+  const current = { workspace: cwd, scope, target }
+  await write('current', current)
+  await write('card', {
+    scope, version: target.version, items: [item, goal], steps: [{ id: 'edit', value: 'edit', requires: [item.id] }],
+  })
+  await write('observed', observed)
+  const messages = []
+  const log = (message) => messages.push(message)
+  const activate = (override = {}) => {
+    const harness = createHarness(cwd, { logger: { info: log, warn: log, error: log } })
+    apply(harness.ctx, { taskCardDir, probeDelayMs: 60_000, ...options, ...override })
+    t.after(() => harness.cleanups.forEach((cleanup) => cleanup()))
+    return harness
+  }
+  const run = (harness, rawInput = 'reconcile') => harness.commands.get('guard').handler({ agent: harness.agent, rawInput })
+  return { root, taskCardDir, dir, current, observed, messages, activate, write, read, results, run }
+}
+
+test('task-card manual reconciliation uses local inputs and only returns counts', async (t) => {
+  const f = await taskCardFixture(t, { autoProbe: false })
+  const harness = f.activate()
+  const response = await f.run(harness)
+  assert.equal(response.kind, 'success')
+  assert.match(response.text, /已恢复 2/)
+  assert.match(response.text, /自动.*未验证/)
+  assert.match(response.text, /manual\.json/)
+  assert.equal((await f.read('manual.json')).result.counts.restored, 2)
+  assert.equal((await f.read('manual.json')).result.evidence.test, 'unverified')
+  await rm(join(f.dir, 'observed.json'))
+  assert.match((await f.run(harness)).text, /待核验/)
+  assert.equal((await f.read('manual.json')).result.counts.unverifiable, 2)
+  assert.deepEqual(await f.results(), [])
+  assert.doesNotMatch(JSON.stringify([response, harness.state, f.messages, harness.followups, harness.injections]), /private-(project|task|body|source)/)
+  assert.equal(harness.followups.length, 0)
+  assert.equal(harness.injections.length, 0)
+})
+
+test('task-card reports missing bans after compaction and matches the manual path', async (t) => {
+  const f = await taskCardFixture(t)
+  const harness = f.activate()
+  const ban = { id: 'rule', value: 'never send', source: 'private-source', blocks: ['edit'], shared: true }
+  await f.write('current', { ...f.current, globalBans: [ban] })
+  await f.write('observed', { ...f.observed, event: { kind: 'compact', id: 'comp-1' } })
+  await harness.feed(end(1))
+  const auto = (await f.read((await f.results())[0])).result
+  const response = await f.run(harness)
+  assert.deepEqual((await f.read('manual.json')).result, auto)
+  const rule = auto.items.find((row) => row.id === 'rule')
+  assert.equal(rule.source, ban.source)
+  assert.equal(rule.status, 'omitted')
+  assert.equal(rule.recheck, 'current.json')
+  assert.deepEqual(rule.steps, ['edit'])
+  assert.equal(auto.steps[0].state, 'blocked')
+  assert.match(response.text, /受限 1/)
+  assert.doesNotMatch(response.text, /private-source|never send/)
+})
+
+test('task-card preserves unrelated work when the target configuration is unknown', async (t) => {
+  const f = await taskCardFixture(t)
+  const harness = f.activate()
+  delete f.current.target.config
+  await f.write('current', f.current)
+  await f.run(harness)
+  const { result } = await f.read('manual.json')
+  assert.equal(result.steps[0].state, 'ready')
+  assert.equal(result.evidence.test, 'unverified')
+})
+
+test('task-card auto result is written once per native event and snapshot across activations', async (t) => {
+  const f = await taskCardFixture(t)
+  const harness = f.activate()
+  await f.write('observed', { ...f.observed, event: { kind: 'compact', id: 'comp-1' } })
+  await Promise.all([harness.feed(end(1)), harness.feed(end(2))])
+  const [file] = await f.results()
+  assert.match(file, /^auto-[a-f0-9]{64}\.json$/)
+  const first = await f.read(file)
+  assert.deepEqual(first.event, { kind: 'compact', id: 'comp-1' })
+  assert.equal(first.result.counts.restored, 2)
+  const next = f.activate()
+  await f.write('observed', { ...f.observed, groups: [[]], event: first.event })
+  await next.feed(end(3))
+  assert.deepEqual(await f.results(), [file])
+  assert.deepEqual(await f.read(file), first)
+  f.current.target.snapshot = 'new-snapshot'
+  await f.write('current', f.current)
+  await f.write('observed', { ...f.observed, snapshot: 'new-snapshot', event: first.event })
+  await next.feed(end(4))
+  assert.equal((await f.results()).length, 2)
+  assert.doesNotMatch(JSON.stringify([harness.state, next.state, f.messages, harness.followups, harness.injections]), /private-(project|task|body|source)/)
+})
+
+test('task-card automatic entry rejects failed, missing, disabled and non-root events and can retry unverified evidence', async (t) => {
+  const f = await taskCardFixture(t, { rootsOnly: false })
+  const harness = f.activate()
+  await harness.feed({ ...end(1), data: { compactionId: 'comp-1', error: 'failed' } })
+  await harness.feed(end(2, ' '))
+  const disabled = f.activate({ autoProbe: false })
+  await disabled.feed(end(3))
+  harness.ctx.agents.roots = () => [{ id: 'real-root' }]
+  await harness.feed(end(4))
+  assert.deepEqual(await f.results(), [])
+  harness.ctx.agents.roots = () => [harness.agent]
+  await f.write('observed', { ...f.observed, event: { kind: 'compact', id: 'wrong' } })
+  await harness.feed(end(5))
+  const [file] = await f.results()
+  assert.equal((await f.read(file)).automatic, 'unverified')
+  assert.equal((await f.read(file)).result.counts.restored, 0)
+  await f.write('observed', { ...f.observed, event: { kind: 'compact', id: 'comp-1' } })
+  await harness.feed(end(6))
+  assert.equal((await f.read(file)).automatic, 'checked')
+  assert.equal((await f.read(file)).result.counts.restored, 2)
+})
+
+test('task-card root is explicit and rejects traversal, workspace mismatch, oversize input and unsafe files', async (t) => {
+  const f = await taskCardFixture(t, { autoProbe: false })
+  assert.match((await f.run(f.activate({ taskCardDir: 'relative' }))).text, /待核验/)
+  const harness = f.activate()
+  harness.session.id = '../session-test'
+  assert.match((await f.run(harness)).text, /待核验/)
+  harness.session.id = 'session-test'
+  await f.write('current', { ...f.current, workspace: f.root })
+  assert.match((await f.run(harness)).text, /待核验/)
+  assert.equal((await readdir(f.dir)).includes('manual.json'), false)
+  await f.write('current', f.current)
+  await f.write('observed', { payload: 'X'.repeat(300 * 1024) })
+  assert.match((await f.run(harness)).text, /待核验/)
+  assert.equal((await f.read('manual.json')).result.counts.unverifiable, 2)
+  if (process.platform !== 'win32') {
+    await chmod(f.taskCardDir, 0o755)
+    assert.match((await f.run(harness)).text, /待核验/)
+    await chmod(f.taskCardDir, 0o700)
+  }
+  const linkedDir = join(f.root, 'linked')
+  try {
+    await symlink(f.taskCardDir, linkedDir, 'junction')
+  } catch (error) {
+    if (error.code !== 'EPERM') throw error
+    t.diagnostic('Host cannot create directory links for this test')
+    return
+  }
+  assert.doesNotMatch((await f.run(f.activate({ taskCardDir: linkedDir }))).text, /manual\.json/)
+  await rm(join(f.dir, 'current.json'))
+  await symlink(f.taskCardDir, join(f.dir, 'current.json'), 'junction')
+  assert.doesNotMatch((await f.run(harness)).text, /manual\.json/)
+})
 
 test('host wires the projection, command, and legacy in-conversation probe', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'guard-host-'))
@@ -362,6 +526,29 @@ test('/guard check reviews in the background and returns the full status', async
   // The injected verdict stays compact and no longer points at a status run.
   assert.ok(!harness.injections[0].content[0].text.includes('/guard status'))
   for (const cleanup of harness.cleanups) cleanup()
+})
+
+test('bundle config sets the default pressure threshold to 70%', async () => {
+  const patch = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+  assert.match(patch, /^\s*pressureThreshold:\s*0\.70?\s*$/m)
+})
+
+test('pressure defaults to 70% and preserves explicit profile thresholds', async () => {
+  const cases = [[{}, 700], [{ pressureThreshold: 0.6 }, 600], [{ pressureThreshold: 0.8 }, 800]]
+  for (const [options, threshold] of cases) {
+    const activations = []
+    let totalTokens = threshold - 1
+    const services = { ...forkServices(activations), tokenMeter: { measure: () => ({ totalTokens }) } }
+    const harness = createHarness(tmpdir(), { services })
+    apply(harness.ctx, { ...options, cooldownMs: 0 })
+    await harness.feed({ type: 'request/context', seq: 1, data: { contextWindow: 1000 } })
+    await harness.feed({ type: 'turn/end', seq: 2, data: { turn: 1 } })
+    assert.equal(activations.length, 0, `unexpected trigger at ${totalTokens}/1000`)
+    totalTokens = threshold
+    await harness.feed({ type: 'turn/end', seq: 3, data: { turn: 2 } })
+    assert.equal(activations.length, 1, `missing trigger at ${threshold}/1000`)
+    for (const cleanup of harness.cleanups) cleanup()
+  }
 })
 
 test('context pressure triggers a background check without any compaction', async () => {

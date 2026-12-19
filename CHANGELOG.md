@@ -5,6 +5,11 @@ until they diverge.
 
 ## Unreleased
 
+- **Local task cards.** The standalone skill and DSH plugin can compare a
+  scoped checklist against structured handoff observations. Each step reports
+  its missing prerequisites. Test, acceptance and release receipts are evaluated
+  separately. The integration is opt-in and does not send card data to a model.
+
 - **External compression is detected and re-checked.** Proxy-level compressors
   (billion-context and friends) fold history without emitting DSH's
   `compaction/end`, so the post-compaction probe never fired. At each `turn/end`
@@ -26,9 +31,9 @@ until they diverge.
   the prompt now renders independently, and only the status bar stays hidden
   until `/guard show`.
 - **Pressure and step triggers.** Besides compaction, a background check now
-  fires when the next request would use `pressureThreshold` (default 60%) of the
-  model window, or every `stepProbeInterval` steps. Long sessions that never
-  compact are no longer untested; the trigger still never grades the result.
+  fires at `pressureThreshold` (70% of the model window by default) or every
+  `stepProbeInterval` steps. Explicit profile values take priority. The trigger
+  decides when to check and has no effect on the grade.
 - **Red shows a yes/no handoff popup.** On 🔴 a small dialog appears above the
   composer ("写交接单" / "稍后"). Confirming calls the plugin's
   `POST /api/dsh-context-guard/handoff` endpoint, so the user types no command;
