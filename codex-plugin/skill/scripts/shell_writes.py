@@ -357,25 +357,12 @@ def diff_listing(arguments, response, cwd):
     if not single and not batch:
         return None
     response = _decode(response)
-    if isinstance(response, dict):
-        if not _succeeded(response) or response.get("session_id") or response.get("truncated"):
-            return None
-        output = response.get("output") or response.get("stdout")
-    elif isinstance(response, str) and (header := _RESULT.match(response)):
-        if not _succeeded(response):
-            return None
-        _, marker, output = response[header.end():].replace("\r\n", "\n").partition("Output:\n")
-        if not marker:
-            return None
-    elif isinstance(response, str) and response:
-        # Codex Bash can pass stdout alone. There is no exit status here.
-        output = response
-        if single:
-            return base, output.splitlines(), single[1] or single[2] or "", None
-    else:
+    output = read_output(response)
+    if not output:
         return None
-    if not isinstance(output, str):
-        return None
+    if single and isinstance(response, str) and not _RESULT.match(response):
+        # Bare stdout still requires independent confirmation from Git.
+        return base, output.splitlines(), single[1] or single[2] or "", None
     rows = output.splitlines()
     if batch:
         if len(rows) < 3 or not rows[0].startswith("## "):

@@ -75,7 +75,7 @@ def describe(counts, first, content):
     summary += "。主动回忆无法核验。路径去重后，" + "、".join(
         f"{label} {counts[key]}" for key, label in labels.items() if key in counts)
     if op := content.get("lastOperation"):
-        labels = {"unread": "仅列名，未读正文", "partial": "部分读取", "full": "完整读取", "unknown": "不可核验"}
+        labels = {"unread": "Git 路径块仅列名，未读正文", "partial": "部分读取", "full": "完整读取", "unknown": "不可核验"}
         summary += f"。最近一次可识别的操作（{op['ref']}）{labels[op['status']]} {op['files']}"
     return summary + "。按文件汇总工具回执，部分读取 {partial}，完整读取 {full}，不可核验 {unknown}".format(**content)
 

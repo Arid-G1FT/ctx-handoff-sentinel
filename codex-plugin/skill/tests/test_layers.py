@@ -571,6 +571,21 @@ class LayerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             recovery.reconcile(live, packet)
 
+    def test_incomplete_listing_cannot_attest_path_or_operation(self):
+        repo = self.prepare_listing()
+        # A truncated .bak path can be indistinguishable from a shorter ledger name.
+        prefix = self.paths[9]
+        receipts = [dict(exit_code=0, stdout=prefix, **flag) for flag in (
+            dict(partial=True), dict(timed_out=True), dict(completed=False), dict(status="running"),
+            dict(has_more=True), dict(is_error=True), dict(cancelled=True), dict(error="invalid"))]
+        receipts.append("Process exited with code 0\nWarning: truncated output\nOutput:\n" + prefix)
+        good = self.post_listing(repo, f"Get-Content -Raw -LiteralPath {self.paths[2]}", "after\n", "previous")
+        for i, receipt in enumerate(receipts):
+            with self.subTest(index=i):
+                result = self.post_listing(repo, "git diff --name-only", receipt, f"unfinished{i}")
+                self.assertEqual(result["recovery"], good["recovery"])
+                self.check(result, [1, 0, 7, 0, 14])
+
     def test_codex_stdout_needs_independent_git_confirmation(self):
         repo = self.prepare_listing()
         command = "git diff --name-only"
