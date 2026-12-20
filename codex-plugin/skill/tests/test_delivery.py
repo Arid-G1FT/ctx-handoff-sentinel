@@ -1,0 +1,156 @@
+"""First-report boundary, independent message provenance and automatic Git recovery."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import codex_hook
+import guard
+import session_state as sessions
+
+
+class DeliveryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        if "CODEX_HOME" in os.environ:
+            self.addCleanup(os.environ.__setitem__, "CODEX_HOME", os.environ["CODEX_HOME"])
+        else:
+            self.addCleanup(os.environ.pop, "CODEX_HOME")
+        os.environ["CODEX_HOME"] = str(self.home)
+        self.sid = str(uuid.uuid4())
+        self.root = self.home / "chat"
+        self.root.mkdir()
+        self.store = self.home / "ledger"
+        self.log = self.home / "sessions/2026/12/20" / f"rollout-2026-12-20T12-00-00-{self.sid}.jsonl"
+        self.log.parent.mkdir(parents=True)
+        self.log.touch()
+        self.paths = [f"src/p{i}.py" for i in range(22)]
+        self.report = {"sessionId": self.sid, "epoch": 1, "files": [{"path": p} for p in self.paths[:4]],
+                       "fileListStatus": "partial", "nextStep": "inspect", "verify": ["git status"]}
+        self.hook("SessionStart", source="startup")
+        sessions.mutate(self.sid, self.root, lambda s: s.update(files=self.paths, shared=True), self.store)
+
+    def hook(self, event, **data):
+        codex_hook.handle(dict(session_id=self.sid, hook_event_name=event, cwd=str(self.root), **data), self.store)
+
+    def compact(self):
+        self.hook("SessionStart", source="compact", transcript_path=str(self.log))
+
+    def emit(self, **payload):
+        row = {"type": "response_item", "payload": payload, "metadata": {"client_authored": False}}
+        with self.log.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+
+    def message(self, names, *, source="collaboration", author="/root/review", recipient="/root", notice=False):
+        body = "private wording " + " ".join(f"`{p}:20–24`" for p in names)
+        meta = {"content_item_metadata": [{"provenance": {"type": "tool", "namespace": source}}]}
+        ref = ("msg_" if notice else "amsg_") + str(uuid.uuid4())
+        if notice:
+            meta["content_item_kinds"] = ["multi_agent.subagent_notification"]
+            data = {"agent_path": str(uuid.uuid4()), "status": {"completed": body}}
+            body = "<subagent_notification>\n" + json.dumps(data) + "\n</subagent_notification>"
+            attrs = {"type": "message", "role": "user"}
+        else:
+            attrs = {"type": "agent_message", "author": author, "recipient": recipient}
+        self.emit(**attrs, id=ref, internal_chat_message_metadata_passthrough=meta,
+                  content=[{"type": "input_text", "text": body}])
+        return ref
+
+    def save(self):
+        run = subprocess.run([sys.executable, "-B", "-X", "utf8", guard.__file__, "--root", str(self.root),
+                              "--session", self.sid, "--epoch", str(self.report["epoch"]), "--state-dir",
+                              str(self.store), "--json", "--save-report"], input=json.dumps(self.report),
+                             encoding="utf8", capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
+    def test_automatic_delivery_then_git_without_manual_packet(self):
+        self.message(self.paths[9:])
+        self.compact()
+        ref = self.message(self.paths[1:8])
+        self.emit(type="custom_tool_call", input="guard.py --save-report")
+        self.message(self.paths[10:])
+        result = self.save()
+        self.assertEqual(result["recovery"]["counts"], dict(recalled=4, retained=4, reread=0, unverifiable=14))
+        self.assertEqual({p["ref"] for p in result["recovery"]["files"] if p["layer"] == "retained"}, {ref})
+        self.assertEqual(guard.recall_counts(result)["filesMatched"], 4)
+        self.message(self.paths[9:])
+        self.assertEqual(self.save()["recovery"], result["recovery"])
+        self.hook("PostToolUse", tool_name="Bash", tool_use_id="read", tool_input={"command": "git diff --name-only"},
+                  tool_response={"exit_code": 0, "output": "\n".join(self.paths)})
+        state = sessions.load(self.sid, self.root, self.store)
+        live = state["lastAssessment"]["result"]
+        self.assertEqual(live["recovery"]["counts"], dict(recalled=4, retained=4, reread=14, unverifiable=0))
+        self.assertEqual(result["reportDigest"], live["reportDigest"])
+        self.assertNotIn("private wording", json.dumps(state))
+
+    def test_only_independent_host_delivery(self):
+        self.compact()
+        self.message(self.paths, author="/root")
+        self.message(self.paths, recipient="/root/other")
+        self.message(self.paths, source="other")
+        self.message(self.paths, source="user", notice=True)
+        self.emit(type="message", role="assistant", content=[{"type": "output_text", "text": "`src/p10.py`"}])
+        self.message(self.paths[4:6], source="multi_agent_v1", notice=True)
+        self.assertEqual(self.save()["recovery"]["counts"]["retained"], 2)
+
+    def test_unique_short_citation_requires_whole_tree_and_no_chat_collision(self):
+        other = self.home / "other"
+        other.mkdir()
+        paths = ["code/one/init.py", "code/two/init.py", "code/ui.py", "code/same.py"]
+        for path in paths:
+            (other / path).parent.mkdir(parents=True, exist_ok=True)
+            (other / path).touch()
+        for args in [["init", "-q"], ["add", "code"], ["commit", "--no-gpg-sign", "-qm", "tree"]]:
+            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                            "-c", "core.hooksPath=nohooks", *args], cwd=other, check=True)
+        (self.root / "same.py").touch()
+        observed = [(other / p).as_posix() for p in paths if p != paths[1]]
+        sessions.mutate(self.sid, self.root, lambda s: s.update(files=observed), self.store)
+        self.compact()
+        self.message(["init.py", "ui.py", "same.py", "unrelated.py"])
+        rows = self.save()["recovery"]["files"]
+        self.assertEqual([r["path"] for r in rows if r["layer"] == "retained"], [(other / "code/ui.py").as_posix()])
+
+    def test_wrong_file_and_oversized_window_skip_delivery(self):
+        other = self.log.with_name(self.log.name.replace(self.sid, str(uuid.uuid4())))
+        other.touch()
+        self.hook("SessionStart", source="compact", transcript_path=str(other))
+        self.message(self.paths)
+        self.assertEqual(self.save()["recovery"]["counts"]["retained"], 0)
+        self.compact()
+        self.report["epoch"] = 2
+        self.emit(type="message", role="assistant", text="x" * 524288)
+        self.message(self.paths)
+        self.assertEqual(self.save()["recovery"]["counts"]["retained"], 0)
+
+    def test_new_window_task_and_unusable_log_fail_closed(self):
+        self.compact()
+        self.message(self.paths)
+        self.compact()
+        self.report["epoch"] = 2
+        self.assertEqual(self.save()["recovery"]["counts"]["retained"], 0)
+        self.compact()
+        self.report["epoch"] = 3
+        self.message(self.paths)
+        self.hook("UserPromptSubmit", prompt="guard check")
+        self.assertEqual(self.save()["recovery"]["counts"]["retained"], 0)
+        self.compact()
+        self.report["epoch"] = 4
+        self.message(self.paths)
+        self.hook("UserPromptSubmit", prompt="New task: isolated")
+        sessions.mutate(self.sid, self.root, lambda s: s.update(files=self.paths), self.store)
+        self.assertEqual(self.save()["recovery"]["counts"]["retained"], 0)
+        self.compact()
+        self.report["epoch"] = 5
+        self.log.replace(self.log.with_suffix(".old"))
+        self.message(self.paths)
+        self.assertEqual(self.save()["recovery"]["counts"]["retained"], 0)

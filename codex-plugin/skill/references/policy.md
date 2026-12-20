@@ -25,6 +25,10 @@ Verification resolves executable entries and simple direct Python, Node and Powe
 
 ## Independent file audit
 
+For automatic compaction the hook records the host-supplied current session file identity and end offset. At the first stdin save it freezes the cutoff before reading the report. Only a bounded local window of up to 512 KiB after that compact event is eligible. A new task, manual check, session restart or later compact resets this window. An unavailable, replaced or out-of-scope source cannot supply evidence. Do not browse transcripts, open another conversation, or use encrypted summaries.
+
+Only host-tagged incoming collaboration messages and completed subagent notifications can supply delivery evidence. The adapter matches backtick-quoted relative paths with optional line numbers against the independent ledger. For an external worktree, shortened references must resolve uniquely in the committed tree. A collision at the chat root disqualifies the reference. Only matching ledger entries retain a source ID. Message text stays out of the guard database and reports. This layer establishes delivery before reporting, without certifying underlying file contents or changing health, authorization or recall.
+
 The first report is preserved. Each observed path has one strongest source, in priority order: recalled, retained, reread or unverifiable. Retained references distinguish host context from messages delivered after compression but before reporting. Neither proves what was in an encrypted summary. A reread proves a path reference only. Counts do not certify file contents, completeness, authorization or testing.
 
 For a saved check, send a separate packet to guard.py using the original session, root, state directory, epoch and `--reconcile -`. The caller must check source identity, scope and ordering. Supply the evidenceRevision and reportDigest printed with the original gap report. Example with placeholder bindings:

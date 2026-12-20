@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local, per-Codex-session evidence. No model calls or transcript scraping."""
+"""Local, per-Codex-session evidence. No model calls or conversation search."""
 from __future__ import annotations
 
 import argparse
@@ -282,7 +282,9 @@ def evidence(session_id, root, state_dir=None, *, read_only=False):
             "label": "read-only session snapshot (not refreshed)"}
 
 
-def save_assessment(session_id, root, report, result, evidence_revision=None, state_dir=None):
+def save_assessment(session_id, root, report, result, evidence_revision=None, state_dir=None, *, delivery_stop=None):
+    import delivery
+
     def save(state):
         revision = state["revision"]
         recall_revision = state.get("recallRevision", 0)
@@ -306,17 +308,19 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
             if not file_only:
                 raise ValueError("session evidence changed during the check; retry with a fresh recall report")
             revision, file_revision = evidence_revision, checked_files
-        state["lastAssessment"] = {"result": result, "policyVersion": POLICY_VERSION, "revision": revision,
+        checked = delivery.attach(state, result, delivery_stop)
+        state["lastAssessment"] = {"result": checked, "policyVersion": POLICY_VERSION, "revision": revision,
                                    "recallRevision": recall_revision, "fileRevision": file_revision,
                                    "epoch": state["epoch"], "promptSeq": state.get("promptSeq", 0), "at": time.time()}
         state["pending"] = None
         state.pop("recallPromptCount", None)
         state["deferUntilPrompt"] = False
-        return result
+        return checked
     return mutate(session_id, root, save, state_dir)
 
 
 def begin_task(state):
+    state.pop("deliveryWindow", None)
     # A switch must also work when the new objective is too sensitive to store.
     state.pop("phaseSource", None)
     for key in ("pins", "replacedPins"):
