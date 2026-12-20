@@ -107,7 +107,7 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
     layers = {os.path.normcase(row["path"]): row for row in result.get("recovery", {}).get("files", [])}
     if result.get("recovery"):
         out.append("补核来源为当前会话。" if result.get("liveRecovery") else "仅显示保存时的历史快照。")
-        out.append(recovery.summary(result) + "。只核对路径，未证实的内容是否保留仍未知。")
+        out.append(recovery.summary(result) + "。路径证据不证明正文已读，工具返回也不能证明模型保留了内容。")
 
     def path_source(path):
         row = layers.get(os.path.normcase(path))
@@ -116,7 +116,7 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
         label = " " + recovery.LABELS[row["layer"]]
         if row.get("kind") and row.get("ref"):
             label += f"（{row['kind']} · {row['ref']}）"
-        return label
+        return label + (f"。正文回执 {row['contentRef']}" if row.get("contentRef") else "。正文未核验")
 
     actual_keys = {os.path.normcase(path) for path in actual or []}
     for entry in reported_files:

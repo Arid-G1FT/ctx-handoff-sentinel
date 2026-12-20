@@ -139,7 +139,7 @@ def prompt(session_id, reason, root, epoch, state_dir=None):
         "Report health separately from fileListStatus and the five file counts. "
         "Show first-report matches and their overlap with earlier references separately. Independent recall is unverified. "
         "Separate verified compact references from post-compact deliveries. Zero confirmed does not imply loss. "
-        "Check automatic peer delivery and Git counts first. Use --reconcile only for remaining independently verified gaps. "
+        "Git names only reidentify paths. Report verified full-text tool returns separately from retention. Use --reconcile only for remaining independently verified gaps. "
         "Do not search chats, infer encrypted content, or backfill recall. "
         "If unassessed, say independent task evidence is missing. "
         "On red, identify the specific conflict or missing boundary. Do not infer context exhaustion. "
@@ -249,7 +249,7 @@ def handle(payload, state_dir=None):
                 sessions.refresh(state, paths, agent_id=agent, method="shell" if shell else "native",
                                  uncertain=uncertain, inferred=shell and isinstance(response, str) and not response.strip())
                 if shell and not agent:
-                    recovery.observe_diff(state, arguments, response, tool_cwd, tool_id)
+                    recovery.observe_shell(state, arguments, response, tool_cwd, tool_id)
                 if tool_id:
                     state["seenTools"] = (state["seenTools"] + [tool_id])[-512:]
         elif event == "PostModelRequest":

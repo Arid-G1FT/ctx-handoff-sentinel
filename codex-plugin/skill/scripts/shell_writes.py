@@ -283,6 +283,47 @@ def _analyze(command):
     return [], known_write
 
 
+def full_read(arguments, response, cwd):
+    """Recognize one literal full-file request. Its output still needs an exact local check."""
+    args = _decode(arguments)
+    if not isinstance(args, dict):
+        return None
+    cmd = args.get("cmd") or args.get("command")
+    base = args.get("workdir") or args.get("cwd") or cwd
+    if not isinstance(cmd, str) or len(cmd) > 4096 or not isinstance(base, str) or not os.path.isabs(base):
+        return None
+    operand = r"""('[^'\r\n]+'|"[^"\r\n]+"|[\w./\\:-]+)"""
+    ps = re.fullmatch(r"Get-Content +(?:(-Raw) +)?-LiteralPath +" + operand +
+                      r"(?: +(-Raw))?(?: +-Encoding +utf8)?", cmd.strip(), re.I)
+    if ps and bool(ps[1]) != bool(ps[3]):
+        raw = ps[2]
+    elif os.name != "nt" and (cat := re.fullmatch(r"cat +(?:-- +)?" + operand, cmd.strip())):
+        raw = cat[1]
+    else:
+        return None
+    name = _literal(raw)
+    if (not name or name.startswith(("-", "//", "\\")) or ".." in Path(name).parts
+            or not re.fullmatch(r"[\w./\\: -]+", name)):
+        return None
+    if isinstance(response, dict):
+        if (not _succeeded(response) or response.get("session_id") or response.get("truncated")
+                or response.get("timed_out") or response.get("error") or response.get("cancelled")):
+            return None
+        output = response.get("output", response.get("stdout"))
+    elif isinstance(response, str) and (header := _RESULT.match(response)):
+        if not _succeeded(response):
+            return None
+        _, marker, output = response[header.end():].replace("\r\n", "\n").partition("Output:\n")
+        if not marker:
+            return None
+    else:
+        output = response  # Codex Bash may supply only stdout.
+    if (not isinstance(output, str) or not output.strip() or "\0" in output or "\ufffd" in output
+            or re.match(r"^(?:\x1b\[[0-9;]*m)*Get-Content\s*:", output, re.I)):
+        return None
+    return Path(base) / name, output.replace("\r\n", "\n"), bool(ps)
+
+
 def diff_listing(arguments, response, cwd):
     """Parse a receipt or a candidate for an independent Git check. Never run shell text."""
     arguments = _decode(arguments)

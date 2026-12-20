@@ -4,31 +4,42 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import stat
 
 import shell_writes
 
 LABELS = {"unattributed": "首报来源未明", "retained": "已证实压缩保留", "delivered": "压缩后送达",
-          "reread": "重新读取恢复", "unverifiable": "不可核验"}
-PRIORITY = ("retained", "delivered", "unattributed", "reread", "unverifiable")
-SOURCES = {"context": "retained", "delivery": "delivered", "read": "reread"}
+          "reidentified": "路径重新识别", "unverifiable": "不可核验"}
+PRIORITY = ("retained", "delivered", "unattributed", "reidentified", "unverifiable")
+SOURCES = {"context": "retained", "delivery": "delivered", "path": "reidentified"}
 BINDING = ("sessionId", "epoch", "reportDigest", "evidenceRevision")
 
 
 def split_history(result):
     """Project pre-split rows without rewriting saved reports or inferring missing sources."""
     old = result.get("recovery")
-    if not old or "recalled" not in old.get("counts", {}):
+    if not old or "reread" not in old.get("counts", {}):
         return result
+    counts = dict(old["counts"])
+    counts["reidentified"] = counts.pop("reread")
     mixed = "delivered" not in old["counts"]
     if "files" not in old or len(old["files"]) != sum(old["counts"].values()):
-        counts = dict(old["counts"])
         if mixed and "retained" in counts:
             counts["legacyMixed"] = counts.pop("retained")
-        counts["legacyReported"] = counts.pop("recalled")
-        first = dict(matched=counts["legacyReported"], activeRecall="unverified", legacy=True)
-        return {**result, "recovery": {"counts": counts, "firstReport": first}}
+        first = old.get("firstReport")
+        if "recalled" in counts:
+            counts["legacyReported"] = counts.pop("recalled")
+            first = dict(matched=counts["legacyReported"], activeRecall="unverified", legacy=True)
+        return {**result, "recovery": {"counts": counts, "firstReport": first,
+                                       "contentReads": dict(verified=0, unverified=sum(counts.values()))}}
 
     def convert(row):
+        row = dict(row)
+        row.pop("contentRef", None)
+        if row["layer"] == "reread":
+            row.update(layer="reidentified", kind="path")
+        if "recalled" not in counts:
+            return row
         if row["layer"] == "recalled":
             return {**row, "reported": True, "layer": "unattributed"}
         row = {**row, "reported": False}
@@ -41,23 +52,24 @@ def split_history(result):
         return {**row, "layer": "unverifiable"}
 
     return {**result, "recovery": inventory([convert(row) for row in old["files"]],
-                                            [convert(row) for row in old.get("constraints", [])], legacy=True)}
+                                            [convert(row) for row in old.get("constraints", [])], legacy="recalled" in counts)}
 
 
-def describe(counts, first):
+def describe(counts, first, content):
     labels = {**LABELS, "legacyMixed": "旧版来源未区分", "legacyReported": "旧版首报列出"}
     summary = f"首报匹配 {first['matched']}"
     if first.get("legacy"):
         summary += "（旧版未记录首报与先前引用的交集）"
     else:
         summary += "（保留 {retained}、送达 {delivered}、来源未明 {unattributed}）".format(**first)
-    return summary + "。主动回忆无法核验。路径去重后，" + "、".join(
+    summary += "。主动回忆无法核验。路径去重后，" + "、".join(
         f"{label} {counts[key]}" for key, label in labels.items() if key in counts)
+    return summary + "。完整正文回读已核验 {verified}，未核验 {unverified}。只代表当次工具返回".format(**content)
 
 
 def summary(result):
     layers = split_history(result)["recovery"]
-    return describe(layers["counts"], layers["firstReport"])
+    return describe(layers["counts"], layers["firstReport"], layers["contentReads"])
 
 
 def initial(result):
@@ -78,7 +90,9 @@ def inventory(files, rules, *, legacy=False):
         first["legacy"] = True
     else:
         first.update({k: reported.count(k) for k in ("retained", "delivered", "unattributed")})
+    verified = sum("contentRef" in row for row in files)
     return {"files": files, "constraints": rules, "firstReport": first,
+            "contentReads": dict(verified=verified, unverified=len(files) - verified),
             "counts": {k: sum(row["layer"] == k for row in files) for k in LABELS}}
 
 
@@ -105,14 +119,16 @@ def reconcile(result, packet):
     rules = [dict(row) for row in old["constraints"]]
     index = {os.path.normcase(row["path"]): row for row in files}
     for event in packet["events"]:
-        if not isinstance(event, dict) or event.get("kind") not in ("context", "delivery", "read"):
-            raise ValueError("expected context, delivery or read evidence")
-        kind, ref = event["kind"], event.get("ref")
+        if not isinstance(event, dict) or event.get("kind") not in ("context", "delivery", "path", "read"):
+            raise ValueError("expected context, delivery or path evidence")
+        # Older callers use 'read' for a path receipt. No packet can attest a body.
+        kind = "path" if event["kind"] == "read" else event["kind"]
+        ref = event.get("ref")
         if not isinstance(ref, str) or not re.fullmatch(r"[\w.:-]{1,160}", ref):
             raise ValueError("each source requires a short reference ID")
-        if kind != "read" and result["epoch"] <= 0:
+        if kind != "path" and result["epoch"] <= 0:
             continue
-        if kind == "read" and event.get("success") is not True:
+        if kind == "path" and event.get("success") is not True:
             continue
         paths, texts = event.get("paths", []), event.get("constraints", [])
         for values in (paths, texts):
@@ -121,6 +137,8 @@ def reconcile(result, packet):
         for path in paths:
             if ".." not in Path(path).parts and (row := index.get(os.path.normcase(path))):
                 attach(row, kind, ref)
+        if event["kind"] == "path":
+            continue
         for row in rules:
             pin = result["pins"][row["index"]]
             if (pin["text"] in texts and type(pin.get("version")) is type(event.get("version"))
@@ -183,8 +201,59 @@ def verified_listing(root, rows, revision, commit):
     return names if names == displayed else []
 
 
-def observe_diff(state, arguments, response, cwd, tool_id):
-    """Attach a completed listing or a separate Git receipt to this check only."""
+def verified_body(path, output, powershell):
+    """Compare one local UTF-8 text file in memory. Never retain tool output or file data."""
+    limit = 64 * 1024
+    if len(output) > limit + 1 or not path.is_absolute() or str(path).startswith(("//", "\\")):
+        return False
+    if any(":" in part or part.endswith((" ", ".")) for part in path.parts[1:]):
+        return False
+    try:
+        for parent in reversed(path.parents):
+            info = parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                return False
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= limit
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return False
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            if not os.path.samestat(info, os.fstat(stream.fileno())):
+                return False
+            data = stream.read(limit + 1)
+            after = os.fstat(stream.fileno())
+        if len(data) != info.st_size or after.st_size != info.st_size or after.st_mtime_ns != info.st_mtime_ns:
+            return False
+        text = data.decode("utf-8-sig").replace("\r\n", "\n")
+        # PowerShell may append a record terminator after the raw string.
+        return output == text or (powershell and output == text + "\n")
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def observe_content(state, result, arguments, response, cwd, tool_id):
+    request = shell_writes.full_read(arguments, response, cwd)
+    if not request:
+        return
+    path, output, powershell = request
+    root = Path(state["root"])
+    old = result["recovery"]
+    for row in old.get("files", []):
+        if root / row["path"] != path:
+            continue
+        if not verified_body(path, output, powershell):
+            return
+        # The same file can already have a stronger path source. Preserve both.
+        attach(row, "path", tool_id)
+        row["contentRef"] = tool_id
+        result["recovery"] = inventory(old["files"], old["constraints"], legacy=old["firstReport"].get("legacy", False))
+        state["lastAssessment"]["result"] = result
+        return
+
+
+def observe_shell(state, arguments, response, cwd, tool_id):
+    """Keep path evidence separate from a verified return of file text."""
     from guard import ledger_worktree
 
     result = current(state)
@@ -192,6 +261,7 @@ def observe_diff(state, arguments, response, cwd, tool_id):
         return
     listing = shell_writes.diff_listing(arguments, response, cwd)
     if not listing:
+        observe_content(state, result, arguments, response, cwd, tool_id)
         return
     base, rows, revision, commit = listing
     external = base != state["root"]
@@ -212,5 +282,5 @@ def observe_diff(state, arguments, response, cwd, tool_id):
         tool_id = "git-check:" + tool_id
     if external:
         rows = [(Path(base) / path).as_posix() for path in rows if not Path(path).anchor]
-    event = {"kind": "read", "ref": tool_id, "paths": rows, "success": True}
+    event = {"kind": "path", "ref": tool_id, "paths": rows, "success": True}
     update(state, {**{key: result[key] for key in BINDING}, "events": [event]})

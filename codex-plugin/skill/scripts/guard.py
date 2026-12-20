@@ -603,7 +603,7 @@ def render(result: dict) -> str:
     if result.get("recovery") and result.get("actualFiles") is not None:
         lines.append(recovery.summary(result) + "。")
         if result["counts"]["missing"]:
-            lines.append("压缩后送达单独计数。只核对路径，未证实的内容是否保留仍未知。")
+            lines.append("路径证据不证明正文已读，工具返回也不能证明模型保留了内容。")
     if result.get("worktreeMatches"):
         lines.append("已按写入记录所在的唯一 Git 工作树核对相对路径。")
     if result.get("candidateFiles"):
