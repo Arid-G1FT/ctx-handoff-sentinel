@@ -57,7 +57,7 @@ def cutoff(state):
     return None
 
 
-def peer_text(item):
+def peer_text(item, session):
     """Only native collaboration deliveries and host-authored completion notices."""
     p = item["payload"]
     if item["type"] != "response_item" or item.get("metadata", {}).get("client_authored") is not False:
@@ -80,7 +80,7 @@ def peer_text(item):
         match = re.fullmatch(r"<subagent_notification>\s*(.+?)\s*</subagent_notification>", text, re.S)
         if match:
             notice = json.loads(match[1])
-            if re.fullmatch(UUID, notice["agent_path"]):
+            if re.fullmatch(UUID, notice["agent_path"]) and notice["agent_path"] != session:
                 return notice["status"].get("completed")
 
 
@@ -95,17 +95,22 @@ def references(state, window, end):
         return {}
     refs = {}
     for line in data.split(b"\n"):
-        if b"--save-report" in line and (b'"custom_tool_call"' in line or b'"function_call"' in line):
+        if (b"guard.py" in line and (b"--save-report" in line or b"--read-only" in line)
+                and (b'"custom_tool_call"' in line or b'"function_call"' in line)):
             break
         if b'"agent_message"' not in line and b"multi_agent.subagent_notification" not in line:
             continue
         try:
             item = json.loads(line)
-            text = peer_text(item)
-            if isinstance(text, str):
-                for name in re.findall(r"`([^`\r\n:]{1,512})(?::\d[\d,:–-]*)?`", text):
-                    if ".." not in Path(name).parts and not Path(name).anchor:
-                        refs.setdefault(name, item["payload"]["id"])
+            text = peer_text(item, state["sessionId"])
+            if not isinstance(text, str):
+                continue
+            for token in text.split("`")[1:-1:2]:
+                match = re.fullmatch(r"([^\r\n:]{1,512})(?::\d[\d,:–-]*)?", token)
+                if match:
+                    path = Path(match[1])
+                    if ".." not in path.parts and not path.anchor:
+                        refs.setdefault(path.as_posix(), item["payload"]["id"])
         except (KeyError, IndexError, AttributeError, TypeError, ValueError, RecursionError):
             continue
     return refs

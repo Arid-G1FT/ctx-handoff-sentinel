@@ -846,7 +846,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.save_report and args.session and args.report == "-":
             import delivery
             import session_state
-            delivery_stop = delivery.cutoff(session_state.load(args.session, root, args.state_dir))
+            try:
+                delivery_stop = delivery.cutoff(session_state.load(args.session, root, args.state_dir))
+            except (session_state.SessionNotInitialized, OSError, sqlite3.Error):
+                pass  # Preserve load_evidence's existing memory-only fallback.
         report = load_report(args.report)
         if not isinstance(report, dict):
             raise ValueError("report must be a JSON object")

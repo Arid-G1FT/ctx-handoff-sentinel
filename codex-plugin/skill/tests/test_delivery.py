@@ -49,13 +49,14 @@ class DeliveryTests(unittest.TestCase):
         with self.log.open("a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")
 
-    def message(self, names, *, source="collaboration", author="/root/review", recipient="/root", notice=False):
+    def message(self, names, *, source="collaboration", author="/root/review", recipient="/root",
+                notice=False, sender=None):
         body = "private wording " + " ".join(f"`{p}:20–24`" for p in names)
         meta = {"content_item_metadata": [{"provenance": {"type": "tool", "namespace": source}}]}
         ref = ("msg_" if notice else "amsg_") + str(uuid.uuid4())
         if notice:
             meta["content_item_kinds"] = ["multi_agent.subagent_notification"]
-            data = {"agent_path": str(uuid.uuid4()), "status": {"completed": body}}
+            data = {"agent_path": sender or str(uuid.uuid4()), "status": {"completed": body}}
             body = "<subagent_notification>\n" + json.dumps(data) + "\n</subagent_notification>"
             attrs = {"type": "message", "role": "user"}
         else:
@@ -98,9 +99,21 @@ class DeliveryTests(unittest.TestCase):
         self.message(self.paths, recipient="/root/other")
         self.message(self.paths, source="other")
         self.message(self.paths, source="user", notice=True)
+        self.message(self.paths, source="multi_agent_v1", notice=True, sender=self.sid)
         self.emit(type="message", role="assistant", content=[{"type": "output_text", "text": "`src/p10.py`"}])
         self.message(self.paths[4:6], source="multi_agent_v1", notice=True)
         self.assertEqual(self.save()["recovery"]["counts"]["retained"], 2)
+
+    def test_skip_nonpaths_without_swallowing_the_next_citation(self):
+        self.compact()
+        self.message(["D:/unrelated/a.py", "./src/p4.py", "note:wrong", "src/p5.py", "../src/p6.py"])
+        self.emit(type="function_call", arguments="rg -- --save-report docs")
+        self.message(["src/p7.py"])
+        self.emit(type="function_call", arguments="guard.py --read-only --report -")
+        self.message(["src/p8.py"])
+        rows = self.save()["recovery"]["files"]
+        self.assertEqual({r["path"] for r in rows if r["layer"] == "retained"},
+                         {"src/p4.py", "src/p5.py", "src/p7.py"})
 
     def test_unique_short_citation_requires_whole_tree_and_no_chat_collision(self):
         other = self.home / "other"
