@@ -65,6 +65,8 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
     for fact in result.get("taskFacts", []):
         kind = {"objective": "目标", "progress": "进度", "decision": "决策"}[fact["kind"]]
         status = "待核对" if fact in result.get("missingTaskFacts", []) else "已匹配"
+        if fact in result.get("progressUpdates", []):
+            status = "进度更新待核实"
         out.append(f"- 记录的{kind}（{status}，来源 {fact['source']}）{fact['text']}")
     if result.get("reasons"):
         out.extend(bullet(result["reasons"]))

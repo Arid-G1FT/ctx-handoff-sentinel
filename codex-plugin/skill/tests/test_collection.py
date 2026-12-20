@@ -64,11 +64,11 @@ class CollectionTests(unittest.TestCase):
         self.event("PostModelRequest", token_usage={"input_tokens": 120})
         prior = self.state()
         shown = str(self.event("UserPromptSubmit", prompt="guard show"))
-        for label in ("任务健康度", "哨兵运行状态", "证据完整度", "0.1.8", "最近自动采集"):
+        for label in ("任务健康度", "哨兵运行状态", "证据完整度", "0.1.9", "最近自动采集"):
             self.assertIn(label, shown)
         self.assertNotIn("PRIVATE_GOAL", shown)
         self.assertEqual(self.state(), prior)
-        self.assertEqual(prior["events"][-1]["version"], "0.1.8")
+        self.assertEqual(prior["events"][-1]["version"], "0.1.9")
         info = sessions.status(prior, self.store)
         self.assertEqual(info["evidenceIntegrity"]["taskFacts"], 1)
         self.assertFalse(info["runtime"]["live"])

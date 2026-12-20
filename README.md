@@ -8,6 +8,8 @@
 
 [本地任务卡与接手差异核对 · Offline task cards](skill/references/task-card.md)
 
+[Codex 自动压缩后的恢复检查 · Codex recovery checks](codex-plugin/README.md)
+
 **已在 DSH 插件市场上架** · [市场页面](https://awesome-dsh-plugin.com/p/Arid-G1FT/ctx-handoff-sentinel--dsh-plugin/) · 分类 `session`
 
 </div>

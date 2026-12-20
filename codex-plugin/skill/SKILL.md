@@ -19,6 +19,8 @@ Automatic bookkeeping is optional. Keep the user's task moving with the current 
 
 ## Record the task before a check
 
+Use absolute paths for writes in another worktree. Separate the latest review outcome from the previous progress note. A reported update still needs independent verification. A red result identifies a specific recall or authorization issue and cannot measure remaining context.
+
 The Hook retains a bounded local excerpt of the request and recognizes simple first goals and leading goal, progress or decision labels. Supplement ambiguous goals and important milestones with `session_state.py pin --best-effort --kind KIND --text "..." --source "..."` and the session routing arguments. Use one short confirmed fact per pin. Never pin the whole message, a guess, or a secret. Do not use a recall report to create its own evidence.
 
 - `objective` records the current goal. A leading `新任务：` or `New task:` already switches the task. Otherwise add `--new-task` only for an explicit switch. Previous progress, decisions, goals, ordinary constraints and the old file audit are archived. Prior permissions do not transfer.

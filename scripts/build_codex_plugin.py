@@ -1,0 +1,43 @@
+"""Assemble a local Codex marketplace without copying user state or tests."""
+import argparse
+import json
+from pathlib import Path
+import shutil
+
+ROOT = Path(__file__).resolve().parents[1]
+PLUGIN = ROOT / "codex-plugin"
+
+
+def build(market):
+    manifest = json.loads((PLUGIN / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))
+    plugin = market / "ctx-guard"
+    plugin.mkdir(parents=True, exist_ok=False)
+    for rel in [".codex-plugin/plugin.json", "hooks/hooks.json"]:
+        (plugin / rel).parent.mkdir()
+        shutil.copyfile(PLUGIN / rel, plugin / rel)
+    scripts = plugin / "skill/scripts"
+    scripts.mkdir(parents=True)
+    for name in ("guard", "handoff", "codex_hook", "session_state", "shell_writes", "runtime_status"):
+        shutil.copyfile(PLUGIN / "skill/scripts" / (name + ".py"), scripts / (name + ".py"))
+    catalog = {
+        "name": "context-sentinel-local",
+        "interface": {"displayName": "本地上下文哨兵"},
+        "plugins": [{
+            "name": manifest["name"],
+            "source": {"source": "local", "path": "./ctx-guard"},
+            "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+            "category": "Productivity",
+        }],
+    }
+    target = market / ".agents/plugins/marketplace.json"
+    target.parent.mkdir(parents=True)
+    with target.open("x", encoding="utf-8") as out:
+        json.dump(catalog, out, ensure_ascii=False, indent=2)
+    print(json.dumps({"marketplace": str(market), "version": manifest["version"]}))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", type=Path, help="fresh local marketplace directory")
+    args = parser.parse_args()
+    build(args.output or ROOT / "dist/codex-marketplace")

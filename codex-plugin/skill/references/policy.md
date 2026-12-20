@@ -17,9 +17,13 @@ The session or an independent `--pins` JSON array supplies the evidence. Each it
 
 Text comparison normalizes Unicode, case, whitespace and terminal periods. Only a limited set of prohibition forms and data-transfer synonyms are equivalent. An explicitly uncertain match requires review. A missing critical boundary or a completely omitted prohibition can turn red. Read-only restrictions, direct prohibited actions and approval prerequisites are checked against simple affirmative clauses. The script cannot prove intent or approval from free text. Independently check the user’s actual authorization and outstanding conflicts before acting.
 
-Verification resolves executable entries and simple direct Python, Node and PowerShell script paths without launching any reported command. Shell expressions, module names, arguments and outcomes still need separate verification.
+The checker accepts a complete constraint sentence in a longer entry. A partial phrase or a comma-separated fragment cannot establish a match. An update from an active review to a reported outcome on the same PR and commit is marked for verification. It does not change stored facts or grant approval.
+
+Verification resolves executable entries and simple direct Python, Node and PowerShell script paths without launching any reported command. Known read-only cmdlets such as Get-Content require an available PowerShell executable. Shell expressions, module names, arguments and outcomes still need separate verification.
 
 ## Independent file audit
+
+Use absolute paths for writes outside the chat root. For a ledger of absolute paths in a single local Git worktree the checker can align a relative entry to that tree when the entire relative path agrees and there is no conflicting file at the chat root. This alignment never expands the spot-check read boundary or changes the recorded coverage.
 
 The Hook attributes successful native writes and recognizable literal shell targets to the root task, retaining the child agent identifier when supplied. Ambiguous writes can leave the audit partial. A shared worktree cannot prove which chat made a Git change. Switching tasks starts a fresh file baseline. File lists and command bodies never supply task goals.
 

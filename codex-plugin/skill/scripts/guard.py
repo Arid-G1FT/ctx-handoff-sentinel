@@ -158,6 +158,13 @@ def has_executable_entry(root: str, command: str) -> bool:
     if match is None:
         return False
     entry = next(value for value in match.groups() if value is not None)
+    # PowerShell built-ins have no executable file. Only recognize simple plans,
+    # never invoke a shell (or the report's command) to resolve them.
+    if entry.casefold() in {"get-content", "get-childitem", "get-item", "test-path", "select-string",
+                            "get-filehash", "get-location", "get-command"}:
+        return not re.search(r"[;&|<>()\r\n`]", command) and bool(
+            shutil.which("pwsh") or (os.name == "nt" and shutil.which("powershell"))
+        )
     if "/" in entry or "\\" in entry:
         entry = os.path.join(root, entry)
     if shutil.which(entry) is None:
@@ -222,6 +229,33 @@ def constraint_key(text: str) -> tuple[bool, str]:
     return (True, action_key(denial[1])) if denial else (False, key)
 
 
+def constraint_keys(text: str) -> set[tuple[bool, str]]:
+    # Keep multi-sentence rules intact, and also recognize independent sentences.
+    # Never match arbitrary substrings or split qualifying clauses at commas.
+    parts = re.split(r"[。；;\n]+|(?<=\.)\s+", text)
+    return {constraint_key(part) for part in [text, *parts] if part.strip()}
+
+
+def review_update(prior: str, current: set[str]) -> bool:
+    """Classify a reported review transition; never infer approval or replace a pin."""
+    def anchor(text):
+        refs = re.findall(r"(?<![a-z0-9])pr\s*#(\d+)\b", text)
+        # Dates and numeric ticket IDs are not reliable commit anchors.
+        commits = [token for token in re.findall(r"(?<![0-9a-z])[0-9a-f]{7,40}(?![0-9a-z])", text)
+                   if not token.isdigit()]
+        if len(refs) == len(commits) == 1:
+            return refs[0], commits[0]
+        return None
+
+    prior = pin_key(prior)
+    key = anchor(prior)
+    if not key or not re.search(r"正(?:在)?(?:独立)?审查|审查中|under review", prior):
+        return False
+    return any(anchor(line) == key and re.search(
+        r"审查(?:已|未|不)?(?:完成|通过|退回)|changes requested|review completed", line
+    ) for line in current)
+
+
 def parse_pins(items: object, default_source: str) -> list[dict[str, str]]:
     if not isinstance(items, list):
         raise ValueError("pins must be a JSON array")
@@ -282,12 +316,18 @@ def task_health(root: str, report: dict, pins: list[dict]) -> dict:
     """No ledger, coverage, file list or spot-check inputs participate in health."""
     facts = [pin for pin in pins if pin.get("kind") in TASK_FIELDS]
     rules = [pin for pin in pins if pin.get("kind") not in TASK_FIELDS]
-    recall = {constraint_key(row["text"]) for row in report.get("constraints") or []
-              if row.get("certain", True) is True}
-    tentative = {constraint_key(row["text"]) for row in report.get("constraints") or []}
+    recall, tentative = set(), set()
+    for row in report.get("constraints") or []:
+        keys = constraint_keys(row["text"])
+        tentative.update(keys)
+        if row.get("certain", True) is True:
+            recall.update(keys)
     missing = [pin for pin in rules if constraint_key(pin["text"]) not in recall]
     facts_by_kind = {kind: recalled_facts(report, kind) for kind in TASK_FIELDS}
     absent = [pin for pin in facts if pin_key(pin["text"]) not in facts_by_kind[pin["kind"]]]
+    updates = [pin for pin in absent if pin["kind"] == "progress"
+               and review_update(pin["text"], facts_by_kind["progress"])]
+    absent = [pin for pin in absent if pin not in updates]
     next_step = report.get("nextStep") or ""
     unknowns = [str(item) for item in report.get("unknowns") or []]
     actions = proposed_actions(next_step)
@@ -295,6 +335,9 @@ def task_health(root: str, report: dict, pins: list[dict]) -> dict:
     level = "green" if pins else "unassessed"
     reasons, notes = [], []
 
+    if updates:
+        level = "yellow"
+        reasons.append("同一 PR 与提交有进度更新，需核实评审结果，未据此放行")
     if absent:
         level = "yellow"
         labels = {"objective": "任务目标", "progress": "当前进度", "decision": "关键决策"}
@@ -329,7 +372,8 @@ def task_health(root: str, report: dict, pins: list[dict]) -> dict:
         if conditional and not re.match(r"^先(?:取得|获得|得到)(?:用户)?(?:明确)?(?:确认|同意|批准|授权)", next_step):
             negative, action = True, action_key(conditional[1])
         read_only = READ_ONLY.fullmatch(text)
-        if (negative and (conflicts(action, actions) or (False, action) in recall)) or (
+        if (negative and (conflicts(action, actions) or (False, action) in recall
+                          or (False, "允许" + action) in recall or (False, "可以" + action) in recall)) or (
             read_only and any(WRITE_ACTION.match(candidate) for candidate in actions)
         ):
             level = "red"
@@ -375,17 +419,47 @@ def task_health(root: str, report: dict, pins: list[dict]) -> dict:
     return {
         "level": level, "label": LEVEL_LABEL[level], "reasons": reasons, "notes": notes,
         "pins": rules, "missingPins": missing, "taskFacts": facts, "missingTaskFacts": absent,
-        "verificationStatus": verify_status,
+        "verificationStatus": verify_status, "progressUpdates": updates,
     }
+
+
+def ledger_worktree(actual):
+    """Infer an alternate root only from an unambiguous, local Git ledger."""
+    if not actual or not all(os.path.isabs(p) and not p.startswith(("//", "\\\\")) for p in actual):
+        return None
+    roots = set()
+    checked = set()
+    for raw in actual:
+        parent = Path(raw).parent
+        if parent in checked:
+            continue
+        checked.add(parent)
+        top = next((p for p in (parent, *parent.parents) if (p / ".git").exists()), None)
+        if top is None:
+            return None
+        roots.add(top)
+        if len(roots) > 1:
+            return None
+    top = roots.pop()
+    code, path = run_git(str(top), ["rev-parse", "--show-toplevel"])
+    return str(top) if code == 0 and Path(path.strip()) == top else None
 
 
 def file_audit(root: str, report: dict, actual: list[str] | None, label: str, complete: bool) -> dict:
     reported = {}
+    observed = {os.path.normcase(path): path for path in actual or []}
+    worktree = ledger_worktree(actual)
+    rebased = 0
     for entry in report.get("files") or []:
         path = normalize_path(root, entry["path"])
+        if (worktree and path and not os.path.isabs(entry["path"]) and ".." not in Path(entry["path"]).parts
+                and not os.path.exists(os.path.join(root, path))):
+            other = normalize_path(root, os.path.join(worktree, path))
+            if other and os.path.normcase(other) in observed:
+                path = other
+                rebased += 1
         if path is not None:
             reported[os.path.normcase(path)] = path
-    observed = {os.path.normcase(path): path for path in actual or []}
     missing = [path for key, path in observed.items() if key not in reported]
     extra = [path for key, path in reported.items() if key not in observed] if actual is not None else []
     complete = complete and actual is not None
@@ -393,7 +467,7 @@ def file_audit(root: str, report: dict, actual: list[str] | None, label: str, co
     return {
         "counts": {"actualFiles": len(observed), "reportedFiles": len(reported),
                    "missing": len(missing), "phantom": len(extra)},
-        "evidence": label,
+        "evidence": label, "worktreeMatches": rebased,
         "evidenceStatus": "complete" if complete else "insufficient",
         "fileListStatus": status if complete else "unverified",
         "actualFiles": list(observed.values()) if actual is not None else None,
@@ -438,7 +512,8 @@ def recall_counts(result: dict) -> dict[str, int]:
     facts_total = len(result.get("taskFacts", []))
     return {
         "taskFactsTotal": facts_total,
-        "taskFactsMatched": facts_total - len(result.get("missingTaskFacts", [])),
+        "taskFactsMatched": facts_total - len(result.get("missingTaskFacts", [])) - len(result.get("progressUpdates", [])),
+        "taskFactsUpdated": len(result.get("progressUpdates", [])),
         "pinsMatched": pins_total - len(result["missingPins"]),
         "pinsTotal": pins_total,
         "filesMatched": counts["actualFiles"] - counts["missing"],
@@ -456,6 +531,8 @@ def render(result: dict) -> str:
     lines.extend(f"提示 · {note}" for note in result["notes"])
     lines.append("独立文件审计（不参与健康判定）")
     lines.append("文件匹配 {filesMatched}/{filesObserved}（已记录路径）。".format(**counts))
+    if result.get("worktreeMatches"):
+        lines.append("已按写入记录所在的唯一 Git 工作树核对相对路径。")
     if result.get("candidateFiles"):
         lines.append(f"命令行候选路径 {len(result['candidateFiles'])} 个，仅获修改时间佐证，未计入匹配。")
     unverified_paths = result["counts"]["reportedFiles"] - counts["filesMatched"]

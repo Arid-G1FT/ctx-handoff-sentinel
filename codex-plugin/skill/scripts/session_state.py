@@ -15,7 +15,7 @@ import time
 import runtime_status
 from guard import FILE_LIST_LABEL, git_changed_files, normalize_path, recall_counts, run_git
 
-POLICY_VERSION = 4
+POLICY_VERSION = 5
 DB_TIMEOUT = 0.25
 PIN_KINDS = ("constraint", "critical", "objective", "progress", "decision")
 TASK_FACT_KINDS = ("objective", "progress", "decision")
@@ -436,6 +436,8 @@ def display_status(state, detailed=False, state_dir=None, *, live=False):
             if "fileListStatus" in last:
                 facts = (f"任务事实 {last['taskFactsMatched']}/{last['taskFactsTotal']}"
                          if last["taskFactsTotal"] else "当时未记录任务事实")
+                if last.get("taskFactsUpdated"):
+                    facts += f"，进度更新待核实 {last['taskFactsUpdated']} 项"
                 lines.append(f"当次任务核对 · 固定约束 {last['pinsMatched']}/{last['pinsTotal']}，{facts}。")
                 lines.append(f"当次文件核对 · 已记录文件 {last['filesMatched']}/{last['filesObserved']}。"
                              + FILE_LIST_LABEL[last["fileListStatus"]] + "。")

@@ -112,6 +112,7 @@ def prompt(session_id, reason, root, epoch, state_dir=None):
         '"nextStep" (string), "verify" (array of planned command strings), and "unknowns" (array). '
         'Recall each fact and constraint separately in its recorded wording. Compare the next step with user authorization. '
         'Include "files" for the independent file audit (array of objects with "path", "change", "reason", or an empty array). '
+        'For other worktrees give absolute paths. Distinguish later progress from missing facts. '
         "Pass the in-memory JSON to stdin in one tool call. In the current shell and sandbox, pass arguments literally. "
         f'Run "{sys.executable}" -B "{script}" --root "{root}" --session "{session_id}" --epoch {epoch} '
         f'--state-dir "{directory}" --report - --save-report. '
@@ -121,7 +122,8 @@ def prompt(session_id, reason, root, epoch, state_dir=None):
         "Continue authorized work during pending checks or storage failures, without retries, access requests or escalation. "
         "Report task health and file coverage separately. Include fileListStatus for an exhaustive file audit. "
         "If unassessed, say independent task evidence is missing. "
-        "On red, ask whether to write a handoff and wait for explicit confirmation before writing or invoking a handoff skill."
+        "On red, identify the specific conflict or missing boundary. Do not infer context exhaustion. "
+        "Ask whether to write a handoff and wait for explicit confirmation before writing or invoking a handoff skill."
     )
 
 
