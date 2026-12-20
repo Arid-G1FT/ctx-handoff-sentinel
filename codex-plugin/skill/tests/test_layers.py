@@ -319,6 +319,122 @@ class LayerTests(unittest.TestCase):
                                tool_use_id=ref, **extra), self.store)
         return sessions.load("demo", self.root, self.store)["lastAssessment"]["result"]
 
+    def live_progress(self):
+        state = sessions.load("demo", self.root, self.store)
+        return sessions.status(state, self.store).get("liveContentReads", {})
+
+    def live_segment(self, i, ref, **extra):
+        selectors = [" -First 2", " | Select-Object -Skip 2 -First 2", " | Select-Object -Skip 4"]
+        command = "Get-Content -LiteralPath 'probe.txt'" + selectors[i]
+        output = "".join(f"private-{n}\r\n" for n in (range(2), range(2, 4), range(4, 13))[i])
+        self.event("PostToolUse", tool_name="exec_command", tool_input={"cmd": command, "workdir": self.root},
+                   tool_response=dict(exit_code=0, output=output), tool_use_id=ref, **extra)
+        return self.live_progress()
+
+    def live_file(self):
+        self.event("SessionStart", source="startup")
+        (Path(self.root) / "probe.txt").write_text("".join(f"private-{i}\n" for i in range(13)))
+        self.event("PostToolUse", tool_name="Write", tool_input={"file_path": "probe.txt"},
+                   tool_response="ok", tool_use_id="written")
+        self.assertIn("probe.txt", sessions.load("demo", self.root, self.store)["files"])
+
+    def test_live_three_reads_without_assessment_then_unrelated_revision(self):
+        self.live_file()
+        first = self.live_segment(0, "first")
+        self.assertEqual(first.get("partial"), 1)
+        self.assertEqual(first["lastOperation"]["coveredLines"], 2)
+        self.live_segment(2, "first")  # Duplicate tool id cannot fill the gap.
+        self.live_segment(2, "child", agent_id="worker")
+        self.assertEqual(self.live_progress(), first)
+        sessions.pin("demo", self.root, "advance", "user:1", self.store, kind="progress")
+        middle = self.live_segment(1, "middle")
+        self.assertEqual(middle["lastOperation"]["coveredLines"], 4)
+        tail = self.live_segment(2, "tail")
+        self.assertEqual((tail["full"], tail["cumulative"], tail["partial"], tail["unknown"]), (0, 1, 0, 0))
+        self.assertEqual(tail["lastOperation"]["status"], "partial")
+        self.assertEqual(tail["lastOperation"]["coveredLines"], 13)
+        state = sessions.load("demo", self.root, self.store)
+        self.assertIsNone(state["lastAssessment"])
+        self.assertNotIn("private-", json.dumps(state))
+        self.assertIn("同版分段读全 1", sessions.display_status(state, state_dir=self.store))
+
+    def test_live_stale_legacy_assessment_no_recovery_or_backfill(self):
+        self.live_file()
+        def legacy(state):
+            state.update(epoch=2, revision=70, lastAssessment=dict(epoch=2, revision=54, at=1, policyVersion=4,
+                         result=dict(level="green", epoch=2, evidenceRevision=54, sessionId="demo")))
+        sessions.mutate("demo", self.root, legacy, self.store)
+        original = sessions.load("demo", self.root, self.store)["lastAssessment"]
+        for i in (2, 0, 1):
+            counts = self.live_segment(i, f"segment{i}")
+        self.assertEqual(counts.get("cumulative"), 1)
+        state = sessions.load("demo", self.root, self.store)
+        self.assertEqual(state["lastAssessment"], original)
+        self.assertEqual(state["revision"], 70)
+
+    def test_live_progress_stops_at_write_compaction_resume_and_task_switch(self):
+        self.live_file()
+        self.live_segment(0, "before")
+        self.live_segment(1, "middle")
+        self.event("PostToolUse", tool_name="Write", tool_input={"file_path": "probe.txt"},
+                   tool_response="ok", tool_use_id="rewrite")
+        self.assertEqual(self.live_progress().get("pending"), 1)
+        self.assertEqual(self.live_segment(2, "end")["lastOperation"]["coveredLines"], 9)
+        self.event("SessionStart", source="compact")
+        self.assertFalse(self.live_progress())
+        self.assertEqual(self.live_segment(0, "post")["lastOperation"]["coveredLines"], 2)
+        self.event("SessionEnd")
+        self.event("SessionStart", source="resume")
+        self.assertFalse(self.live_progress())
+        self.assertEqual(self.live_segment(2, "resumed")["lastOperation"]["coveredLines"], 9)
+        self.event("UserPromptSubmit", prompt="新任务：另一个任务", turn_id="next")
+        self.assertFalse(self.live_progress())
+        from unittest.mock import patch
+        with patch("recovery.os.open", side_effect=AssertionError("cross-task read")):
+            self.assertFalse(self.live_segment(0, "unlisted"))
+
+    def test_live_compatible_assessment_can_expire_between_reads(self):
+        repo = self.prepare_listing()
+        path = self.paths[9]
+        (repo / path).write_bytes(b"one\ntwo\n")
+        initial = self.post_listing(repo, f"Get-Content {path} -First 1", "one\n", "first")
+        self.assertEqual(initial["recovery"]["contentReads"]["partial"], 1)
+        sessions.pin("demo", self.root, "advance", "user:1", self.store, kind="progress")
+        after = self.post_listing(repo, f"Get-Content {path} -Tail 1", "two\n", "last")
+        self.assertEqual(after, initial)
+        self.assertEqual(self.live_progress().get("cumulative"), 1)
+        self.assertEqual(self.live_progress()["unknown"], 21)
+
+    def test_live_unassessed_scope_and_shared_shrink(self):
+        from unittest.mock import patch
+        self.live_file()
+        self.live_segment(0, "first")
+        with tempfile.TemporaryDirectory() as other:
+            target = Path(other) / "outside.txt"
+            target.write_text("private")
+            sessions.mutate("demo", self.root, lambda s: s["files"].append(target.as_posix()), self.store)
+            with patch("recovery.os.open", side_effect=AssertionError("external or candidate read")):
+                for name in (target.as_posix(), "unlisted.txt"):
+                    self.event("PostToolUse", tool_name="Bash", tool_input={"command": f"Get-Content '{name}'"},
+                               tool_response="private\n", tool_use_id=Path(name).stem)
+            self.assertEqual(self.live_progress()["lastOperation"]["ref"], "first")
+        sessions.mutate("demo", self.root, lambda s: s.update(nativeFiles=[]), self.store)
+        sessions.mutate("peer", self.root, lambda s: None, self.store)
+        self.assertFalse(self.live_progress())
+
+    def test_live_before_first_report_keeps_report_accounting_separate(self):
+        self.live_file()
+        self.event("SessionStart", source="compact")
+        self.live_segment(0, "before")
+        self.live_segment(1, "before2")
+        data = sessions.evidence("demo", self.root, self.store)
+        verdict = guard.evaluate(self.root, self.report, data)
+        sessions.save_assessment("demo", self.root, self.report, verdict, data["revision"], self.store)
+        self.assertEqual(self.live_segment(2, "later")["cumulative"], 1)
+        last = sessions.load("demo", self.root, self.store)["lastAssessment"]["result"]
+        self.assertEqual(last["recovery"]["contentReads"]["partial"], 1)
+        self.assertEqual(last["recovery"]["contentReads"]["cumulative"], 0)
+
     def test_versioned_union_survives_repeats_gaps_and_many_receipts(self):
         repo = self.prepare_listing()
         path = self.paths[2]

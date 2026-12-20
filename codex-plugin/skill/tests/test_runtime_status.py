@@ -36,7 +36,7 @@ class RuntimeStatusTests(unittest.TestCase):
 
     def test_installation_and_trust_records_are_separate_from_session_evidence(self):
         self.install("0.1.9")
-        self.install("0.1.18")
+        self.install("0.1.19")
         self.install("9.0.0", name="another-plugin")
         self.config.write_text(
             '[plugins."ctx-guard@context-sentinel-local"]\nenabled = true\n'
@@ -50,7 +50,7 @@ class RuntimeStatusTests(unittest.TestCase):
             'trusted_hash = "other"\n', encoding="utf-8")
         with patch.dict(os.environ, {"CODEX_HOME": str(self.home)}):
             info = runtime_status.inspect_runtime({"events": []})
-        self.assertEqual(info["installedVersion"], "0.1.18")
+        self.assertEqual(info["installedVersion"], "0.1.19")
         self.assertTrue(info["enabled"])
         self.assertEqual(info["trustRecords"], 2)
         self.assertEqual(info["status"], "unknown")
@@ -72,6 +72,14 @@ class RuntimeStatusTests(unittest.TestCase):
         self.assertIn("重新打开", display)
         self.assertEqual(self.inspect(assessment=20, at=None)["status"], "stale")
         self.assertEqual(self.inspect(assessment=5)["status"], "unknown")
+
+    def test_tool_version_is_distinct_from_latest_model_event(self):
+        self.install(runtime_status.VERSION)
+        state = dict(events=[dict(event="PostModelRequest", at=20, version=runtime_status.VERSION)],
+                     hookObservations={"PostToolUse": dict(at=10, version="0.1.8")})
+        info = runtime_status.inspect_runtime(state, home=self.home)
+        self.assertEqual(info.get("lastToolVersion"), "0.1.8")
+        self.assertIn("最近工具 Hook 版本 0.1.8", runtime_status.describe_runtime(info))
 
     def test_matching_version_stays_observed_even_after_idle_or_manual_assessment(self):
         self.install(runtime_status.VERSION)

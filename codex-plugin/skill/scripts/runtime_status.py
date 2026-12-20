@@ -12,7 +12,7 @@ except ImportError:
     tomllib = None
 
 
-VERSION = "0.1.18"
+VERSION = "0.1.19"
 PLUGIN_ID = "ctx-guard@context-sentinel-local"
 HOOKS = ("session_start", "post_tool_use", "post_model_request", "user_prompt_submit", "session_end")
 
@@ -101,8 +101,10 @@ def inspect_runtime(state, *, live=False, home=None):
         status = "unknown"
     observations = {r["event"]: r for r in state.get("events", []) if "event" in r}
     observations.update(state.get("hookObservations", {}))
+    tool = observations.get("PostToolUse", {})
+    tool_version = tool.get("version") if _time(tool.get("at")) is not None else None
     return {"status": status, "installedVersion": installed, "lastVersion": last_version, "lastAt": last_at,
-            "lastToolAt": _time(observations.get("PostToolUse", {}).get("at")),
+            "lastToolAt": _time(tool.get("at")), "lastToolVersion": tool_version,
             "lastModelAt": _time(observations.get("PostModelRequest", {}).get("at")),
             "trustRecords": trust_records, "enabled": enabled, "live": bool(live), "liveVersion": live_version}
 
@@ -124,6 +126,7 @@ def describe_runtime(info):
     query = f"本次查询已直接收到 Hook（版本 {info['liveVersion']}）" if info["live"] else "本次查询无 Hook 直接响应"
     text = (f"Hook 运行 · {labels[status]} · 本机安装版本 {installed} · 最近自动采集 {recent}"
             f" · 本机信任记录 {trust} · {query}")
+    text += f" · 最近工具 Hook 版本 {info.get('lastToolVersion') or '无记录'}"
     if status == "disabled":
         return text + "。可启用插件后重新打开或新建会话。"
     if status in ("stale", "unknown"):

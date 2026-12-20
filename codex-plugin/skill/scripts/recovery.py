@@ -80,6 +80,11 @@ def describe(counts, first, content):
         summary += "（保留 {retained}、送达 {delivered}、来源未明 {unattributed}）".format(**first)
     summary += "。主动回忆无法核验。路径去重后，" + "、".join(
         f"{label} {counts[key]}" for key, label in labels.items() if key in counts)
+    return summary + describe_content(content)
+
+
+def describe_content(content):
+    summary = ""
     if op := content.get("lastOperation"):
         labels = {"unread": "Git 路径块仅列名，未读正文", "partial": "部分读取", "full": "单次读全", "unknown": "不可核验"}
         summary += f"。最近一次可识别的操作（{op['ref']}）{labels[op['status']]} {op['files']}"
@@ -340,10 +345,8 @@ def verified_body(request, output):
         return None
 
 
-def read_target(state, tool_id):
-    if state.get("closed") or not isinstance(tool_id, str) or not re.fullmatch(r"[\w.:-]{1,160}", tool_id):
-        return None
-    return current(state)
+def eligible_tool(state, tool_id):
+    return not state.get("closed") and isinstance(tool_id, str) and re.fullmatch(r"[\w.:-]{1,160}", tool_id)
 
 
 def record_part(row, part):
@@ -417,6 +420,9 @@ def record_snapshot(row, snapshot, tool_id):
 
 def suspend_written(state, paths):
     """A write is a reason to recheck, not permission to read the changed file."""
+    for path, row in state.get("liveReads", {}).get("rows", {}).items():
+        if os.path.normcase(path) in paths:
+            retire_read(row)
     result = current(state)
     if not result:
         return
@@ -433,40 +439,65 @@ def suspend_written(state, paths):
     state["lastAssessment"]["result"] = result
 
 
+def live_counts(state):
+    """Count only this ledger's observations. Never seed them from a report."""
+    live = state.get("liveReads")
+    if not live or state.get("closed"):
+        return None
+    counts = content_counts([dict(live["rows"].get(path, {})) for path in state["files"]])
+    return dict(counts, lastOperation=live["lastOperation"])
+
+
 def observe_content(state, request, response, tool_id):
-    result = read_target(state, tool_id)
-    if not result:
+    if not eligible_tool(state, tool_id):
         return
     root = Path(state["root"])
-    old = result["recovery"]
-    for row in old.get("files", []):
-        if root / row["path"] != request.path or row["path"] not in state["files"]:
-            continue
-        output = shell_writes.read_output(response)
-        snapshot = verified_body(request, output) if isinstance(output, str) else None
-        span = snapshot[0] if snapshot else None
-        status = "unknown" if span is None else "partial" if span else "full"
+    if ".." in request.path.parts:
+        return
+    path = next((p for p in state["files"] if root / p == request.path), None)
+    if not path:
+        return
+    result = current(state)
+    old = result["recovery"] if result else None
+    row = next((r for r in old.get("files", []) if r["path"] == path), None) if old else None
+    # An absolute external path still needs the existing assessment binding.
+    if row is None and not request.path.is_relative_to(root):
+        return
+
+    output = shell_writes.read_output(response)
+    snapshot = verified_body(request, output) if isinstance(output, str) else None
+    span = snapshot[0] if snapshot else None
+    status = "unknown" if span is None else "partial" if span else "full"
+
+    def record(target):
         if snapshot:
-            record_snapshot(row, snapshot, tool_id)
+            record_snapshot(target, snapshot, tool_id)
         elif output is not None:
-            retire_read(row)
-        if span is not None:
-            attach(row, "path", tool_id)
+            retire_read(target)
         operation = dict(status=status, ref=tool_id, files=1, **(span or {}))
         if span:
-            coverage = row["readCoverage"]
+            coverage = target["readCoverage"]
             operation.update(coveredLines=coverage["coveredLines"], totalLines=coverage["totalLines"])
+        return operation
+
+    # A tool event can inform two different windows. Only the current report
+    # gets a path reference, and only from its own post-report observations.
+    live = state.setdefault("liveReads", {"rows": {}})
+    live["lastOperation"] = record(live["rows"].setdefault(path, {}))
+    if row is not None:
+        operation = record(row)
+        if span is not None:
+            attach(row, "path", tool_id)
         result["recovery"] = inventory(old["files"], old["constraints"], legacy=old["firstReport"].get("legacy", False),
                                        operation=operation)
         state["lastAssessment"]["result"] = result
-        return
 
 
 def observe_shell(state, arguments, response, cwd, tool_id):
     """Keep path evidence separate from a verified return of file text."""
     from guard import ledger_worktree
 
-    result = read_target(state, tool_id)
+    result = current(state) if eligible_tool(state, tool_id) else None
     if not result:
         return
     listing = shell_writes.diff_listing(arguments, response, cwd)
