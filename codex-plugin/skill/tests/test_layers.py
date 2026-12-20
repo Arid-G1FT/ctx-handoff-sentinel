@@ -356,6 +356,53 @@ class LayerTests(unittest.TestCase):
         self.assertNotIn("secret text", json.dumps(state))
         self.assertIn("同版分段读全 1", sessions.display_status(state, state_dir=self.store))
 
+    def test_versioned_cannot_bridge_an_unbound_version_or_silent_rewrite(self):
+        from unittest.mock import patch
+        repo = self.prepare_listing()
+        path = self.paths[9]
+        target = repo / path
+        src = f"Get-Content {path}"
+        original = b"first\nlast\n"
+        target.write_bytes(original)
+        self.post_listing(repo, src + " -First 1", "first\n", "one")
+        target.write_bytes(b"x\n" + b"y" * 65535)
+        with patch("recovery.os.open", side_effect=AssertionError("opened oversized file")):
+            self.post_listing(repo, src + " -First 1", "x\n", "large")
+        target.write_bytes(original)
+        back = self.post_listing(repo, src + " -Tail 1", "last\n", "back")
+        with self.subTest(boundary="unbound"):
+            self.assertEqual(back["recovery"]["contentReads"]["partial"], 1)
+            self.assertEqual(back["recovery"]["contentReads"]["cumulative"], 0)
+        self.post_listing(repo, src + " -Raw", original.decode(), "full")
+        target.write_bytes(b"replaced\n")
+        with patch("recovery.os.open", side_effect=AssertionError("opened on write")):
+            pending = self.post_listing(repo, f"Set-Content -LiteralPath '{path}' -Value 'replaced'", "", "write")
+        self.assertEqual(pending["recovery"]["contentReads"]["full"], 0)
+        self.assertEqual(pending["recovery"]["contentReads"]["pending"], 1)
+        target.write_bytes(original)
+        again = self.post_listing(repo, src + " -Tail 1", "last\n", "again")
+        self.assertEqual(again["recovery"]["contentReads"]["partial"], 1)
+
+    def test_versioned_empty_read_and_bom_tail_boundary(self):
+        import recovery
+        from shell_writes import ReadRequest
+        repo = self.prepare_listing()
+        path = self.paths[9]
+        target = repo / path
+        target.write_bytes(b"\xef\xbb\xbfa\nb\n")
+        with self.subTest(boundary="bom"):
+            observed = recovery.verified_body(ReadRequest(target, "posix", -5), "\ufeffa\nb\n")
+            self.assertEqual(observed[0], {})
+        src = f"Get-Content {path}"
+        self.post_listing(repo, src + " -Raw", "a\nb\n", "before")
+        no_lines = self.post_listing(repo, src + " | Select-Object -Skip 5 -First 1", dict(exit_code=0, stdout=""), "past")
+        self.assertEqual(no_lines["recovery"]["contentReads"]["lastOperation"]["status"], "unknown")
+        self.assertEqual(no_lines["recovery"]["contentReads"]["full"], 1)
+        target.write_bytes(b"")
+        empty = self.post_listing(repo, src + " -Raw", dict(exit_code=0, stdout=""), "emptied")
+        self.assertEqual(empty["recovery"]["contentReads"]["full"], 0)
+        self.assertEqual(empty["recovery"]["contentReads"]["pending"], 1)
+
     def test_versioned_uncheckable_snapshot_and_plain_status(self):
         from unittest.mock import patch
         repo = self.prepare_listing()
@@ -825,9 +872,12 @@ class LayerTests(unittest.TestCase):
         layers["contentReads"] = dict(verified=1, unverified=21)
         for row in layers["files"]:
             row.pop("contentStatus", None)
+            row.pop("readCoverage", None)
         frozen = copy.deepcopy(old)
         self.assertEqual(recovery.split_history(old)["recovery"]["contentReads"],
-                         dict(verified=1, unverified=21, full=1, partial=0, cumulative=0, crossVersion=0, unknown=21))
+                         dict(verified=0, unverified=22, full=0, partial=0, cumulative=0, crossVersion=0,
+                              unknown=22, legacyFull=1))
+        self.assertIn("无版本历史回执", recovery.summary(old))
         self.assertEqual(old, frozen)
         del layers["contentReads"]
         layers["counts"]["reread"] = layers["counts"].pop("reidentified")

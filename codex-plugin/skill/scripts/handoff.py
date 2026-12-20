@@ -124,6 +124,9 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
             return label + "。当前版本待核验，旧回执暂不计入"
         if coverage := row.get("readCoverage"):
             label += f"。最近核对版本 {coverage['version'][:12]}，{coverage['coveredLines']}/{coverage['totalLines']} 行"
+        elif row.get("contentRef") or row.get("partialRead"):
+            ref = row.get("contentRef") or row["partialRead"]["ref"]
+            return label + f"。无版本历史回执 {ref}，当前待核验"
         if row.get("contentRef"):
             return label + f"。单次读全 · 正文回执 {row['contentRef']}"
         if part := row.get("partialRead"):

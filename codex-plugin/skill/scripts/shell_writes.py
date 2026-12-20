@@ -408,7 +408,8 @@ def read_output(response):
             return None
     else:
         output = response  # Codex Bash may supply only stdout.
-    if (not isinstance(output, str) or not output.strip() or "\0" in output or "\ufffd" in output
+    # Preserve empty success separately from failure for version checks.
+    if (not isinstance(output, str) or "\0" in output or "\ufffd" in output
             or re.match(r"^(?:\x1b\[[0-9;]*m)*Get-Content\s*:", output, re.I)):
         return None
     return output.replace("\r\n", "\n")

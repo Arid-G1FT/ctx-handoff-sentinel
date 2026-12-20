@@ -227,10 +227,10 @@ def refresh(state, direct_paths=(), *, agent_id=None, method="native", uncertain
                 origins.append(origin)
                 if inferred and normalized not in observed:
                     added_candidate = True
+            written.add(os.path.normcase(normalized))
             if inferred:
                 continue
             observed.add(normalized)
-            written.add(os.path.normcase(normalized))
             state.setdefault("nativeFiles", [])
             if normalized not in state["nativeFiles"]:
                 state["nativeFiles"].append(normalized)

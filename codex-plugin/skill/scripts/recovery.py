@@ -23,7 +23,7 @@ def split_history(result):
     if "reread" not in old.get("counts", {}):
         if "cumulative" in old.get("contentReads", {}):
             return result
-        # A saved full receipt survives the upgrade. Missing evidence stays unknown.
+        # Keep unversioned receipts as history only.
         if "files" in old:
             files = [dict(row) for row in old["files"]]
             reads = content_counts(files)
@@ -89,6 +89,9 @@ def describe(counts, first, content):
             summary += f"，当次本版已核 {op['coveredLines']}/{op['totalLines']} 行"
     summary += ("。按文件最近核对的版本，部分读取 {partial}，单次读全 {full}，"
                 "同版分段读全 {cumulative}，不可核验 {unknown}。其中跨版本读取 {crossVersion}（不跨版累计）").format(**content)
+    if content.get("legacyFull") or content.get("legacyPartial"):
+        summary += (f"。无版本历史回执，单次读全 {content.get('legacyFull', 0)}，"
+                    f"部分读取 {content.get('legacyPartial', 0)}，不计入本版")
     if content.get("pending"):
         summary += f"。其中 {content['pending']} 个文件的版本待核验"
     return summary
@@ -115,14 +118,14 @@ def no_reads(total):
 
 
 def read_status(row):
-    if row.get("readPending"):
+    if row.get("readPending") or not row.get("readCoverage", {}).get("version"):
         return "unknown"
     if row.get("contentRef"):
         return "full"
     if not row.get("partialRead"):
         return "unknown"
     coverage = row.get("readCoverage")
-    if coverage and coverage.get("version") and coverage["coveredLines"] == coverage["totalLines"] > 0:
+    if coverage["coveredLines"] == coverage["totalLines"] > 0:
         return "cumulative"
     return "partial"
 
@@ -135,6 +138,9 @@ def content_counts(files):
             counts["crossVersion"] += 1
         if row.get("readPending"):
             counts["pending"] = counts.get("pending", 0) + 1
+        if not row.get("readCoverage") and (row.get("contentRef") or row.get("partialRead")):
+            key = "legacyFull" if row.get("contentRef") else "legacyPartial"
+            counts[key] = counts.get(key, 0) + 1
         row["contentStatus"] = status
         if status != "unknown":
             counts[status] += 1
@@ -265,7 +271,7 @@ def verified_listing(root, rows, revision, commit):
     return names if names == displayed else []
 
 
-def match_return(request, text, output):
+def match_return(request, text, output, *, bom=False):
     """Resolve the command's bounds, then match that slice, never search by substring."""
     if request.style == "raw":
         expected = text
@@ -288,6 +294,8 @@ def match_return(request, text, output):
         complete = first == 0 and last == len(records)
     if not expected.strip() or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", text):
         return None
+    if first == 0 and bom:
+        output = output.removeprefix("\ufeff")
     can_append = request.style == "raw" or (request.style != "posix" and not expected.endswith("\n"))
     if output != expected and not (can_append and output == expected + "\n"):
         return None
@@ -326,9 +334,7 @@ def verified_body(request, output):
         text = data.decode("utf-8-sig").replace("\r\n", "\n")
         records = text if request.style == "posix" else text.replace("\r", "\n")
         total = records.count("\n") + int(not records.endswith("\n"))
-        if data.startswith(codecs.BOM_UTF8) and request.start == 0:
-            output = output.removeprefix("\ufeff")
-        span = match_return(request, text, output)
+        span = match_return(request, text, output, bom=data.startswith(codecs.BOM_UTF8))
         return span, hashlib.sha256(data).hexdigest(), total
     except (OSError, ValueError, RuntimeError):
         return None
@@ -369,19 +375,26 @@ def extend_coverage(coverage, part):
     coverage.update(ranges=proof, coveredLines=covered)
 
 
+def retire_read(row):
+    """An interrupted tally must not come back even if the old bytes reappear."""
+    if not (row.get("contentRef") or row.get("partialRead")):
+        return
+    version = row.get("readCoverage", {}).get("version")
+    status = read_status(row) if version else ("full" if row.get("contentRef") else "partial")
+    row["previousRead"] = dict(status=status, ref=row.get("contentRef") or row["partialRead"]["ref"],
+                               version=version)
+    for key in ("contentRef", "partialRead", "otherReads", "readCoverage"):
+        row.pop(key, None)
+    row["readPending"] = True
+
+
 def record_snapshot(row, snapshot, tool_id):
     span, version, total = snapshot
     coverage = row.get("readCoverage")
     # A different line convention (e.g. lone CR on POSIX) also starts a new
     # tally. Only byte changes count as a version change.
     if not coverage or (coverage["version"], coverage["totalLines"]) != (version, total):
-        if row.get("contentRef") or row.get("partialRead"):
-            row.pop("readPending", None)
-            row["previousRead"] = dict(status=read_status(row),
-                                       ref=row.get("contentRef") or row["partialRead"]["ref"],
-                                       version=coverage["version"] if coverage else None)
-            for key in ("contentRef", "partialRead", "otherReads", "readCoverage"):
-                row.pop(key, None)
+        retire_read(row)
         coverage = None
     if span is None:
         return
@@ -411,8 +424,8 @@ def suspend_written(state, paths):
     if "files" not in old:
         return
     for row in old["files"]:
-        if os.path.normcase(row["path"]) in paths and (row.get("contentRef") or row.get("partialRead")):
-            row["readPending"] = True
+        if os.path.normcase(row["path"]) in paths:
+            retire_read(row)
     reads = content_counts(old["files"])
     if op := old["contentReads"].get("lastOperation"):
         reads["lastOperation"] = op
@@ -430,13 +443,13 @@ def observe_content(state, request, response, tool_id):
         if root / row["path"] != request.path or row["path"] not in state["files"]:
             continue
         output = shell_writes.read_output(response)
-        snapshot = verified_body(request, output) if output else None
+        snapshot = verified_body(request, output) if output is not None else None
         span = snapshot[0] if snapshot else None
         status = "unknown" if span is None else "partial" if span else "full"
         if snapshot:
             record_snapshot(row, snapshot, tool_id)
-        elif output and (row.get("contentRef") or row.get("partialRead")):
-            row["readPending"] = True
+        elif output is not None:
+            retire_read(row)
         if span is not None:
             attach(row, "path", tool_id)
         operation = dict(status=status, ref=tool_id, files=1, **(span or {}))
