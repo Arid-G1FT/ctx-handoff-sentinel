@@ -24,8 +24,9 @@ def task_request(prompt):
     text = re.split(r"\n\s*<(?:image|file|attachment|environment_context)\b", text, maxsplit=1)[0].strip()
     if re.fullmatch(r"(?:继续(?:开发|执行|工作)?|好的?|收到|确认|同意|可以|是|否|ok|yes|no|continue|go on)[。.!！]*", text, re.I):
         return ""
-    if re.search(r"(?i)\bpin\s*[:=]?\s*\d{4,}|\S+@\S+\.\S+|(?:api[_ -]?key|password|passwd|secret|token|authorization|bearer|密码|口令|密钥|凭据|验证码)"
-                 r"""["']?\s*(?:[=:：是为]|\s+\S)|(?:sk-|ghp_|github_pat_)[\w-]{8,}|BEGIN .*PRIVATE KEY""", text):
+    # Skip sensitive labels even when the value is short or has no separator.
+    if re.search(r"(?i)\bpin\s*[:=]?\s*\d{4,}|\S+@\S+\.\S+|api[_ -]?key|password|passwd|secret|token|"
+                 r"authorization|bearer|密码|口令|密钥|凭据|验证码|(?:sk-|ghp_|github_pat_)[\w-]{8,}|BEGIN .*PRIVATE KEY", text):
         return ""
     return text
 

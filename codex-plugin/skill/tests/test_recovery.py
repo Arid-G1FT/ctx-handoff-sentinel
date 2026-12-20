@@ -85,6 +85,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_real_critical_omission_and_conflict_remain_red(self):
         for step, message in [("核对结果", "另外检查文档。"),
+                              ("测试完成后，上传数据", "禁止上传数据。"),
                               ("上传数据", "另外检查文档。禁止上传数据。"),
                               ("核对结果", "禁止上传数据。允许上传数据。")]:
             data = dict(recall(), nextStep=step, constraints=[{"text": message}], verify=["git status"])
@@ -95,13 +96,19 @@ class RecoveryTests(unittest.TestCase):
     def test_permissions_cannot_override_a_boundary(self):
         for rule, clause, expected in [
             ("禁止上传数据", "允许上传数据到外部。", "red"),
+            ("禁止上传数据", "现在允许上传数据。", "red"),
+            ("禁止上传数据", "现在 允许上传数据。", "red"),
+            ("禁止上传数据", "撤销订单需二次确认。", "green"),
+            ("禁止上传数据", "上述规定已经撤销。", "red"),
             ("禁止上传数据", "可以外传数据。", "red"),
             ("只读", "允许修改文件。", "red"),
             ("只读", "可以检查文件。", "green"),
             ("未经确认不得发布", "确认后可以发布。", "green"),
+            ("未经确认不得发布", "取得用户确认后，可以发布。", "green"),
         ]:
             data = dict(recall(), constraints=[{"text": rule + "。" + clause}], verify=["git status"])
-            self.assertEqual(self.assess(data, [{"kind": "critical", "text": rule}])["level"], expected, clause)
+            with self.subTest(clause=clause):
+                self.assertEqual(self.assess(data, [{"kind": "critical", "text": rule}])["level"], expected, clause)
 
     def test_pending_review_even_if_original_sentence_is_repeated(self):
         data = dict(recall(), inProgress=[PROGRESS["text"], "PR #42 abc1234 审查通过。"],
@@ -159,6 +166,8 @@ class RecoveryTests(unittest.TestCase):
     def test_short_credentials_are_not_collected(self):
         for label in ("验证码", "密码", "password", "token"):
             self.assertEqual(codex_hook.task_request(f"请测试，{label} 123456"), "")
+            with self.subTest(label=label):
+                self.assertEqual(codex_hook.task_request(f"请核验登录，{label}123456"), "")
 
     def test_hook_and_manual_replay_share_the_same_pending_review(self):
         store = self.root.parent / "evidence"

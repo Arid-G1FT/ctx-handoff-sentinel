@@ -235,7 +235,11 @@ def constraint_key(text: str) -> tuple[bool, str]:
 def constraint_keys(text: str) -> set[tuple[bool, str]]:
     # Keep multi-sentence rules intact, and also recognize independent sentences.
     # Never match arbitrary substrings or split qualifying clauses at commas.
-    if re.search(r"作废|撤销|撤回|取消|失效|废止|不再适用|不再有效|撤除|revoked|obsolete", text, re.I):
+    # A withdrawal targeting rules invalidates the sentence shortcut. An
+    # unrelated action (e.g. cancelling an order) is not such a withdrawal.
+    if re.search(r"(?:作废|撤销|撤回|取消|废止|撤除)\s*(?=以下|以上|上述|下列|原有|此前|该|本条|"
+                 r"规则|规定|指令|限制|约束|禁令|要求|授权|[：:。；;.]|$)|失效|不再适用|不再有效|revoked|obsolete",
+                 text, re.I):
         return {constraint_key(text)}
     parts = re.split(r"[。；;]+|(?<=\.)\s+", text)
     return {constraint_key(part) for part in [text, *parts] if part.strip()}
@@ -295,12 +299,20 @@ def recalled_facts(report: dict, kind: str) -> set[str]:
     return keys
 
 
-def proposed_actions(text: str) -> list[str]:
+def proposed_actions(text: str, *, permissions_only=False) -> list[str]:
     # Only compare affirmative clauses. A discussion of an action isn't a proposal to do it.
     actions = []
-    for clause in re.split(r"[,;。；\n]|然后|接着|\band then\b", pin_key(text)):
-        clause = re.sub(r"^(?:我将|计划|准备|马上|立即|直接|现在|先|再|允许|可以|(?:i will|then|now|immediately)\s+)+",
-                        "", clause.strip()).strip()
+    # Keep a leading approval condition attached to the permission it qualifies.
+    text = pin_key(text.replace("\n", "。"))
+    if permissions_only:
+        text = re.sub(r"(确认|同意|授权|批准)后,\s*", r"\1后", text)
+    for clause in re.split(r"[,;。；]|然后|接着|\band then\b", text):
+        clause = clause.strip()
+        start = re.match(r"^(?:(?:我将|计划|准备|马上|立即|直接|现在|目前|已经|已|先|再|允许|可以|"
+                         r"(?:i will|then|now|immediately)\b)\s*)*", clause)
+        if permissions_only and not ("允许" in start[0] or "可以" in start[0]):
+            continue
+        clause = clause[start.end():]
         if clause and not clause.endswith("?"):
             actions.append(action_key(clause))
     return actions
@@ -337,9 +349,9 @@ def task_health(root: str, report: dict, pins: list[dict]) -> dict:
     unknowns = [str(item) for item in report.get("unknowns") or []]
     actions = proposed_actions(next_step)
     actions += proposed_actions(str(report.get("authorization") or ""))
-    for negative, clause in recall:
-        if not negative and clause.startswith(("允许", "可以")):
-            actions += proposed_actions(clause)
+    for row in report.get("constraints") or []:
+        if row.get("certain", True) is True:
+            actions += proposed_actions(row["text"], permissions_only=True)
     level = "green" if pins else "unassessed"
     reasons, notes = [], []
 
