@@ -284,29 +284,50 @@ def _analyze(command):
 
 
 def diff_listing(arguments, response, cwd):
-    """Return only paths in an explicitly successful single Git listing."""
+    """Parse a receipt or a candidate for an independent Git check. Never run shell text."""
     arguments = _decode(arguments)
     if not isinstance(arguments, dict):
         return None
     cmd = arguments.get("cmd") or arguments.get("command")
-    if not isinstance(cmd, str) or not re.fullmatch(r"git diff (?:HEAD\^? )?--name-only(?: HEAD\^?)?", cmd.strip()):
+    base = arguments.get("workdir") or arguments.get("cwd") or cwd
+    if not isinstance(cmd, str) or not isinstance(base, str) or not os.path.isabs(base):
+        return None
+    base = os.path.normcase(os.path.normpath(base))
+    cmd = cmd.strip()
+    single = re.fullmatch(r"git diff (?:(HEAD\^?) --name-only|--name-only(?: (HEAD\^?))?)", cmd)
+    # A status/log/diff batch also includes other output. Only the block after
+    # the commit header is eligible, and only after checking that exact commit.
+    batch = re.fullmatch(r"git status --short --branch;\s*git log -1 --oneline;\s*"
+                         r"git diff HEAD\^ --name-only(?:;\s*[\w. -]+)?", cmd)
+    if not single and not batch:
         return None
     response = _decode(response)
-    if not _succeeded(response):
-        return None
     if isinstance(response, dict):
-        if response.get("session_id") or response.get("truncated"):
+        if not _succeeded(response) or response.get("session_id") or response.get("truncated"):
             return None
         output = response.get("output") or response.get("stdout")
-    else:
-        output = response[_RESULT.match(response).end():]
-        if "Output:\n" not in output.replace("\r\n", "\n"):
+    elif isinstance(response, str) and (header := _RESULT.match(response)):
+        if not _succeeded(response):
             return None
-        output = output.replace("\r\n", "\n").split("Output:\n", 1)[1]
-    base = arguments.get("workdir") or arguments.get("cwd") or cwd
-    if isinstance(output, str) and isinstance(base, str) and os.path.isabs(base):
-        return os.path.normcase(os.path.normpath(base)), output.splitlines()
-    return None
+        _, marker, output = response[header.end():].replace("\r\n", "\n").partition("Output:\n")
+        if not marker:
+            return None
+    elif isinstance(response, str) and response:
+        # Codex Bash can pass stdout alone. There is no exit status here.
+        output = response
+        if single:
+            return base, output.splitlines(), single[1] or single[2] or "", None
+    else:
+        return None
+    if not isinstance(output, str):
+        return None
+    rows = output.splitlines()
+    if batch:
+        if len(rows) < 3 or not rows[0].startswith("## "):
+            return None
+        commit = re.fullmatch(r"([0-9a-f]{7,64}) .+", rows[1])
+        return (base, rows[2:], "HEAD^", commit[1]) if commit else None
+    return base, rows, None, None
 
 
 def collect(arguments, response, cwd, *, since=None):

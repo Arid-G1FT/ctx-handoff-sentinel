@@ -174,6 +174,70 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(evaluate(constraints=[dict(stale, version=2), report["constraints"][1]])["level"], "green")
         self.assertNotEqual(evaluate(constraints=[*report["constraints"], stale])["level"], "green")
 
+    def git(self, root, *args):
+        return subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=test@example.invalid",
+                               "-c", "core.hooksPath=disabled-hooks", *args],
+                              cwd=root, check=True, capture_output=True, text=True).stdout
+
+    def prepare_listing(self, outside=False):
+        repo = Path(self.root)
+        if outside:
+            linked = tempfile.TemporaryDirectory()
+            self.addCleanup(linked.cleanup)
+            repo = Path(linked.name).resolve()
+        (repo / "src").mkdir(parents=True)
+        self.git(repo, "init", "-q")
+        for path in self.paths:
+            (repo / path).write_text("before\n")
+        self.git(repo, "add", "src")
+        self.git(repo, "commit", "--no-gpg-sign", "-qm", "baseline")
+        for path in self.paths:
+            (repo / path).write_text("after\n")
+        if outside:
+            self.git(repo, "commit", "--no-gpg-sign", "-qam", "change")
+        files = [(repo / path).as_posix() for path in self.paths] if outside else self.paths
+        self.event("SessionStart", source="startup")
+        sessions.mutate("demo", self.root, lambda s: s.update(files=files, shared=True, complete=False), self.store)
+        self.event("SessionStart", source="compact")
+        first = guard.evaluate(self.root, self.report, sessions.evidence("demo", self.root, self.store))
+        sessions.save_assessment("demo", self.root, self.report, first, first["evidenceRevision"], self.store)
+        from recovery import BINDING, update
+        packet = {k: first[k] for k in BINDING}
+        packet["events"] = [{"kind": "delivery", "paths": files[1:8], "ref": "review"}]
+        self.check(sessions.mutate("demo", self.root, lambda s: update(s, packet), self.store), [4, 4, 0, 14])
+        return repo
+
+    def post_listing(self, cwd, command, output, ref="call_1", **extra):
+        codex_hook.handle(dict(session_id="demo", cwd=str(cwd), hook_event_name="PostToolUse",
+                               tool_name="Bash", tool_input={"command": command}, tool_response=output,
+                               tool_use_id=ref, **extra), self.store)
+        return sessions.load("demo", self.root, self.store)["lastAssessment"]["result"]
+
+    def test_codex_stdout_needs_independent_git_confirmation(self):
+        repo = self.prepare_listing()
+        command = "git diff --name-only"
+        out = self.git(repo, "diff", "--name-only")
+        for i, bad in enumerate([out[:-7], out + "extra.txt\n", "Exit code: 1\nOutput:\n" + out,
+                                 {"exit_code": 1, "output": out}, {"truncated": True, "output": out, "exit_code": 0}]):
+            self.check(self.post_listing(repo, command, bad, f"bad{i}"), [4, 4, 0, 14])
+        self.check(self.post_listing(repo, command, out, "child", agent_id="other"), [4, 4, 0, 14])
+        self.check(self.post_listing(repo, "echo git diff --name-only", out, "fake"), [4, 4, 0, 14])
+        result = self.post_listing(repo, command, out)
+        self.check(result, [4, 4, 14, 0])
+        self.assertEqual({row["ref"] for row in result["recovery"]["files"] if row["layer"] == "reread"},
+                         {"git-check:call_1"})
+
+    def test_mixed_output_bound_to_git_commit_and_recorded_tree(self):
+        repo = self.prepare_listing(outside=True)
+        command = "git status --short --branch; git log -1 --oneline; git diff HEAD^ --name-only; git --version"
+        log = self.git(repo, "log", "-1", "--oneline")
+        paths = self.git(repo, "diff", "HEAD^", "--name-only")
+        out = self.git(repo, "status", "--short", "--branch") + log + paths + "git version 2\n"
+        self.check(self.post_listing(self.root, command, out, "wrong"), [4, 4, 0, 14])
+        self.check(self.post_listing(repo, command, out.replace(log, "0000000 stale\n"), "stale"), [4, 4, 0, 14])
+        self.check(self.post_listing(repo, command, out.replace(paths, paths[:-8]), "short"), [4, 4, 0, 14])
+        self.check(self.post_listing(repo, command, out), [4, 4, 14, 0])
+
     def test_live_hook_blind_then_git_then_new_epoch(self):
         self.event("SessionStart", source="startup")
         sessions.mutate("demo", self.root, lambda s: s.update(files=self.paths, shared=True), self.store)
