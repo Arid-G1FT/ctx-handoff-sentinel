@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+"""Local, per-Codex-session evidence. No model calls or transcript scraping."""
+from __future__ import annotations
+
+import argparse
+from contextlib import closing, contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import time
+
+import runtime_status
+from guard import FILE_LIST_LABEL, git_changed_files, normalize_path, recall_counts, run_git
+
+POLICY_VERSION = 5
+DB_TIMEOUT = 0.25
+PIN_KINDS = ("constraint", "critical", "objective", "progress", "decision")
+TASK_FACT_KINDS = ("objective", "progress", "decision")
+
+
+class SessionNotInitialized(ValueError):
+    """No evidence has been recorded for this session."""
+
+
+def canonical(root):
+    return os.path.normcase(str(Path(root).resolve()))
+
+
+def state_directory(state_dir=None):
+    if state_dir:
+        return Path(state_dir)
+    if os.environ.get("CTX_GUARD_STATE_DIR"):
+        return Path(os.environ["CTX_GUARD_STATE_DIR"])
+    return Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "ctx-guard"
+
+
+def decode_state(data):
+    state = json.loads(data)
+    # 0.1.3 could queue a check from a drop in request size alone.
+    if state.get("pending") == "large observed input-token drop; check context continuity":
+        state.update(pending=None, deferUntilPrompt=False)
+    return state
+
+
+@contextmanager
+def connect(state_dir=None):
+    directory = state_directory(state_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(directory / "sessions.sqlite3", timeout=DB_TIMEOUT)
+    try:
+        db.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, root TEXT NOT NULL, data TEXT NOT NULL)")
+        with db:
+            yield db
+    finally:
+        db.close()
+
+
+def artifact(path):
+    return (any(part in (".ctx-guard", ".ctx-handoff") for part in Path(path).parts)
+            or bool(re.fullmatch(r"交接-主执行者-\d{4}-\d{2}-\d{2}(?:-\d+)?\.md", path)))
+
+
+def signature(path, byte_limit=8 * 1024 * 1024, *, root):
+    path = Path(path)
+    try:
+        if not path.resolve().is_relative_to(Path(root).resolve()):
+            return None
+        if path.is_symlink():
+            return "link:" + os.readlink(path)
+        if not path.exists():
+            return "missing"
+        if not path.is_file():
+            return "directory"
+        if path.stat().st_size > byte_limit:
+            return None  # Large dirty files need explicit evidence, not an unbounded hook read.
+        digest = hashlib.sha256()
+        consumed = 0
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(65536), b""):
+                consumed += len(chunk)
+                if consumed > byte_limit:
+                    return None
+                digest.update(chunk)
+        return digest.hexdigest()
+    except (OSError, RuntimeError):
+        return None
+
+
+def initial_state(session_id, root, source):
+    code, head = run_git(root, ["rev-parse", "--verify", "HEAD"])
+    dirty = git_changed_files(root, baseline="", workspace_only=True)
+    _, top = run_git(root, ["rev-parse", "--show-toplevel"])
+    initial = {}
+    budget = 32 * 1024 * 1024
+    for path in dirty or []:
+        if os.path.isabs(path) or artifact(path):
+            continue
+        full = Path(root) / path
+        initial[path] = signature(full, min(budget, 8 * 1024 * 1024), root=root)
+        try:
+            budget = max(0, budget - full.lstat().st_size)
+        except OSError:
+            pass
+    baseline_ok = code == 0 and dirty is not None and all(v is not None for v in initial.values())
+    return {
+        "sessionId": session_id, "root": canonical(root), "worktree": canonical(top.strip()) if top.strip() else canonical(root), "source": source,
+        "head": head.strip() if code == 0 else None, "initial": initial,
+        "files": [], "nativeFiles": [], "pins": [], "revision": 0, "epoch": 0,
+        "taskRequests": [], "fileSources": {}, "uncertainWrites": 0,
+        "recallRevision": 0, "fileRevision": 0,
+        "shared": False, "closed": False,
+        "complete": source == "startup" and baseline_ok,
+        **({"promptBaselineComplete": baseline_ok} if source == "prompt" else {}),
+        "pending": None, "deferUntilPrompt": False, "promptSeq": 0,
+        "lastAssessment": None, "tokenUsage": None,
+        "events": [], "seenTools": [], "createdAt": time.time(),
+    }
+
+
+def advance_revision(state, *, file_ledger=False):
+    state["revision"] += 1
+    key = "fileRevision" if file_ledger else "recallRevision"
+    state[key] = state.get(key, 0) + 1
+
+
+def mutate(session_id, root, change, state_dir=None, source="late"):
+    if not isinstance(session_id, str) or not session_id.strip():
+        raise ValueError("a non-empty session id is required")
+    root = canonical(root)
+    with connect(state_dir) as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT root, data FROM sessions WHERE id=?", (session_id,)).fetchone()
+        if row and row[0] != root:
+            raise ValueError("session root differs from the recorded workspace")
+        state = decode_state(row[1]) if row else initial_state(session_id, root, source)
+        if not row or (state.get("closed") and source in ("startup", "resume", "compact", "fork")):
+            if row:
+                current = initial_state(session_id, root, source)
+                for key in ("head", "initial", "worktree"):
+                    state[key] = current[key]
+                advance_revision(state, file_ledger=True)
+            state["closed"] = False
+            for other_id, data in db.execute("SELECT id, data FROM sessions WHERE id<>?", (session_id,)).fetchall():
+                other = json.loads(data)
+                if other.get("closed") or other.get("worktree", other["root"]) != state["worktree"]:
+                    continue
+                # Git observes a shared tree, not which chat made each write.
+                for active in (state, other):
+                    if not active.get("shared"):
+                        active["shared"] = True
+                        active["complete"] = False
+                        active["files"] = list(active.get("nativeFiles", []))
+                        advance_revision(active, file_ledger=True)
+                db.execute("UPDATE sessions SET data=? WHERE id=?", (json.dumps(other, ensure_ascii=False), other_id))
+        result = change(state)
+        db.execute("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?)",
+                   (session_id, root, json.dumps(state, ensure_ascii=False)))
+    return result
+
+
+def load(session_id, root, state_dir=None):
+    path = (state_directory(state_dir) / "sessions.sqlite3").resolve()
+    row = None
+    try:
+        path.stat()
+    except FileNotFoundError:
+        pass
+    else:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=DB_TIMEOUT)) as db:
+            row = db.execute("SELECT root, data FROM sessions WHERE id=?", (session_id,)).fetchone()
+    if not row:
+        raise SessionNotInitialized("session evidence not initialized; do not substitute the current Git tree")
+    if root is not None and row[0] != canonical(root):
+        raise ValueError("session root differs from the recorded workspace")
+    return decode_state(row[1])
+
+
+def refresh(state, direct_paths=(), *, agent_id=None, method="native", uncertain=False, inferred=False):
+    root = state["root"]
+    before = (set(state["files"]), state["complete"])
+    scan = not state.get("shared") and not agent_id
+    paths = git_changed_files(root, baseline=state["head"] or "", workspace_only=True) if scan else []
+    observed = set(state["files"])
+    budget = 32 * 1024 * 1024
+    if paths is None:
+        state["complete"] = False
+    else:
+        for path in set(paths) | (set(state["initial"]) if scan else set()):
+            # Old session baselines can contain absolute paths outside this workspace.
+            if os.path.isabs(path) or artifact(path):
+                continue
+            if path in observed:
+                continue
+            if path in state["initial"]:
+                full = Path(root) / path
+                current = (signature(full, min(budget, 8 * 1024 * 1024), root=root)
+                           if state["initial"][path] is not None else None)
+                try:
+                    budget = max(0, budget - full.lstat().st_size)
+                except OSError:
+                    pass
+                if current is None:
+                    state["complete"] = False
+                elif current != state["initial"][path]:
+                    observed.add(path)
+            else:
+                observed.add(path)
+    if uncertain or (inferred and direct_paths):
+        state["complete"] = False
+        state.pop("promptBaselineComplete", None)
+    if uncertain:
+        state["uncertainWrites"] = state.get("uncertainWrites", 0) + 1
+    added_candidate = False
+    for path in direct_paths:
+        normalized = normalize_path(root, path)
+        if normalized and not artifact(normalized):
+            origins = state.setdefault("fileSources", {}).setdefault(normalized, [])
+            origin = {"agentId": agent_id, "method": method}
+            if inferred:
+                origin["inferred"] = True
+            if origin not in origins:
+                origins.append(origin)
+                if inferred and normalized not in observed:
+                    added_candidate = True
+            if inferred:
+                continue
+            observed.add(normalized)
+            state.setdefault("nativeFiles", [])
+            if normalized not in state["nativeFiles"]:
+                state["nativeFiles"].append(normalized)
+    state["files"] = sorted(observed)
+    if added_candidate or before != (observed, state["complete"]):
+        advance_revision(state, file_ledger=True)
+
+
+def candidate_files(state):
+    confirmed = {os.path.normcase(path) for path in state["files"]}
+    return sorted(path for path, origins in state.get("fileSources", {}).items()
+                  if os.path.normcase(path) not in confirmed and any(item.get("inferred") for item in origins))
+
+
+def evidence(session_id, root, state_dir=None, *, read_only=False):
+    def snapshot(state):
+        return {
+            "sessionId": session_id, "root": state["root"], "actualFiles": state["files"],
+            "candidateFiles": candidate_files(state),
+            "pins": state["pins"], "complete": state["complete"],
+            "label": ("partial attributed writes (shared workspace; Git attribution unavailable)" if state.get("shared")
+                      else "session ledger (Git-visible and observed native writes; ignored shell writes not covered)"),
+            "revision": state["revision"], "recallRevision": state.get("recallRevision", 0),
+            "fileRevision": state.get("fileRevision", 0), "epoch": state["epoch"], "tokenUsage": state["tokenUsage"],
+        }
+    # A check cannot silently initialize a missing session with a new baseline.
+    previous = load(session_id, root, state_dir)
+
+    def updated(state):
+        refresh(state)
+        return snapshot(state)
+
+    if not read_only:
+        try:
+            return mutate(session_id, root, updated, state_dir)
+        except (OSError, sqlite3.Error):
+            pass
+    return {**snapshot(previous), "complete": False, "readOnly": True,
+            "label": "read-only session snapshot (not refreshed)"}
+
+
+def save_assessment(session_id, root, report, result, evidence_revision=None, state_dir=None):
+    def save(state):
+        revision = state["revision"]
+        recall_revision = state.get("recallRevision", 0)
+        file_revision = state.get("fileRevision", 0)
+        if evidence_revision is not None and evidence_revision != revision:
+            checked_recall = result.get("recallRevision")
+            checked_epoch = result.get("epoch")
+            checked_files = result.get("fileRevision")
+            file_only = (type(evidence_revision) is int and 0 <= evidence_revision < revision
+                         and type(checked_recall) is int and checked_recall == recall_revision
+                         and type(checked_epoch) is int and checked_epoch == state["epoch"]
+                         and type(checked_files) is int and checked_files >= 0
+                         and revision - evidence_revision == file_revision - checked_files)
+            if not file_only:
+                raise ValueError("session evidence changed during the check; retry with a fresh recall report")
+            revision, file_revision = evidence_revision, checked_files
+        state["lastAssessment"] = {"result": result, "policyVersion": POLICY_VERSION, "revision": revision,
+                                   "recallRevision": recall_revision, "fileRevision": file_revision,
+                                   "epoch": state["epoch"], "promptSeq": state.get("promptSeq", 0), "at": time.time()}
+        state["pending"] = None
+        state.pop("recallPromptCount", None)
+        state["deferUntilPrompt"] = False
+    mutate(session_id, root, save, state_dir)
+
+
+def begin_task(state):
+    # A switch must also work when the new objective is too sensitive to store.
+    active = state["pins"]
+    state.setdefault("archivedPins", []).extend(p for p in active if p.get("kind") != "critical")
+    state["pins"] = [p for p in active if p.get("kind") == "critical"]
+    state.setdefault("archivedAudits", []).append({
+        key: state.get(key) for key in ("files", "fileSources", "complete", "uncertainWrites")
+    })
+    baseline = initial_state(state["sessionId"], state["root"], "startup")
+    for key in ("head", "initial", "files", "fileSources", "nativeFiles", "uncertainWrites", "taskRequests"):
+        state[key] = baseline[key]
+    state["complete"] = baseline["complete"] and not state.get("shared")
+    advance_revision(state, file_ledger=True)
+    advance_revision(state)
+
+
+def add_pin(state, text, source, *, kind="constraint", new_task=False):
+    if not text.strip() or not source.strip():
+        raise ValueError("pin text and its source are required")
+    if kind not in PIN_KINDS:
+        raise ValueError("invalid pin kind")
+    if new_task and kind != "objective":
+        raise ValueError("--new-task requires --kind objective")
+    value = {"text": text.strip(), "source": source.strip()}
+    if kind != "constraint":
+        value["kind"] = kind
+    if new_task:
+        begin_task(state)
+    active = state["pins"]
+    if value in active:
+        return
+    archived = []
+    if kind in ("objective", "progress"):
+        archived = [item for item in active if item.get("kind") == kind]
+    if archived:
+        state.setdefault("archivedPins", []).extend(archived)
+        state["pins"] = [item for item in active if item not in archived]
+    state["pins"].append(value)
+    advance_revision(state)
+
+
+def pin(session_id, root, text, source, state_dir=None, *, kind="constraint", new_task=False):
+    def add(state):
+        add_pin(state, text, source, kind=kind, new_task=new_task)
+    mutate(session_id, root, add, state_dir)
+
+
+def report_path(session_id, root, epoch, state_dir=None, revision=0, *, fresh=False):
+    key = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+    directory = state_directory(state_dir).resolve() / "reports" / key
+    stem = f"report-{int(epoch)}-{int(revision)}"
+    path = directory / f"{stem}.json"
+    attempt = 1
+    while (fresh and path.exists()) or path.with_suffix(".json.assessment.json").exists():
+        attempt += 1
+        path = directory / f"{stem}-{attempt}.json"
+    return str(path)
+
+
+def status(state, state_dir=None, *, live=False):
+    # Do not reveal answers to the next recall check.
+    result = {k: state[k] for k in ("sessionId", "epoch", "pending", "complete", "revision", "tokenUsage")}
+    result["runtime"] = runtime_status.inspect_runtime(state, live=live)
+    result["deferredUntilNextPrompt"] = state.get("deferUntilPrompt", False)
+    result["automaticRemindersPaused"] = bool(state["pending"] and state.get("recallPromptCount", 0) >= 2)
+    try:
+        result["reportPath"] = report_path(state["sessionId"], state["root"], state["epoch"], state_dir, state["revision"])
+    except OSError:
+        result["reportPath"] = None
+    last = state.get("lastAssessment")
+    result["lastAssessment"] = None
+    if last:
+        same_policy = last.get("policyVersion") == POLICY_VERSION
+        current = (same_policy and last.get("recallRevision") == state.get("recallRevision", 0)
+                   and last["epoch"] == state["epoch"] and not state["pending"])
+        saved = last["result"]
+        summary = {"level": saved["level"], "current": current, "policyVersion": last.get("policyVersion"),
+                   **{k: last[k] for k in ("revision", "epoch", "at")}}
+        if "fileListStatus" in saved:
+            summary.update(recall_counts(saved), fileListStatus=saved["fileListStatus"],
+                           evidenceStatus=saved["evidenceStatus"],
+                           fileAuditCurrent=same_policy and last.get("fileRevision") == state.get("fileRevision", 0))
+        result["lastAssessment"] = summary
+    facts = [p["kind"] for p in state["pins"] if p.get("kind") in TASK_FACT_KINDS]
+    origins = state.get("fileSources", {}).values()
+    last_audit = result["lastAssessment"] or {}
+    gaps = []
+    if "objective" not in facts:
+        gaps.append("缺少独立任务目标")
+    if not state["complete"]:
+        gaps.append("共享工作区仅计可归属写入" if state.get("shared") else "文件观测范围有限")
+    if state.get("uncertainWrites"):
+        gaps.append("部分写入无法归属")
+    candidates = candidate_files(state)
+    if candidates:
+        gaps.append("命令行候选路径尚未确认")
+    if last_audit.get("fileAuditCurrent") and last_audit.get("fileListStatus") == "mismatch":
+        gaps.append("上次核对的文件清单有出入")
+    result["evidenceIntegrity"] = {
+        "status": "partial" if gaps else "covered", "gaps": gaps,
+        "requests": len(state.get("taskRequests", [])), "taskFacts": len(facts),
+        "constraints": len(state["pins"]) - len(facts), "files": len(state["files"]),
+        "childFiles": sum(any(item["agentId"] and not item.get("inferred") for item in items) for items in origins),
+        "shellFiles": sum(any(item["method"] == "shell" and not item.get("inferred") for item in items) for items in origins),
+        "inferredShellFiles": len(candidates),
+        "uncertainWrites": state.get("uncertainWrites", 0),
+    }
+    return result
+
+
+def unavailable_status(reason, *, live=False):
+    runtime = runtime_status.describe_runtime(runtime_status.inspect_runtime(None, live=live))
+    return f"任务健康度 · 尚无可用评估\n哨兵运行状态 · {runtime}\n证据完整度 · {reason}，请继续主任务。"
+
+
+def display_status(state, detailed=False, state_dir=None, *, live=False):
+    info = status(state, state_dir, live=live)
+    last = info["lastAssessment"]
+    verdict = "尚未评估"
+    coverage = "完整（观测范围内）" if info["complete"] else "部分"
+    if last:
+        colors = {"red": "🔴 红色", "yellow": "🟡 黄色", "green": "🟢 绿色", "unassessed": "⚪ 暂不能判断"}
+        descriptions = {"red": "明显偏差", "yellow": "存在需核对的偏差", "green": "已核验项一致",
+                        "unassessed": "缺少独立任务证据"}
+        detail = descriptions[last["level"]] if last["policyVersion"] == POLICY_VERSION else "旧口径"
+        verdict = ("当前任务的上次" if last["current"] else "历史") + f"评估 {colors[last['level']]} · {detail}（未经人工抽验）"
+    pending = "待自检" if info["pending"] else "无待检"
+    if info["automaticRemindersPaused"]:
+        pending = "待自检（自动提醒已暂停）"
+    integrity = info["evidenceIntegrity"]
+    details = "，".join(integrity["gaps"]) or "观测范围内已覆盖"
+    lines = [f"ctx-guard · 已记录压缩 {info['epoch']} 次 · {pending}",
+             f"任务健康度 · {verdict}",
+             "哨兵运行状态 · " + runtime_status.describe_runtime(info["runtime"]),
+             f"证据完整度 · {details} · 文件覆盖{coverage}"]
+    if last and "fileAuditCurrent" in last:
+        audit = "上次文件核对基于当前账本" if last["fileAuditCurrent"] else "历史文件核对"
+        lines[-1] += " · " + audit
+    if detailed:
+        runtime = info["runtime"]
+        def stamp(key):
+            return time.strftime("%m-%d %H:%M:%S", time.localtime(runtime[key])) if runtime[key] else "尚未观察到"
+        lines.append(f"最近工具事件 {stamp('lastToolAt')} · 最近模型事件 {stamp('lastModelAt')}")
+        lines.append("证据覆盖 · {requests} 条用户请求、{taskFacts} 条任务事实、{constraints} 条固定约束。".format(**integrity))
+        lines.append("文件来源 · {files} 个去重文件，其中子 Agent {childFiles} 个、命令行 {shellFiles} 个"
+                     "（可重叠）。另有命令行候选路径仅获修改时间佐证 {inferredShellFiles} 个，"
+                     "{uncertainWrites} 次写入待核对。".format(**integrity))
+        if last:
+            lines.append(f"上次评估位于第 {last['epoch']} 次压缩，证据版本 {last['revision']}。")
+            if "fileListStatus" in last:
+                facts = (f"任务事实 {last['taskFactsMatched']}/{last['taskFactsTotal']}"
+                         if last["taskFactsTotal"] else "当时未记录任务事实")
+                if last.get("taskFactsUpdated"):
+                    facts += f"，进度更新待核实 {last['taskFactsUpdated']} 项"
+                lines.append(f"当次任务核对 · 固定约束 {last['pinsMatched']}/{last['pinsTotal']}，{facts}。")
+                lines.append(f"当次文件核对 · 已记录文件 {last['filesMatched']}/{last['filesObserved']}。"
+                             + FILE_LIST_LABEL[last["fileListStatus"]] + "。")
+        count = (info["tokenUsage"] or {}).get("input_tokens")
+        lines.append(f"最近请求的输入 token：{count if count is not None else '未知'}。")
+        if info["deferredUntilNextPrompt"]:
+            lines.append("自检已延至下一条任务消息。")
+    return "\n".join(lines)
+
+
+def main():
+    from guard import _utf8_stdio
+    _utf8_stdio()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("init", "pin", "status", "show"))
+    parser.add_argument("--session", required=True)
+    parser.add_argument("--root", default=".")
+    parser.add_argument("--state-dir")
+    parser.add_argument("--text")
+    parser.add_argument("--source")
+    parser.add_argument("--kind", choices=PIN_KINDS, default="constraint")
+    parser.add_argument("--new-task", action="store_true", help="start a new task after the user explicitly switches tasks")
+    parser.add_argument("--best-effort", action="store_true", help="skip unavailable storage without requesting access")
+    args = parser.parse_args()
+    if args.new_task and args.action != "pin":
+        parser.error("--new-task requires pin --kind objective")
+    try:
+        if args.action == "init":
+            # Manual initialization cannot assert that earlier work was observed.
+            mutate(args.session, args.root, lambda state: None, args.state_dir)
+        elif args.action == "pin":
+            pin(args.session, args.root, args.text or "", args.source or "", args.state_dir,
+                kind=args.kind, new_task=args.new_task)
+        state = load(args.session, args.root, args.state_dir)
+        if args.action == "show":
+            print(display_status(state, detailed=True, state_dir=args.state_dir))
+            return 0
+        if args.action == "status":
+            result = status(state, args.state_dir)
+        else:
+            result = {"sessionId": args.session, "action": args.action, "ok": True}
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    except (OSError, ValueError, sqlite3.Error) as error:
+        if args.best_effort and isinstance(error, (OSError, sqlite3.Error, SessionNotInitialized)):
+            if args.action == "show":
+                print(unavailable_status("本会话尚未初始化" if isinstance(error, SessionNotInitialized) else "账本不可用"))
+                return 0
+            print(json.dumps({"ok": False, "action": args.action, "degraded": True,
+                              "message": "记录不可用，跳过本次操作。继续主任务，无需申请权限或重试。"}, ensure_ascii=False))
+            return 0
+        print(json.dumps({"error": str(error)}, ensure_ascii=False))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

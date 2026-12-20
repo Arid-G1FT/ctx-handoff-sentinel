@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Codex lifecycle adapter: collect evidence and request recall, never call a model."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import sqlite3
+import sys
+import time
+
+import session_state as sessions
+import runtime_status
+import shell_writes
+
+
+def plain_request(prompt):
+    """Only plain user requests. Never collect tool output, attachments or approval envelopes."""
+    if not isinstance(prompt, str):
+        return ""
+    text = prompt.rsplit("## My request:", 1)[-1].strip()[:512]
+    if not text or text.startswith(("<", "/", "# AGENTS.md", "~~~", "# Files mentioned")):
+        return ""
+    text = re.split(r"\n\s*<(?:image|file|attachment|environment_context)\b", text, maxsplit=1)[0].strip()
+    return text
+
+
+def task_request(text):
+    if "```" in text or "~~~" in text:
+        return ""
+    if re.fullmatch(r"(?:继续(?:开发|执行|工作)?|好的?|收到|确认|同意|可以|是|否|ok|yes|no|continue|go on)[。.!！]*", text, re.I):
+        return ""
+    # Skip sensitive labels even when the value is short or has no separator.
+    if re.search(r"(?i)\bpin\s*[:=]?\s*\d{4,}|\S+@\S+\.\S+|api[_ -]?key|password|passwd|secret|token|"
+                 r"authorization|bearer|密码|口令|密钥|凭据|验证码|(?:sk-|ghp_|github_pat_)[\w-]{8,}|BEGIN .*PRIVATE KEY", text):
+        return ""
+    return text
+
+
+def record_request(state, text, turn_id, switch):
+    if turn_id and (turn_id in state.get("taskSwitches", []) or
+                    any(r.get("turn") == turn_id for r in state.get("taskRequests", []))):
+        return
+    if switch:
+        sessions.begin_task(state)
+        if turn_id:
+            state["taskSwitches"] = (state.get("taskSwitches", []) + [turn_id])[-16:]
+    if not text:
+        return
+    if switch and len(switch[1]) <= 160:
+        sessions.add_pin(state, switch[1], "UserPromptSubmit", kind="objective")
+    requests = state.setdefault("taskRequests", [])
+    requests.append({"text": text.splitlines()[0], "turn": turn_id, "at": time.time()})
+    del requests[:-16]
+    # A user-provided label is authoritative. Never infer progress or decisions from a tool call.
+    labels = {"目标": "objective", "任务目标": "objective", "进度": "progress", "当前进度": "progress",
+              "决策": "decision", "决定": "decision", "objective": "objective", "goal": "objective",
+              "progress": "progress", "decision": "decision"}
+    for line in text.splitlines()[:16]:
+        match = re.fullmatch(r"\s*([\w ]+?)\s*[:：]\s*(.{1,160})", line)
+        if not match or not (kind := labels.get(match[1].casefold())) or not match[2].strip():
+            break  # Do not interpret a pasted note below the user's own request.
+        sessions.add_pin(state, match[2], "UserPromptSubmit", kind=kind)
+    if any(p.get("kind") == "objective" for p in state["pins"]):
+        return
+    clause = re.split(r"[，。；,;\n]", text, 1)[0].strip()
+    goal = re.fullmatch(r"(?:本次)?(?:任务)?目标是\s*(.+)", clause)
+    clause = goal[1] if goal else re.sub(r"^(?:请(?:你)?|帮我|按这个方案|please\s+)", "", clause, flags=re.I)
+    if 2 <= len(clause) <= 160 and (goal or re.match(
+        r"^(?:修复|实现|增加|新增|开发|重构|更新|检查|审核|审查|完善|生成|创建|编写|修改|优化|分析|测试|排查|设计|整理|"
+        r"(?:fix|add|implement|build|create|update|review|audit|write|test|refactor|analyze)\b)", clause, re.I
+    )) and not clause.endswith(("?", "？")):
+        sessions.add_pin(state, clause, "UserPromptSubmit", kind="objective")
+
+
+def direct_writes(tool, arguments):
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            arguments = {"patch": arguments}
+    if not isinstance(arguments, dict):
+        return []
+    if tool in ("Write", "Edit", "write_file", "edit_file", "str_replace_editor"):
+        path = arguments.get("file_path") or arguments.get("path")
+        return [path] if isinstance(path, str) else []
+    if tool == "apply_patch":
+        patch = arguments.get("patch") or arguments.get("input") or arguments.get("command") or ""
+        if not isinstance(patch, str):
+            return []
+        prefixes = ("*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: ")
+        return [line[len(prefix):] for line in patch.splitlines() for prefix in prefixes if line.startswith(prefix)]
+    return []
+
+
+def failed(response):
+    if isinstance(response, dict):
+        return response.get("isError") is True or response.get("success") is False or response.get("exit_code", 0) not in (0, None)
+    if isinstance(response, str):
+        code = re.search(r"(?m)^(?:Exit code: |Process exited with code )(-?\d+)", response)
+        return bool(code and code[1] != "0")
+    return False
+
+
+def patch_succeeded(response):
+    if isinstance(response, dict):
+        return not failed(response) and (response.get("success") is True or response.get("exit_code") == 0)
+    return isinstance(response, str) and not failed(response) and "Success. Updated the following files:" in response
+
+
+def context(event, text):
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
+
+
+def prompt(session_id, reason, root, epoch, state_dir=None):
+    script = Path(__file__).resolve().with_name("guard.py")
+    directory = sessions.state_directory(state_dir).resolve()
+    # Do not reveal the stored evidence in the recall prompt.
+    return (
+        f"[ctx-guard] {reason}. Draft a JSON report in memory before reading files, history, pins or evidence. "
+        f'Include "sessionId": "{session_id}", "epoch": {epoch}, '
+        '"objective" (string), "inProgress" (array), "decisions" (array of strings or objects with "decision"), '
+        '"constraints" (array of objects with "text", "source", "certain"), '
+        '"nextStep" (string), "verify" (array of planned command strings), and "unknowns" (array). '
+        'Recall each fact and constraint separately in its recorded wording. Compare the next step with user authorization. '
+        'Include "files" for the independent file audit (array of objects with "path", "change", "reason", or an empty array). '
+        'For other worktrees give absolute paths. Distinguish later progress from missing facts. '
+        "Pass the in-memory JSON to stdin in one tool call. In the current shell and sandbox, pass arguments literally. "
+        f'Run "{sys.executable}" -B "{script}" --root "{root}" --session "{session_id}" --epoch {epoch} '
+        f'--state-dir "{directory}" --report - --save-report. '
+        "If storage is known unwritable, use --read-only in place of --save-report. "
+        "If this epoch was checked without storage, skip automatic reminders. "
+        "For a format error, make one correction using the same recall. On a stale epoch, await the current check. "
+        "Continue authorized work during pending checks or storage failures, without retries, access requests or escalation. "
+        "Report task health and file coverage separately. Include fileListStatus for an exhaustive file audit. "
+        "If unassessed, say independent task evidence is missing. "
+        "On red, identify the specific conflict or missing boundary. Do not infer context exhaustion. "
+        "Only on red, ask whether to write a handoff and wait for explicit confirmation before writing or invoking a handoff skill."
+    )
+
+
+def handle(payload, state_dir=None):
+    event = payload.get("hook_event_name")
+    agent = payload.get("agent_id")
+    # Subagents share the parent's session id, but only contribute attributed file writes.
+    if agent and event != "PostToolUse":
+        return {}
+    session_id = payload.get("session_id")
+    root = payload.get("cwd")
+    if not isinstance(session_id, str) or not isinstance(root, str):
+        raise ValueError("Codex hook input must include session_id and cwd")
+    tool_cwd = root
+    command = None
+    if event == "UserPromptSubmit" and isinstance(payload.get("prompt"), str):
+        match = re.fullmatch(r"(?:/?guard|\$ctx-guard)(?:\s+(status|状态|show|check))?",
+                             payload["prompt"].strip(), re.IGNORECASE)
+        if match:
+            command = (match[1] or "status").casefold()
+    plain = plain_request(payload.get("prompt")) if event == "UserPromptSubmit" and not command else ""
+    switch = re.match(r"^(?:新任务|new task)\s*[:：]\s*(\S[^\n]*)", plain, re.I)
+    request = task_request(plain)
+    source = payload.get("source", "late") if event == "SessionStart" else "late"
+
+    def request_check(state):
+        state["recallPromptCount"] = state.get("recallPromptCount", 0) + 1
+        state["lastRecallPromptSeq"] = state.get("promptSeq", 0)
+        return context(event, prompt(session_id, state["pending"], state["root"], state["epoch"], state_dir))
+
+    def update(state):
+        if agent and state.get("closed"):
+            return {}
+        if not agent:
+            record = {"event": event, "source": source, "at": time.time(), "version": runtime_status.VERSION}
+            state["events"] = (state["events"] + [record])[-40:]
+            state.setdefault("hookObservations", {})[event] = record
+        if event == "SessionStart":
+            if source == "startup" and state["source"] == "prompt":
+                state["source"] = "startup"
+                state["complete"] = (not state["shared"] and bool(state["head"])
+                                     and state.pop("promptBaselineComplete", False))
+            if source == "compact":
+                seq = state.get("promptSeq", 0)
+                checked = (state.get("lastAssessment") or {}).get("promptSeq") == seq
+                prompted = state.get("lastRecallPromptSeq") == seq
+                already_deferred = state.get("deferUntilPrompt", False)
+                state["epoch"] += 1
+                sessions.advance_revision(state)
+                state["pending"] = "context compacted"
+                state["recallPromptCount"] = 0
+                state["deferUntilPrompt"] = checked or prompted
+                if state["deferUntilPrompt"]:
+                    if already_deferred:
+                        return {}
+                    stale = ("ctx-guard: another compaction made the previous check stale. "
+                             "Continue authorized work and defer the automatic recheck until the next user message.")
+                    return {"systemMessage": stale, **context(event, stale)}
+                return request_check(state)
+            elif source in ("startup", "resume", "fork"):
+                script = Path(__file__).resolve().with_name("session_state.py")
+                directory = sessions.state_directory(state_dir).resolve()
+                text = (
+                    "[ctx-guard] User requests and simple goals are collected locally. Clarify the objective if needed. "
+                    "Pin important constraints. "
+                    "At milestones, record the current progress and key decisions, one fact per pin. "
+                    f'Use "{sys.executable}" -B "{script}" pin --session "{session_id}" --root "{state["root"]}" '
+                    f'--state-dir "{directory}" --best-effort --kind KIND --text "..." --source "...". '
+                    "Use objective, progress, decision, constraint (verbatim), or critical (verbatim lasting prohibition "
+                    "or approval requirement). Use --new-task with objective only when the user explicitly switches tasks. "
+                    "Previous task authorizations do not carry over. Pass arguments literally in the current sandbox. "
+                    "For unavailable storage, keep facts in context and skip pins, retries, access requests and escalation. "
+                    "Automatic recall follows compaction. Use guard status or guard show to display status, "
+                    "and guard check for a manual check."
+                )
+                return context(event, text)
+        elif event == "PostToolUse":
+            tool_id = payload.get("tool_use_id")
+            if agent and tool_id:
+                tool_id = f"{agent}:{tool_id}"
+            if not tool_id or tool_id not in state["seenTools"]:
+                tool = payload.get("tool_name")
+                response = payload.get("tool_response")
+                arguments = payload.get("tool_input")
+                shell = tool in ("Bash", "exec_command", "shell", "shell_command")
+                if shell:
+                    prompt_event = state.get("hookObservations", {}).get("UserPromptSubmit", {})
+                    paths, uncertain = shell_writes.collect(arguments, response, tool_cwd,
+                                                            since=prompt_event.get("at", state.get("createdAt")))
+                else:
+                    success = patch_succeeded(response) if tool == "apply_patch" else not failed(response)
+                    paths = direct_writes(tool, arguments) if success else []
+                    paths = [str(Path(tool_cwd) / path) for path in paths]
+                    uncertain = success and not paths
+                sessions.refresh(state, paths, agent_id=agent, method="shell" if shell else "native",
+                                 uncertain=uncertain, inferred=shell and isinstance(response, str) and not response.strip())
+                if tool_id:
+                    state["seenTools"] = (state["seenTools"] + [tool_id])[-512:]
+        elif event == "PostModelRequest":
+            usage = payload.get("token_usage")
+            if isinstance(usage, dict):
+                state["tokenUsage"] = {key: value for key, value in usage.items()
+                                       if type(value) is int and value >= 0}
+        elif event == "UserPromptSubmit":
+            record_request(state, request, payload.get("turn_id"), switch)
+            state["promptSeq"] = state.get("promptSeq", 0) + 1
+            state["deferUntilPrompt"] = False
+            if command == "check":
+                # Give each explicitly requested report its own path.
+                sessions.advance_revision(state)
+                state["pending"] = "user requested a manual check"
+                state["recallPromptCount"] = 0
+                return request_check(state)
+            if state["pending"] and state.get("recallPromptCount", 1) < 2:
+                # Legacy pending checks already had an initial notification.
+                state.setdefault("recallPromptCount", 1)
+                return request_check(state)
+        elif event == "SessionEnd":
+            state["closed"] = True
+        return {}
+
+    try:
+        try:
+            state = sessions.load(session_id, None, state_dir)
+            root = state["root"]
+        except sessions.SessionNotInitialized:
+            state = None
+            if agent:
+                return {}
+            if event == "UserPromptSubmit" and command is None:
+                if not request:
+                    return {}
+                source = "prompt"
+        if command in ("status", "状态", "show"):
+            summary = (sessions.display_status(state, detailed=command == "show", state_dir=state_dir, live=True)
+                       if state else sessions.unavailable_status("本会话尚未初始化", live=True))
+            return context(event, "Reply with this read-only ctx-guard status. Skip recall and handoff for this query. "
+                                  "If storage failed since that record, qualify it as historical.\n" + summary)
+        if command == "check" and state is None:
+            return context(event, "ctx-guard: this session has not been initialized. Continue authorized work. "
+                                  "A manual check is available once the startup hook records session evidence.")
+        return sessions.mutate(session_id, root, update, state_dir, source=source)
+    except (OSError, sqlite3.Error, ValueError, RuntimeError, AttributeError, KeyError, TypeError):
+        if command in ("status", "状态", "show"):
+            return context(event, "Reply with this status. Storage unavailable, skip retries and permission requests.\n"
+                           + sessions.unavailable_status("账本不可用", live=True))
+        if command or (event == "SessionStart" and source in ("startup", "resume", "fork", "compact")):
+            return context(event, "ctx-guard: session evidence is unavailable. Skip the check and continue authorized work. "
+                                  "Treat earlier assessments as historical. Do not retry or request permissions.")
+        return {}
+
+
+def main():
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    try:
+        result = handle(json.load(sys.stdin))
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+    except Exception:
+        # Malformed input or an unexpected observer failure cannot block Codex.
+        print("{}")
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

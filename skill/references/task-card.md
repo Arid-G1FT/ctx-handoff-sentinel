@@ -117,6 +117,6 @@ python3 scripts/guard.py --root . --task-dir "$PRIVATE_SESSION_DIR" --json
 或使用 `--event compact`。首次有效结果写入同目录 `event-<摘要>.json`，重复投递返回
 `duplicate`。普通手动调用不写事件回执。历史结果只说明当时的输入，材料变动须重新核对。
 
-本仓库的 Python 技能没有注册 Codex 生命周期 Hook。DSH 未确认通用恢复事件。
+独立 Python 技能本身不注册 Codex 生命周期 Hook。另行安装的 [Codex 适配器](../../codex-plugin/README.md) 处理压缩后的回忆检查。DSH 未确认通用恢复事件。
 无可信回调时使用手动入口，自动恢复能力仍未验证。宿主联验须另留真实事件 ID、目标快照、
 触发次数、结果和相同材料的手动对照。合成测试只能说明这套输入输出契约的行为。

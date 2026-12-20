@@ -31,6 +31,10 @@ jobs:
           python-version: "3.11"
       - name: unit tests
         run: python -m unittest discover -s skill/tests -p "test_*.py"
+      - name: Codex hook regression tests
+        run: python -B -m unittest discover -s codex-plugin/skill/tests -p "test_*.py"
+      - name: Build local Codex marketplace
+        run: python -B scripts/build_codex_plugin.py
       - name: guard smoke
         run: |
           printf '%s' '{"verdict":"green","constraints":[{"text":"x","source":"user","certain":true}],"files":[],"nextStep":"y","verify":["npm test"],"unknowns":[]}' > /tmp/report.json
