@@ -21,12 +21,15 @@ def split_history(result):
     if not old:
         return result
     if "reread" not in old.get("counts", {}):
-        if "partial" in old.get("contentReads", {}):
+        if "cumulative" in old.get("contentReads", {}):
             return result
-        # A saved full receipt survives the upgrade. Missing evidence stays unknown.
+        # Keep unversioned receipts as history only.
         if "files" in old:
             files = [dict(row) for row in old["files"]]
-            return {**result, "recovery": {**old, "files": files, "contentReads": content_counts(files)}}
+            reads = content_counts(files)
+            if op := old.get("contentReads", {}).get("lastOperation"):
+                reads["lastOperation"] = op
+            return {**result, "recovery": {**old, "files": files, "contentReads": reads}}
         return {**result, "recovery": {**old, "contentReads": no_reads(sum(old["counts"].values()))}}
     counts = dict(old["counts"])
     counts["reidentified"] = counts.pop("reread")
@@ -46,6 +49,8 @@ def split_history(result):
         row.pop("contentRef", None)
         row.pop("partialRead", None)
         row.pop("otherReads", None)
+        for key in ("readCoverage", "previousRead", "crossVersion", "readPending"):
+            row.pop(key, None)
         if row["layer"] == "reread":
             row.update(layer="reidentified", kind="path")
         if "recalled" not in counts:
@@ -76,11 +81,20 @@ def describe(counts, first, content):
     summary += "。主动回忆无法核验。路径去重后，" + "、".join(
         f"{label} {counts[key]}" for key, label in labels.items() if key in counts)
     if op := content.get("lastOperation"):
-        labels = {"unread": "Git 路径块仅列名，未读正文", "partial": "部分读取", "full": "完整读取", "unknown": "不可核验"}
+        labels = {"unread": "Git 路径块仅列名，未读正文", "partial": "部分读取", "full": "单次读全", "unknown": "不可核验"}
         summary += f"。最近一次可识别的操作（{op['ref']}）{labels[op['status']]} {op['files']}"
         if "firstLine" in op:
             summary += f"（第 {op['firstLine']}–{op['lastLine']} 行）"
-    return summary + "。按文件汇总工具回执，部分读取 {partial}，完整读取 {full}，不可核验 {unknown}".format(**content)
+        if "coveredLines" in op:
+            summary += f"，当次本版已核 {op['coveredLines']}/{op['totalLines']} 行"
+    summary += ("。按文件最近核对的版本，部分读取 {partial}，单次读全 {full}，"
+                "同版分段读全 {cumulative}，不可核验 {unknown}。其中跨版本读取 {crossVersion}（不跨版累计）").format(**content)
+    if content.get("legacyFull") or content.get("legacyPartial"):
+        summary += (f"。无版本历史回执，单次读全 {content.get('legacyFull', 0)}，"
+                    f"部分读取 {content.get('legacyPartial', 0)}，不计入本版")
+    if content.get("pending"):
+        summary += f"。其中 {content['pending']} 个文件的版本待核验"
+    return summary
 
 
 def summary(result):
@@ -100,13 +114,33 @@ def initial(result):
 
 def no_reads(total):
     # Keep the old binary fields for consumers counting verified full reads only.
-    return dict(verified=0, unverified=total, full=0, partial=0, unknown=total)
+    return dict(verified=0, unverified=total, full=0, partial=0, cumulative=0, crossVersion=0, unknown=total)
+
+
+def read_status(row):
+    if row.get("readPending") or not row.get("readCoverage", {}).get("version"):
+        return "unknown"
+    if row.get("contentRef"):
+        return "full"
+    if not row.get("partialRead"):
+        return "unknown"
+    coverage = row.get("readCoverage")
+    if coverage["coveredLines"] == coverage["totalLines"] > 0:
+        return "cumulative"
+    return "partial"
 
 
 def content_counts(files):
     counts = no_reads(len(files))
     for row in files:
-        status = "full" if row.get("contentRef") else "partial" if row.get("partialRead") else "unknown"
+        status = read_status(row)
+        if row.get("crossVersion"):
+            counts["crossVersion"] += 1
+        if row.get("readPending"):
+            counts["pending"] = counts.get("pending", 0) + 1
+        if not row.get("readCoverage") and (row.get("contentRef") or row.get("partialRead")):
+            key = "legacyFull" if row.get("contentRef") else "legacyPartial"
+            counts[key] = counts.get(key, 0) + 1
         row["contentStatus"] = status
         if status != "unknown":
             counts[status] += 1
@@ -237,29 +271,8 @@ def verified_listing(root, rows, revision, commit):
     return names if names == displayed else []
 
 
-def read_prefix(stream, lines, powershell, size):
-    """Stop at the requested record boundary, without buffering later lines."""
-    data = bytearray()
-    while len(data) < size:
-        byte = stream.read(1)
-        if not byte:
-            raise ValueError("file shortened")
-        if byte == b"\n" and not (powershell and data.endswith(b"\r")):
-            lines -= 1
-        elif powershell and byte == b"\r":
-            lines -= 1
-        data.extend(byte)
-        if not lines:
-            # Resolve a possible final CRLF without treating LF as another record.
-            if byte == b"\r" and len(data) + 1 == size and stream.read(1) == b"\n":
-                data.extend(b"\n")
-            break
-    return bytes(data)
-
-
-def match_return(request, data, size, output):
+def match_return(request, text, output, *, bom=False):
     """Resolve the command's bounds, then match that slice, never search by substring."""
-    text = data.decode("utf-8-sig").replace("\r\n", "\n")
     if request.style == "raw":
         expected = text
         first, last = 0, None
@@ -269,7 +282,7 @@ def match_return(request, data, size, output):
             text = text.replace("\r", "\n")
         # Only LF separates POSIX records. A terminal delimiter is not an extra line.
         records = text.removesuffix("\n").split("\n")
-        if request.style == "index" and len(records) == 1 and len(data) == size:
+        if request.style == "index" and len(records) == 1:
             # (Get-Content ...)[i] indexes a character for a single string.
             return None
         first, last, _ = slice(request.start, request.stop).indices(len(records))
@@ -278,10 +291,10 @@ def match_return(request, data, size, output):
         expected = "\n".join(records[first:last])
         if last < len(records) or text.endswith("\n"):
             expected += "\n"
-        complete = first == 0 and last == len(records) and len(data) == size
+        complete = first == 0 and last == len(records)
     if not expected.strip() or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", text):
         return None
-    if first == 0 and data.startswith(codecs.BOM_UTF8):
+    if first == 0 and bom:
         output = output.removeprefix("\ufeff")
     can_append = request.style == "raw" or (request.style != "posix" and not expected.endswith("\n"))
     if output != expected and not (can_append and output == expected + "\n"):
@@ -290,10 +303,8 @@ def match_return(request, data, size, output):
 
 
 def verified_body(request, output):
-    """Return the checked range, {} for full, or None if the receipt is inconclusive."""
+    """Bind the return, fingerprint and line count to the same bounded local snapshot."""
     path = request.path
-    prefix = (request.start == 0
-              and request.stop is not None and request.stop > 0)
     limit = 64 * 1024
     if len(output) > limit + 1 or not path.is_absolute() or str(path).startswith(("//", "\\")):
         return None
@@ -310,18 +321,21 @@ def verified_body(request, output):
             return None
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
         with os.fdopen(os.open(path, flags), "rb", buffering=0) as stream:
-            if not os.path.samestat(info, os.fstat(stream.fileno())):
+            def unchanged(other):
+                return (os.path.samestat(info, other) and other.st_nlink == 1
+                        and (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                        == (other.st_size, other.st_mtime_ns, other.st_ctime_ns))
+
+            if not unchanged(os.fstat(stream.fileno())):
                 return None
-            if prefix:
-                data = read_prefix(stream, request.stop, request.style != "posix", info.st_size)
-            else:
-                data = stream.read(info.st_size)
-            after = os.fstat(stream.fileno())
-        if after.st_size != info.st_size or after.st_mtime_ns != info.st_mtime_ns:
-            return None
-        if not prefix and len(data) != info.st_size:
-            return None
-        return match_return(request, data, info.st_size, output)
+            data = stream.read(info.st_size)
+            if len(data) != info.st_size or not unchanged(os.fstat(stream.fileno())) or not unchanged(path.lstat()):
+                return None
+        text = data.decode("utf-8-sig").replace("\r\n", "\n")
+        records = text if request.style == "posix" else text.replace("\r", "\n")
+        total = records.count("\n") + int(not records.endswith("\n"))
+        span = match_return(request, text, output, bom=data.startswith(codecs.BOM_UTF8))
+        return span, hashlib.sha256(data).hexdigest(), total
     except (OSError, ValueError, RuntimeError):
         return None
 
@@ -346,6 +360,79 @@ def record_part(row, part):
         row["otherReads"] = others
 
 
+def extend_coverage(coverage, part):
+    # Retain contributing receipts separately from the eight displayed examples.
+    # Sorting by start makes a gap visible even when the raw line counts add up.
+    parts = sorted([*coverage["ranges"], part], key=lambda p: (p["firstLine"], -p["lastLine"]))
+    proof = []
+    covered = end = 0
+    for item in parts:
+        if item["lastLine"] <= end:
+            continue
+        covered += item["lastLine"] - max(end, item["firstLine"] - 1)
+        end = item["lastLine"]
+        proof.append(item)
+    coverage.update(ranges=proof, coveredLines=covered)
+
+
+def retire_read(row):
+    """An interrupted tally must not come back even if the old bytes reappear."""
+    if not (row.get("contentRef") or row.get("partialRead")):
+        return
+    version = row.get("readCoverage", {}).get("version")
+    status = read_status(row) if version else ("full" if row.get("contentRef") else "partial")
+    row["previousRead"] = dict(status=status, ref=row.get("contentRef") or row["partialRead"]["ref"],
+                               version=version)
+    for key in ("contentRef", "partialRead", "otherReads", "readCoverage"):
+        row.pop(key, None)
+    row["readPending"] = True
+
+
+def record_snapshot(row, snapshot, tool_id):
+    span, version, total = snapshot
+    coverage = row.get("readCoverage")
+    # A different line convention (e.g. lone CR on POSIX) also starts a new
+    # tally. Only byte changes count as a version change.
+    if not coverage or (coverage["version"], coverage["totalLines"]) != (version, total):
+        retire_read(row)
+        coverage = None
+    if span is None:
+        return
+    row.pop("readPending", None)
+    previous = row.get("previousRead", {}).get("version")
+    if previous and previous != version:
+        row["crossVersion"] = True
+    if not coverage:
+        coverage = row["readCoverage"] = dict(version=version, totalLines=total, coveredLines=0, ranges=[])
+    if not span:
+        row["contentRef"] = tool_id
+        coverage.update(coveredLines=total, ranges=[])
+        row.pop("partialRead", None)
+        row.pop("otherReads", None)
+    elif not row.get("contentRef"):
+        part = dict(ref=tool_id, **span)
+        extend_coverage(coverage, part)
+        record_part(row, part)
+
+
+def suspend_written(state, paths):
+    """A write is a reason to recheck, not permission to read the changed file."""
+    result = current(state)
+    if not result:
+        return
+    old = result["recovery"]
+    if "files" not in old:
+        return
+    for row in old["files"]:
+        if os.path.normcase(row["path"]) in paths:
+            retire_read(row)
+    reads = content_counts(old["files"])
+    if op := old["contentReads"].get("lastOperation"):
+        reads["lastOperation"] = op
+    old["contentReads"] = reads
+    state["lastAssessment"]["result"] = result
+
+
 def observe_content(state, request, response, tool_id):
     result = read_target(state, tool_id)
     if not result:
@@ -356,17 +443,19 @@ def observe_content(state, request, response, tool_id):
         if root / row["path"] != request.path or row["path"] not in state["files"]:
             continue
         output = shell_writes.read_output(response)
-        span = verified_body(request, output) if output else None
+        snapshot = verified_body(request, output) if isinstance(output, str) else None
+        span = snapshot[0] if snapshot else None
         status = "unknown" if span is None else "partial" if span else "full"
+        if snapshot:
+            record_snapshot(row, snapshot, tool_id)
+        elif output is not None:
+            retire_read(row)
         if span is not None:
             attach(row, "path", tool_id)
-            if not span:
-                row["contentRef"] = tool_id
-                row.pop("partialRead", None)
-                row.pop("otherReads", None)
-            elif not row.get("contentRef"):
-                record_part(row, dict(ref=tool_id, **span))
         operation = dict(status=status, ref=tool_id, files=1, **(span or {}))
+        if span:
+            coverage = row["readCoverage"]
+            operation.update(coveredLines=coverage["coveredLines"], totalLines=coverage["totalLines"])
         result["recovery"] = inventory(old["files"], old["constraints"], legacy=old["firstReport"].get("legacy", False),
                                        operation=operation)
         state["lastAssessment"]["result"] = result

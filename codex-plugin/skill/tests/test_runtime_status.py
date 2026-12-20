@@ -36,7 +36,7 @@ class RuntimeStatusTests(unittest.TestCase):
 
     def test_installation_and_trust_records_are_separate_from_session_evidence(self):
         self.install("0.1.9")
-        self.install("0.1.17")
+        self.install("0.1.18")
         self.install("9.0.0", name="another-plugin")
         self.config.write_text(
             '[plugins."ctx-guard@context-sentinel-local"]\nenabled = true\n'
@@ -50,7 +50,7 @@ class RuntimeStatusTests(unittest.TestCase):
             'trusted_hash = "other"\n', encoding="utf-8")
         with patch.dict(os.environ, {"CODEX_HOME": str(self.home)}):
             info = runtime_status.inspect_runtime({"events": []})
-        self.assertEqual(info["installedVersion"], "0.1.17")
+        self.assertEqual(info["installedVersion"], "0.1.18")
         self.assertTrue(info["enabled"])
         self.assertEqual(info["trustRecords"], 2)
         self.assertEqual(info["status"], "unknown")

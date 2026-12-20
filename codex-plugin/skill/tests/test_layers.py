@@ -319,6 +319,204 @@ class LayerTests(unittest.TestCase):
                                tool_use_id=ref, **extra), self.store)
         return sessions.load("demo", self.root, self.store)["lastAssessment"]["result"]
 
+    def test_versioned_union_survives_repeats_gaps_and_many_receipts(self):
+        repo = self.prepare_listing()
+        path = self.paths[2]
+        lines = [f"secret text {i}" for i in range(12)]
+        (repo / path).write_bytes(("\r\n".join(lines)).encode("utf-8-sig"))
+        src = f"Get-Content -LiteralPath {path}"
+
+        def read(start, count, ref):
+            cmd = f"{src} | Select-Object -Skip {start} -First {count}"
+            return self.post_listing(repo, cmd, "\n".join(lines[start:start+count]) + "\n", ref)
+
+        first = read(10, 2, "tail")
+        for i in range(10):
+            if i != 5:
+                read(i, 1, f"slice{i}")
+        gap = read(3, 2, "overlap")
+        row = next(r for r in gap["recovery"]["files"] if r["path"] == path)
+        self.assertEqual(row["readCoverage"]["coveredLines"], 11)
+        self.assertEqual(row["contentStatus"], "partial")
+        done = read(5, 1, "fill")
+        self.assertEqual(done, read(5, 1, "fill"))
+        row = next(r for r in done["recovery"]["files"] if r["path"] == path)
+        self.assertEqual(row["contentStatus"], "cumulative")
+        self.assertNotIn("contentRef", row)
+        self.assertEqual(row["readCoverage"]["totalLines"], 12)
+        counts = done["recovery"]["contentReads"]
+        self.assertEqual((counts["full"], counts["cumulative"], counts["partial"], counts["unknown"]), (0, 1, 0, 21))
+        self.assertEqual(counts["lastOperation"]["status"], "partial")
+        self.assertEqual(done["recovery"]["firstReport"], first["recovery"]["firstReport"])
+        self.assertEqual(done["reportDigest"], first["reportDigest"])
+        self.assertEqual(row["layer"], "delivered")
+        self.assertIn("同版分段读全 1", guard.render(done))
+        self.assertIn("12/12", handoff.render(self.report, self.root, "now", done))
+        state = sessions.load("demo", self.root, self.store)
+        self.assertNotIn("secret text", json.dumps(state))
+        self.assertIn("同版分段读全 1", sessions.display_status(state, state_dir=self.store))
+
+    def test_versioned_cannot_bridge_an_unbound_version_or_silent_rewrite(self):
+        from unittest.mock import patch
+        repo = self.prepare_listing()
+        path = self.paths[9]
+        target = repo / path
+        src = f"Get-Content {path}"
+        original = b"first\nlast\n"
+        target.write_bytes(original)
+        self.post_listing(repo, src + " -First 1", "first\n", "one")
+        target.write_bytes(b"x\n" + b"y" * 65535)
+        with patch("recovery.os.open", side_effect=AssertionError("opened oversized file")):
+            self.post_listing(repo, src + " -First 1", "x\n", "large")
+        target.write_bytes(original)
+        back = self.post_listing(repo, src + " -Tail 1", "last\n", "back")
+        with self.subTest(boundary="unbound"):
+            self.assertEqual(back["recovery"]["contentReads"]["partial"], 1)
+            self.assertEqual(back["recovery"]["contentReads"]["cumulative"], 0)
+        self.post_listing(repo, src + " -Raw", original.decode(), "full")
+        target.write_bytes(b"replaced\n")
+        with patch("recovery.os.open", side_effect=AssertionError("opened on write")):
+            pending = self.post_listing(repo, f"Set-Content -LiteralPath '{path}' -Value 'replaced'", "", "write")
+        self.assertEqual(pending["recovery"]["contentReads"]["full"], 0)
+        self.assertEqual(pending["recovery"]["contentReads"]["pending"], 1)
+        target.write_bytes(original)
+        again = self.post_listing(repo, src + " -Tail 1", "last\n", "again")
+        self.assertEqual(again["recovery"]["contentReads"]["partial"], 1)
+
+    def test_versioned_unusable_success_retires_without_reopening(self):
+        from unittest.mock import patch
+        repo = self.prepare_listing()
+        path = self.paths[9]
+        target = repo / path
+        src = f"Get-Content {path}"
+        for i, bad in enumerate([dict(stdout="\ufffd\n"), dict(output="\0\n"), dict(stdout="Get-Content: x"),
+                                 dict(output="partial", truncated=True), {}, dict(output="Set-Content: x")]):
+            with self.subTest(case=i):
+                target.write_bytes(b"one\ntwo\n")
+                self.post_listing(repo, src, "one\ntwo\n", f"ok{i}")
+                target.write_bytes(bad.get("stdout", bad.get("output", "changed")).encode())
+                with patch("recovery.os.open", side_effect=AssertionError("unexpected file read")):
+                    failed = self.post_listing(repo, src, dict(exit_code=1, **bad), f"fail{i}")
+                    self.assertEqual(failed["recovery"]["contentReads"]["full"], 1)
+                    seen = self.post_listing(repo, src, dict(exit_code=0, **bad), f"seen{i}")
+                counts = seen["recovery"]["contentReads"]
+                self.assertEqual((counts["full"], counts.get("pending")), (0, 1))
+                target.write_bytes(b"one\ntwo\n")
+                back = self.post_listing(repo, src + " -Tail 1", "two\n", f"tail{i}")
+                self.assertEqual(back["recovery"]["contentReads"]["partial"], 1)
+
+    def test_versioned_empty_read_and_bom_tail_boundary(self):
+        import recovery
+        from shell_writes import ReadRequest
+        repo = self.prepare_listing()
+        path = self.paths[9]
+        target = repo / path
+        target.write_bytes(b"\xef\xbb\xbfa\nb\n")
+        with self.subTest(boundary="bom"):
+            observed = recovery.verified_body(ReadRequest(target, "posix", -5), "\ufeffa\nb\n")
+            self.assertEqual(observed[0], {})
+        src = f"Get-Content {path}"
+        self.post_listing(repo, src + " -Raw", "a\nb\n", "before")
+        no_lines = self.post_listing(repo, src + " | Select-Object -Skip 5 -First 1", dict(exit_code=0, stdout=""), "past")
+        self.assertEqual(no_lines["recovery"]["contentReads"]["lastOperation"]["status"], "unknown")
+        self.assertEqual(no_lines["recovery"]["contentReads"]["full"], 1)
+        target.write_bytes(b"")
+        empty = self.post_listing(repo, src + " -Raw", dict(exit_code=0, stdout=""), "emptied")
+        self.assertEqual(empty["recovery"]["contentReads"]["full"], 0)
+        self.assertEqual(empty["recovery"]["contentReads"]["pending"], 1)
+
+    def test_versioned_uncheckable_snapshot_and_plain_status(self):
+        from unittest.mock import patch
+        repo = self.prepare_listing()
+        path = self.paths[9]
+        target = repo / path
+        target.write_bytes(b"a\nb\nc\n")
+        src = f"Get-Content {path}"
+        self.post_listing(repo, src + " -Tail 1", "c\n", "tail")
+        state = sessions.load("demo", self.root, self.store)
+        self.assertIn("本版已核 1/3 行", sessions.display_status(state, state_dir=self.store))
+        self.post_listing(repo, src + " -Raw", "a\nb\nc\n", "old")
+        target.write_bytes(b"z" * 65537)
+        with patch("recovery.os.open", side_effect=AssertionError("opened oversized file")):
+            result = self.post_listing(repo, src + " -Tail 1", "z\n", "oversized")
+        counts = result["recovery"]["contentReads"]
+        self.assertEqual((counts["full"], counts["pending"], counts["unknown"]), (0, 1, 22))
+
+    def test_versioned_mixed_line_coordinates_cannot_fill_a_gap(self):
+        import recovery
+        row = {}
+        recovery.record_snapshot(row, (dict(firstLine=1, lastLine=1), "version", 2), "lf")
+        recovery.record_snapshot(row, (dict(firstLine=2, lastLine=3), "version", 3), "cr")
+        self.assertEqual(row["readCoverage"]["coveredLines"], 2)
+        self.assertEqual(recovery.read_status(row), "partial")
+        self.assertFalse(row.get("crossVersion"))
+
+    def test_versioned_restart_same_size_and_reverted_content(self):
+        repo = self.prepare_listing()
+        path = self.paths[9]
+        target = repo / path
+        first = b"alpha\nfixed\nomega\n"
+        other = b"ALPHA\nfixed\nomega\n"
+        target.write_bytes(first)
+        stamp = target.stat().st_mtime_ns
+        src = f"Get-Content {path}"
+        self.post_listing(repo, src + " -First 1", "alpha\n", "a")
+        target.write_bytes(other)
+        os.utime(target, ns=(stamp, stamp))
+        changed = self.post_listing(repo, src + " -Tail 2", "fixed\nomega\n", "b")
+        self.assertEqual(changed["recovery"]["contentReads"]["crossVersion"], 1)
+        self.assertEqual(changed["recovery"]["contentReads"]["cumulative"], 0)
+        target.write_bytes(first)
+        reverted = self.post_listing(repo, src + " -Tail 2", "fixed\nomega\n", "c")
+        self.assertEqual(reverted["recovery"]["contentReads"]["partial"], 1)
+        self.assertIn("跨版本读取 1", guard.render(reverted))
+        done = self.post_listing(repo, src + " -First 1", "alpha\n", "d")
+        self.assertEqual(done["recovery"]["contentReads"]["cumulative"], 1)
+        full = self.post_listing(repo, src + " -Raw", first.decode(), "whole")
+        self.assertEqual(full["recovery"]["contentReads"]["full"], 1)
+        self.assertEqual(full["recovery"]["contentReads"]["cumulative"], 0)
+        target.write_bytes(other)
+        new = self.post_listing(repo, src + " -Tail 1", "omega\n", "new")
+        stats = new["recovery"]["contentReads"]
+        self.assertEqual((stats["full"], stats["cumulative"], stats["partial"], stats["crossVersion"]), (0, 0, 1, 1))
+        row = next(r for r in new["recovery"]["files"] if r["path"] == path)
+        self.assertNotIn("contentRef", row)
+        self.assertEqual(row["previousRead"]["status"], "full")
+        self.assertEqual(row["readCoverage"]["coveredLines"], 1)
+        self.assertIn("跨版本", handoff.render(self.report, self.root, "now", new))
+
+    def test_versioned_known_write_suspends_only_affected_file(self):
+        repo = self.prepare_listing()
+        for i in (2, 9):
+            self.post_listing(repo, f"Get-Content {self.paths[i]} -Raw", "after\n", f"full{i}")
+        path = self.paths[9]
+        (repo / path).write_bytes(b"changed\nagain\n")
+        self.event("PostToolUse", tool_name="Edit", tool_input=dict(file_path=path),
+                   tool_response=dict(exit_code=0), tool_use_id="edit")
+        state = sessions.load("demo", self.root, self.store)
+        counts = sessions.status(state, self.store)["lastAssessment"]["contentReads"]
+        self.assertEqual(counts["full"], 1)
+        self.assertEqual(counts["unknown"], 21)
+        read = self.post_listing(repo, f"Get-Content {path} -Tail 1", "again\n", "after")
+        stats = read["recovery"]["contentReads"]
+        self.assertEqual((stats["full"], stats["partial"], stats["crossVersion"]), (1, 1, 1))
+
+    def test_versioned_unbound_legacy_ranges_never_complete_a_new_read(self):
+        repo = self.prepare_listing()
+        path = self.paths[9]
+        (repo / path).write_bytes(b"alpha\nbeta\n")
+        def legacy(state):
+            old = state["lastAssessment"]["result"]["recovery"]
+            row = next(r for r in old["files"] if r["path"] == path)
+            row.update(partialRead=dict(ref="unbound", firstLine=1, lastLine=1), contentStatus="partial")
+            old["contentReads"] = dict(verified=0, unverified=22, full=0, partial=1, unknown=21)
+        sessions.mutate("demo", self.root, legacy, self.store)
+        seen = self.post_listing(repo, f"Get-Content {path} -Tail 1", "beta\n", "live")
+        stats = seen["recovery"]["contentReads"]
+        self.assertEqual((stats["cumulative"], stats["partial"], stats["crossVersion"]), (0, 1, 0))
+        row = next(r for r in seen["recovery"]["files"] if r["path"] == path)
+        self.assertEqual(row["readCoverage"]["coveredLines"], 1)
+
     def test_ranges_observe_middle_tail_and_repeated_lines(self):
         repo = self.prepare_listing()
         path = self.paths[9]
@@ -340,13 +538,17 @@ class LayerTests(unittest.TestCase):
             (f"({source})[0]", "start\n", 1, 1),
             (f"({source})[1]", "same\n", 2, 2),
         ]
+        observed = set()
         for i, (command, output, first, last) in enumerate(cases):
             with self.subTest(command=command):
                 result = self.post_listing(repo, command, output, f"range{i}")
                 op = result["recovery"]["contentReads"].get("lastOperation")
-                self.assertEqual(op, dict(status="partial", ref=f"range{i}", files=1,
-                                          firstLine=first, lastLine=last))
-                self.assertEqual(result["recovery"]["contentReads"]["partial"], 1)
+                observed.update(range(first, last + 1))
+                self.assertEqual(op, dict(status="partial", ref=f"range{i}", files=1, firstLine=first,
+                                          lastLine=last, totalLines=5, coveredLines=len(observed)))
+                counts = result["recovery"]["contentReads"]
+                self.assertEqual(counts["partial"], int(len(observed) < 5))
+                self.assertEqual(counts["cumulative"], int(len(observed) == 5))
                 self.assertIn(f"第 {first}–{last} 行", guard.render(result))
         state = sessions.load("demo", self.root, self.store)
         self.assertNotIn("same", json.dumps(state))
@@ -373,7 +575,7 @@ class LayerTests(unittest.TestCase):
                 self.assertEqual(bad["recovery"]["contentReads"]["unknown"], 22)
             self.post_listing(repo, src + " -First 2", "one\ntwo\n", "front")
             result = self.post_listing(repo, tail, "three\nfour\n", "back")
-            self.assertEqual(result["recovery"]["contentReads"]["partial"], 1)
+            self.assertEqual(result["recovery"]["contentReads"]["cumulative"], 1)
             self.assertEqual(result["recovery"]["contentReads"]["full"], 0)
             for i, suffix in enumerate([" -Tail 9", " -First 4", " | Select-Object -First 5", ""]):
                 result = self.post_listing(repo, src + suffix, "one\ntwo\nthree\nfour\n", f"all{i}")
@@ -404,7 +606,8 @@ class LayerTests(unittest.TestCase):
         ]):
             result = self.post_listing(repo, f"{cmd} {path}", text, f"posix{i}")
             self.assertEqual(result["recovery"]["contentReads"]["lastOperation"],
-                             dict(status="partial", ref=f"posix{i}", files=1, firstLine=first, lastLine=last))
+                             dict(status="partial", ref=f"posix{i}", files=1, firstLine=first,
+                                  lastLine=last, totalLines=4, coveredLines=2 if not i else 3))
 
     def test_ranges_scalar_and_encoding_and_denied_commands(self):
         from unittest.mock import patch
@@ -466,7 +669,7 @@ class LayerTests(unittest.TestCase):
         def check(result, status, ref, partial, full, count=1):
             layer = result["recovery"]
             reads = layer["contentReads"]
-            span = dict(firstLine=1, lastLine=1) if status == "partial" else {}
+            span = dict(firstLine=1, lastLine=1, coveredLines=2 if full else 1, totalLines=2) if status == "partial" else {}
             self.assertEqual(reads["lastOperation"], dict(status=status, ref=ref, files=count, **span))
             self.assertEqual((reads["partial"], reads["full"], reads["unknown"]),
                              (partial, full, 22 - partial - full))
@@ -482,7 +685,7 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(row["contentStatus"], "partial")
         self.assertEqual(row["partialRead"], dict(ref="one", firstLine=1, lastLine=1))
         self.assertNotIn("contentRef", row)
-        self.assertIn("部分读取 1，完整读取 0，不可核验 21", guard.render(first))
+        self.assertIn("部分读取 1，单次读全 0，同版分段读全 0，不可核验 21", guard.render(first))
         self.assertIn("部分读取 第 1–1 行 · one", handoff.render(self.report, self.root, "now", first))
         check(self.post_listing(repo, cmd, "first private line\n", "again"), "partial", "again", 1, 0)
         raw = f"Get-Content -Raw -LiteralPath '{path}'"
@@ -496,7 +699,7 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(check(last, "unread", "git-check:more", 0, 1, 22)["contentStatus"], "full")
         self.assertNotIn("private line", json.dumps(sessions.load("demo", self.root, self.store)))
 
-    def test_read_scope_only_requested_lines_without_refresh_or_prefetch(self):
+    def test_read_scope_one_bounded_snapshot_without_refresh_or_credit_for_unreturned_lines(self):
         from unittest.mock import patch
         repo = self.prepare_listing()
         path = self.paths[2]
@@ -526,9 +729,12 @@ class LayerTests(unittest.TestCase):
                 index = f"{prefix_mode}(Get-Content -LiteralPath '{path}')[0..1]"
                 selected = self.post_listing(repo, index, "alpha\nbeta\n", ref)
                 self.assertEqual(selected["recovery"]["contentReads"]["lastOperation"]["ref"], ref)
-        self.assertEqual(offsets, [len(prefix)] * 3)
+        # The same permitted snapshot supplies the fingerprint, but only the returned lines count.
+        self.assertEqual(offsets, [len(prefix + b"untouched\n")] * 3)
         row = next(r for r in result["recovery"]["files"] if r["path"] == path)
         self.assertEqual(row["partialRead"]["lastLine"], 2)
+        self.assertEqual(row["readCoverage"]["coveredLines"], 2)
+        self.assertEqual(row["readCoverage"]["totalLines"], 3)
         self.assertEqual(row["layer"], "delivered")
 
     def test_read_scope_rejects_ambiguous_and_incomplete_output(self):
@@ -562,11 +768,11 @@ class LayerTests(unittest.TestCase):
         self.check(result, [1, 0, 7, 14, 0])
         self.assertEqual(result["recovery"]["firstReport"], first["recovery"]["firstReport"])
         self.assertEqual(result["recovery"]["contentReads"], dict(
-            verified=3, unverified=19, full=3, partial=0, unknown=19,
+            verified=3, unverified=19, full=3, partial=0, cumulative=0, crossVersion=0, unknown=19,
             lastOperation=dict(status="full", ref="read9", files=1)))
         self.assertEqual(result["reportDigest"], first["reportDigest"])
         self.assertEqual(result["level"], first["level"])
-        self.assertIn("部分读取 0，完整读取 3，不可核验 19", guard.render(result))
+        self.assertIn("部分读取 0，单次读全 3，同版分段读全 0，不可核验 19", guard.render(result))
         self.assertIn("正文回执 read2", handoff.render(self.report, self.root, "now", result))
         self.assertNotIn("private body", json.dumps(sessions.load("demo", self.root, self.store)))
 
@@ -688,9 +894,12 @@ class LayerTests(unittest.TestCase):
         layers["contentReads"] = dict(verified=1, unverified=21)
         for row in layers["files"]:
             row.pop("contentStatus", None)
+            row.pop("readCoverage", None)
         frozen = copy.deepcopy(old)
         self.assertEqual(recovery.split_history(old)["recovery"]["contentReads"],
-                         dict(verified=1, unverified=21, full=1, partial=0, unknown=21))
+                         dict(verified=0, unverified=22, full=0, partial=0, cumulative=0, crossVersion=0,
+                              unknown=22, legacyFull=1))
+        self.assertIn("无版本历史回执", recovery.summary(old))
         self.assertEqual(old, frozen)
         del layers["contentReads"]
         layers["counts"]["reread"] = layers["counts"].pop("reidentified")
@@ -702,7 +911,7 @@ class LayerTests(unittest.TestCase):
         projected = recovery.split_history(old)
         self.check(projected, [1, 0, 7, 14, 0])
         self.assertEqual(projected["recovery"]["contentReads"], dict(
-            verified=0, unverified=22, full=0, partial=0, unknown=22))
+            verified=0, unverified=22, full=0, partial=0, cumulative=0, crossVersion=0, unknown=22))
         self.assertEqual(old, frozen)
         packet = {k: old[k] for k in recovery.BINDING}
         packet["events"] = [dict(kind="read", ref="fake", paths=self.paths, success=True, contentRef="fake")]
