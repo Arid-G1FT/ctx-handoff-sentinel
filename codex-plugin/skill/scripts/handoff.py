@@ -103,10 +103,11 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
     out.extend(["", "## 4. 已改文件清单", ""])
     if "taskFacts" in result:
         out.append("文件清单仅供独立审计，不参与健康判定。")
+    result = recovery.split_history(result)
     layers = {row["path"]: row for row in result.get("recovery", {}).get("files", [])}
     if layers:
         out.append("补核来源为当前会话。" if result.get("liveRecovery") else "仅显示保存时的历史快照。")
-        out.append(recovery.summary(result) + "。重新读取仅核对路径。")
+        out.append(recovery.summary(result) + "。只核对路径，未证实的内容是否保留仍未知。")
     actual_keys = {os.path.normcase(path) for path in actual or []}
     for entry in reported_files:
         path = entry.get("path")
@@ -121,7 +122,7 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
     for path in result.get("missingFiles") or []:
         row = layers.get(path)
         source = (" " + recovery.LABELS[row["layer"]] if row else "")
-        if row and row.get("ref"):
+        if row and row.get("kind") and row.get("ref"):
             source += f"（{row['kind']} · {row['ref']}）"
         out.append(f"- `{path}`。会话证据已记录此路径，报告未说明改动与原因。{source}")
     if not reported_files and not actual:

@@ -80,8 +80,8 @@ class DeliveryTests(unittest.TestCase):
         self.emit(type="custom_tool_call", input="guard.py --save-report")
         self.message(self.paths[10:])
         result = self.save()
-        self.assertEqual(result["recovery"]["counts"], dict(recalled=4, retained=4, reread=0, unverifiable=14))
-        self.assertEqual({p["ref"] for p in result["recovery"]["files"] if p["layer"] == "retained"}, {ref})
+        self.assertEqual(result["recovery"]["counts"], dict(recalled=4, retained=0, delivered=4, reread=0, unverifiable=14))
+        self.assertEqual({p["ref"] for p in result["recovery"]["files"] if p["layer"] == "delivered"}, {ref})
         self.assertEqual(guard.recall_counts(result)["filesMatched"], 4)
         self.message(self.paths[9:])
         self.assertEqual(self.save()["recovery"], result["recovery"])
@@ -89,9 +89,86 @@ class DeliveryTests(unittest.TestCase):
                   tool_response={"exit_code": 0, "output": "\n".join(self.paths)})
         state = sessions.load(self.sid, self.root, self.store)
         live = state["lastAssessment"]["result"]
-        self.assertEqual(live["recovery"]["counts"], dict(recalled=4, retained=4, reread=14, unverifiable=0))
+        self.assertEqual(live["recovery"]["counts"], dict(recalled=4, retained=0, delivered=4, reread=14, unverifiable=0))
         self.assertEqual(result["reportDigest"], live["reportDigest"])
         self.assertNotIn("private wording", json.dumps(state))
+
+    def compact_record(self, *, thread=None, response="resp_check", extra=""):
+        self.hook("PostModelRequest", kind="foreground_compaction", status="completed",
+                  response_id="resp_check", thread_id=self.sid, transcript_path=str(self.log))
+        payload = {
+            "compaction_response_id": response,
+            "retained_context": {"message_retention": {"thread_id": thread or self.sid},
+                                 "assistant_messages": [{"text": "cached only `src/p10.py`"}]},
+            "replacement_history": [
+                {"type": "message", "role": "user", "content": [
+                    {"type": "input_text", "text": "context only `src/p4.py` and `src/p5.py:75`"}]},
+                {"type": "compaction", "encrypted_content": "`src/p11.py`"},
+            ],
+        }
+        with self.log.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "compacted", "payload": payload}) + "\n")
+            f.write(extra)
+        self.compact()
+
+    def test_compact_snapshot_and_post_compact_delivery_never_merge(self):
+        self.compact_record()
+        self.message(self.paths[5:8])
+        result = self.save()
+        rows = result["recovery"]["files"]
+        self.assertEqual(result["recovery"]["counts"],
+                         dict(recalled=4, retained=2, delivered=2, reread=0, unverifiable=14))
+        by_path = {r["path"]: r for r in rows}
+        self.assertEqual([(by_path[p]["layer"], by_path[p]["kind"]) for p in self.paths[4:8]],
+                         [("retained", "context")] * 2 + [("delivered", "delivery")] * 2)
+        self.assertEqual(by_path[self.paths[4]]["ref"], "resp_check")
+        state = sessions.load(self.sid, self.root, self.store)
+        self.assertNotIn("context only", json.dumps(state))
+        shown = sessions.display_status(state, state_dir=self.store)
+        self.assertIn("已证实压缩保留 2", shown)
+        self.assertIn("压缩后送达 2", shown)
+
+    def test_wrong_thread_or_compaction_never_proves_retention(self):
+        for epoch, args in enumerate([{"thread": str(uuid.uuid4())}, {"response": "resp_old"}], 1):
+            self.report["epoch"] = epoch
+            self.compact_record(**args)
+            self.message(self.paths[4:8])
+            self.assertEqual(self.save()["recovery"]["counts"],
+                             dict(recalled=4, retained=0, delivered=4, reread=0, unverifiable=14))
+
+    def test_retention_needs_no_later_delivery(self):
+        self.compact_record()
+        self.assertEqual(self.save()["recovery"]["counts"],
+                         dict(recalled=4, retained=2, delivered=0, reread=0, unverifiable=16))
+
+    def test_ambiguous_compaction_cannot_prove_retention(self):
+        newer = json.dumps({"type": "compacted", "payload": {"compaction_response_id": "resp_next"}})
+        for epoch, tail in enumerate([newer + "\n", newer[:20]], 1):
+            self.report["epoch"] = epoch
+            self.compact_record(extra=tail)
+            self.assertEqual(self.save()["recovery"]["counts"]["retained"], 0)
+
+    def test_new_response_closes_previous_window_before_session_start(self):
+        self.compact_record()
+        self.hook("PostModelRequest", kind="foreground_compaction", status="completed",
+                  response_id="resp_new", thread_id=self.sid, transcript_path=str(self.log))
+        self.message(self.paths[8:10])
+        self.assertEqual(self.save()["recovery"]["counts"]["delivered"], 0)
+
+    def test_unannounced_compaction_stops_peer_delivery(self):
+        self.compact()
+        self.message(self.paths[4:6])
+        with self.log.open("a", encoding="utf8") as f:
+            f.write(json.dumps({"type": "compacted", "payload": {}}) + "\n")
+        self.message(self.paths[6:8])
+        self.assertEqual(self.save()["recovery"]["counts"]["delivered"], 2)
+
+    def test_oversized_delivery_does_not_erase_compact_evidence(self):
+        self.compact_record()
+        self.emit(type="message", role="assistant", text="x" * 524288)
+        self.message(self.paths[8:10])
+        self.assertEqual(self.save()["recovery"]["counts"],
+                         dict(recalled=4, retained=2, delivered=0, reread=0, unverifiable=16))
 
     def test_only_independent_host_delivery(self):
         self.compact()
@@ -102,7 +179,7 @@ class DeliveryTests(unittest.TestCase):
         self.message(self.paths, source="multi_agent_v1", notice=True, sender=self.sid)
         self.emit(type="message", role="assistant", content=[{"type": "output_text", "text": "`src/p10.py`"}])
         self.message(self.paths[4:6], source="multi_agent_v1", notice=True)
-        self.assertEqual(self.save()["recovery"]["counts"]["retained"], 2)
+        self.assertEqual(self.save()["recovery"]["counts"]["delivered"], 2)
 
     def test_skip_nonpaths_without_swallowing_the_next_citation(self):
         self.compact()
@@ -112,7 +189,7 @@ class DeliveryTests(unittest.TestCase):
         self.emit(type="function_call", arguments="guard.py --read-only --report -")
         self.message(["src/p8.py"])
         rows = self.save()["recovery"]["files"]
-        self.assertEqual({r["path"] for r in rows if r["layer"] == "retained"},
+        self.assertEqual({r["path"] for r in rows if r["layer"] == "delivered"},
                          {"src/p4.py", "src/p5.py", "src/p7.py"})
 
     def test_unique_short_citation_requires_whole_tree_and_no_chat_collision(self):
@@ -131,39 +208,39 @@ class DeliveryTests(unittest.TestCase):
         self.compact()
         self.message(["init.py", "ui.py", "same.py", "unrelated.py"])
         rows = self.save()["recovery"]["files"]
-        self.assertEqual([r["path"] for r in rows if r["layer"] == "retained"], [(other / "code/ui.py").as_posix()])
+        self.assertEqual([r["path"] for r in rows if r["layer"] == "delivered"], [(other / "code/ui.py").as_posix()])
 
     def test_wrong_file_and_oversized_window_skip_delivery(self):
         other = self.log.with_name(self.log.name.replace(self.sid, str(uuid.uuid4())))
         other.touch()
         self.hook("SessionStart", source="compact", transcript_path=str(other))
         self.message(self.paths)
-        self.assertEqual(self.save()["recovery"]["counts"]["retained"], 0)
+        self.assertEqual(self.save()["recovery"]["counts"]["delivered"], 0)
         self.compact()
         self.report["epoch"] = 2
         self.emit(type="message", role="assistant", text="x" * 524288)
         self.message(self.paths)
-        self.assertEqual(self.save()["recovery"]["counts"]["retained"], 0)
+        self.assertEqual(self.save()["recovery"]["counts"]["delivered"], 0)
 
     def test_new_window_task_and_unusable_log_fail_closed(self):
         self.compact()
         self.message(self.paths)
         self.compact()
         self.report["epoch"] = 2
-        self.assertEqual(self.save()["recovery"]["counts"]["retained"], 0)
+        self.assertEqual(self.save()["recovery"]["counts"]["delivered"], 0)
         self.compact()
         self.report["epoch"] = 3
         self.message(self.paths)
         self.hook("UserPromptSubmit", prompt="guard check")
-        self.assertEqual(self.save()["recovery"]["counts"]["retained"], 0)
+        self.assertEqual(self.save()["recovery"]["counts"]["delivered"], 0)
         self.compact()
         self.report["epoch"] = 4
         self.message(self.paths)
         self.hook("UserPromptSubmit", prompt="New task: isolated")
         sessions.mutate(self.sid, self.root, lambda s: s.update(files=self.paths), self.store)
-        self.assertEqual(self.save()["recovery"]["counts"]["retained"], 0)
+        self.assertEqual(self.save()["recovery"]["counts"]["delivered"], 0)
         self.compact()
         self.report["epoch"] = 5
         self.log.replace(self.log.with_suffix(".old"))
         self.message(self.paths)
-        self.assertEqual(self.save()["recovery"]["counts"]["retained"], 0)
+        self.assertEqual(self.save()["recovery"]["counts"]["delivered"], 0)

@@ -136,7 +136,8 @@ def prompt(session_id, reason, root, epoch, state_dir=None):
         "If this epoch was checked without storage, skip automatic reminders. "
         "For a format error, make one correction using the same recall. On a stale epoch, await the current check. "
         "Continue authorized work during pending checks or storage failures, without retries, access requests or escalation. "
-        "Report health separately from fileListStatus and the four file counts. Unlisted paths do not prove context loss. "
+        "Report health separately from fileListStatus and the five file counts. "
+        "Separate verified compact references from post-compact deliveries. Zero confirmed does not imply loss. "
         "Check automatic peer delivery and Git counts first. Use --reconcile only for remaining independently verified gaps. "
         "Do not search chats, infer encrypted content, or backfill recall. "
         "If unassessed, say independent task evidence is missing. "
@@ -181,6 +182,8 @@ def handle(payload, state_dir=None):
             state.setdefault("hookObservations", {})[event] = record
         if event in ("SessionStart", "SessionEnd") or command == "check":
             state.pop("deliveryWindow", None)
+            if source != "compact":
+                state.pop("compactCursor", None)
         if event == "SessionStart":
             if source == "startup" and state["source"] == "prompt":
                 state["source"] = "startup"
@@ -249,6 +252,7 @@ def handle(payload, state_dir=None):
                 if tool_id:
                     state["seenTools"] = (state["seenTools"] + [tool_id])[-512:]
         elif event == "PostModelRequest":
+            delivery.compact_response(state, payload)
             usage = payload.get("token_usage")
             if isinstance(usage, dict):
                 state["tokenUsage"] = {key: value for key, value in usage.items()

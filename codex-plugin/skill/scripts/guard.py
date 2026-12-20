@@ -603,7 +603,7 @@ def render(result: dict) -> str:
     if result.get("recovery") and result.get("actualFiles") is not None:
         lines.append(recovery.summary(result) + "。")
         if result["counts"]["missing"]:
-            lines.append("未列出不等于压缩丢失。上下文保留含报告前送达的引用，恢复仅核对路径。")
+            lines.append("压缩后送达单独计数。只核对路径，未证实的内容是否保留仍未知。")
     if result.get("worktreeMatches"):
         lines.append("已按写入记录所在的唯一 Git 工作树核对相对路径。")
     if result.get("candidateFiles"):
@@ -780,7 +780,7 @@ def read_assessment(path: str, root: str, report: dict) -> dict:
         raise ValueError("saved assessment belongs to a different report or workspace")
     if os.path.normcase(saved_root) != os.path.normcase(root):
         raise ValueError("saved assessment belongs to a different report or workspace")
-    return result
+    return recovery.split_history(result)
 
 
 def save_pair(report: dict, result: dict, state_dir: str | None) -> str:

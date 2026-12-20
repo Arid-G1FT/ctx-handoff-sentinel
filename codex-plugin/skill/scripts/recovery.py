@@ -7,13 +7,42 @@ import re
 
 import shell_writes
 
-LABELS = {"recalled": "主动回忆", "retained": "上下文保留", "reread": "重新读取恢复", "unverifiable": "不可核验"}
+LABELS = {"recalled": "主动回忆", "retained": "已证实压缩保留", "delivered": "压缩后送达",
+          "reread": "重新读取恢复", "unverifiable": "不可核验"}
+SOURCES = {"context": "retained", "delivery": "delivered", "read": "reread"}
 BINDING = ("sessionId", "epoch", "reportDigest", "evidenceRevision")
 
 
+def split_history(result):
+    """Project pre-split rows without rewriting saved reports or inferring missing sources."""
+    old = result.get("recovery")
+    if not old or "retained" not in old.get("counts", {}) or "delivered" in old["counts"]:
+        return result
+    if "files" not in old or len(old["files"]) != sum(old["counts"].values()):
+        counts = dict(old["counts"])
+        counts["legacyMixed"] = counts.pop("retained")
+        return {**result, "recovery": {"counts": counts}}
+
+    def convert(row):
+        if row["layer"] != "retained":
+            return row
+        # Legacy context meant any visible reference, without a compact event binding.
+        if (result.get("epoch") and row.get("kind") == "delivery"
+                and isinstance(row.get("ref"), str) and re.fullmatch(r"[\w.:-]{1,160}", row["ref"])):
+            return {**row, "layer": "delivered"}
+        return {**row, "layer": "unverifiable"}
+
+    return {**result, "recovery": inventory([convert(row) for row in old["files"]],
+                                            [convert(row) for row in old.get("constraints", [])])}
+
+
+def describe(counts):
+    labels = {**LABELS, "legacyMixed": "旧版来源未区分"}
+    return "、".join(f"{label} {counts[key]}" for key, label in labels.items() if key in counts)
+
+
 def summary(result):
-    counts = result["recovery"]["counts"]
-    return "、".join(f"{label} {counts[key]}" for key, label in LABELS.items())
+    return describe(split_history(result)["recovery"]["counts"])
 
 
 def initial(result):
@@ -31,9 +60,10 @@ def inventory(files, rules):
 
 
 def attach(row, kind, ref):
-    # The first report is immutable. A pre-report reference outranks a later lookup.
-    if row["layer"] == "unverifiable" or (row["layer"] == "reread" and kind != "read"):
-        row.update(layer="reread" if kind == "read" else "retained", kind=kind, ref=ref)
+    # One count per path. Earlier evidence outranks later evidence regardless of packet order.
+    layer = SOURCES[kind]
+    if tuple(LABELS).index(layer) < tuple(LABELS).index(row["layer"]):
+        row.update(layer=layer, kind=kind, ref=ref)
 
 
 def reconcile(result, packet):
@@ -45,7 +75,9 @@ def reconcile(result, packet):
         expected = int if key in ("epoch", "evidenceRevision") else str
         if type(value) is not expected or type(packet.get(key)) is not expected or packet[key] != value:
             raise ValueError(f"recovery evidence does not match {key}")
-    old = result["recovery"]
+    old = split_history(result)["recovery"]
+    if "files" not in old:
+        raise ValueError("historical aggregate has no per-path evidence")
     files = [dict(row) for row in old["files"]]
     rules = [dict(row) for row in old["constraints"]]
     index = {os.path.normcase(row["path"]): row for row in files}
@@ -55,6 +87,8 @@ def reconcile(result, packet):
         kind, ref = event["kind"], event.get("ref")
         if not isinstance(ref, str) or not re.fullmatch(r"[\w.:-]{1,160}", ref):
             raise ValueError("each source requires a short reference ID")
+        if kind != "read" and result["epoch"] <= 0:
+            continue
         if kind == "read" and event.get("success") is not True:
             continue
         paths, texts = event.get("paths", []), event.get("constraints", [])
@@ -80,7 +114,7 @@ def current(state):
     if ("recovery" in result and result.get("epoch") == state["epoch"]
             and result.get("evidenceRevision") == state["revision"]
             and result.get("sessionId") == state["sessionId"]):
-        return result
+        return split_history(result)
     return None
 
 
