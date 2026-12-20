@@ -215,6 +215,7 @@ def refresh(state, direct_paths=(), *, agent_id=None, method="native", uncertain
     if uncertain:
         state["uncertainWrites"] = state.get("uncertainWrites", 0) + 1
     added_candidate = False
+    written = set()
     for path in direct_paths:
         normalized = normalize_path(root, path)
         if normalized and not artifact(normalized):
@@ -229,9 +230,12 @@ def refresh(state, direct_paths=(), *, agent_id=None, method="native", uncertain
             if inferred:
                 continue
             observed.add(normalized)
+            written.add(os.path.normcase(normalized))
             state.setdefault("nativeFiles", [])
             if normalized not in state["nativeFiles"]:
                 state["nativeFiles"].append(normalized)
+    if written:
+        recovery.suspend_written(state, written)
     state["files"] = sorted(observed)
     if added_candidate or before != (observed, state["complete"]):
         advance_revision(state, file_ledger=True)

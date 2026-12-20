@@ -116,11 +116,22 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
         label = " " + recovery.LABELS[row["layer"]]
         if row.get("kind") and row.get("ref"):
             label += f"（{row['kind']} · {row['ref']}）"
+        if row.get("crossVersion"):
+            label += "。跨版本读取，分版核对"
+        if previous := row.get("previousRead"):
+            label += f"。历史回执 {previous['ref']} 不计入本版"
+        if row.get("readPending"):
+            return label + "。当前版本待核验，旧回执暂不计入"
+        if coverage := row.get("readCoverage"):
+            label += f"。最近核对版本 {coverage['version'][:12]}，{coverage['coveredLines']}/{coverage['totalLines']} 行"
         if row.get("contentRef"):
-            return label + f"。完整读取 · 正文回执 {row['contentRef']}"
+            return label + f"。单次读全 · 正文回执 {row['contentRef']}"
         if part := row.get("partialRead"):
             ranges = [part, *row.get("otherReads", [])]
-            return label + "。部分读取 " + "、".join(
+            kind = "同版分段读全" if row["contentStatus"] == "cumulative" else "部分读取"
+            if coverage and len(coverage["ranges"]) > len(ranges):
+                label += "。以下仅列部分回执"
+            return label + f"。{kind} " + "、".join(
                 f"第 {p['firstLine']}–{p['lastLine']} 行 · {p['ref']}" for p in ranges)
         return label + "。正文不可核验"
 
