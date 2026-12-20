@@ -842,6 +842,14 @@ def main(argv: list[str] | None = None) -> int:
                 result = session_state.mutate(args.session, root, lambda s: recovery.update(s, packet), args.state_dir)
             print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else render(result))
             return 2 if result["level"] == "red" else 0
+        delivery_stop = None
+        if args.save_report and args.session and args.report == "-":
+            import delivery
+            import session_state
+            try:
+                delivery_stop = delivery.cutoff(session_state.load(args.session, root, args.state_dir))
+            except (session_state.SessionNotInitialized, OSError, sqlite3.Error):
+                pass  # Preserve load_evidence's existing memory-only fallback.
         report = load_report(args.report)
         if not isinstance(report, dict):
             raise ValueError("report must be a JSON object")
@@ -865,7 +873,8 @@ def main(argv: list[str] | None = None) -> int:
                     from session_state import save_assessment
 
                     result = save_assessment(args.session, root, report, result,
-                                             evidence_revision=evidence.get("revision"), state_dir=args.state_dir)
+                                             evidence_revision=evidence.get("revision"), state_dir=args.state_dir,
+                                             delivery_stop=delivery_stop)
                     saved = True
                 if args.save_report:
                     result["storage"] = {"mode": "saved", "reportPath": save_pair(report, result, args.state_dir)}

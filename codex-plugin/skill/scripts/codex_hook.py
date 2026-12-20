@@ -13,6 +13,7 @@ import session_state as sessions
 import runtime_status
 import shell_writes
 import recovery
+import delivery
 
 
 def plain_request(prompt):
@@ -136,7 +137,7 @@ def prompt(session_id, reason, root, epoch, state_dir=None):
         "For a format error, make one correction using the same recall. On a stale epoch, await the current check. "
         "Continue authorized work during pending checks or storage failures, without retries, access requests or escalation. "
         "Report health separately from fileListStatus and the four file counts. Unlisted paths do not prove context loss. "
-        "After saving, use --reconcile per the ctx-guard skill for independently sourced pre-report references or later read receipts. "
+        "Check automatic peer delivery and Git counts first. Use --reconcile only for remaining independently verified gaps. "
         "Do not search chats, infer encrypted content, or backfill recall. "
         "If unassessed, say independent task evidence is missing. "
         "On red, identify the specific conflict or missing boundary. Do not infer context exhaustion. "
@@ -178,6 +179,8 @@ def handle(payload, state_dir=None):
             record = {"event": event, "source": source, "at": time.time(), "version": runtime_status.VERSION}
             state["events"] = (state["events"] + [record])[-40:]
             state.setdefault("hookObservations", {})[event] = record
+        if event in ("SessionStart", "SessionEnd") or command == "check":
+            state.pop("deliveryWindow", None)
         if event == "SessionStart":
             if source == "startup" and state["source"] == "prompt":
                 state["source"] = "startup"
@@ -189,6 +192,7 @@ def handle(payload, state_dir=None):
                 prompted = state.get("lastRecallPromptSeq") == seq
                 already_deferred = state.get("deferUntilPrompt", False)
                 state["epoch"] += 1
+                delivery.begin(state, payload.get("transcript_path"))
                 sessions.advance_revision(state)
                 state["pending"] = "context compacted"
                 state["recallPromptCount"] = 0

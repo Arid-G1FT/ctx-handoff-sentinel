@@ -12,7 +12,7 @@ except ImportError:
     tomllib = None
 
 
-VERSION = "0.1.11"
+VERSION = "0.1.12"
 PLUGIN_ID = "ctx-guard@context-sentinel-local"
 HOOKS = ("session_start", "post_tool_use", "post_model_request", "user_prompt_submit", "session_end")
 
