@@ -80,7 +80,7 @@ class DeliveryTests(unittest.TestCase):
         self.emit(type="custom_tool_call", input="guard.py --save-report")
         self.message(self.paths[10:])
         result = self.save()
-        self.assertEqual(result["recovery"]["counts"], dict(unattributed=1, retained=0, delivered=7, reread=0, unverifiable=14))
+        self.assertEqual(result["recovery"]["counts"], dict(unattributed=1, retained=0, delivered=7, reidentified=0, unverifiable=14))
         self.assertEqual({p["ref"] for p in result["recovery"]["files"] if p["layer"] == "delivered"}, {ref})
         self.assertEqual(guard.recall_counts(result)["filesMatched"], 4)
         first = dict(matched=4, retained=0, delivered=3, unattributed=1, activeRecall="unverified")
@@ -97,9 +97,13 @@ class DeliveryTests(unittest.TestCase):
                   tool_response={"exit_code": 0, "output": "\n".join(self.paths)})
         state = sessions.load(self.sid, self.root, self.store)
         live = state["lastAssessment"]["result"]
-        self.assertEqual(live["recovery"]["counts"], dict(unattributed=1, retained=0, delivered=7, reread=14, unverifiable=0))
+        self.assertEqual(live["recovery"]["counts"], dict(unattributed=1, retained=0, delivered=7, reidentified=14, unverifiable=0))
         self.assertEqual(result["reportDigest"], live["reportDigest"])
         self.assertEqual(live["recovery"]["firstReport"], first)
+        self.assertEqual(live["recovery"]["contentReads"], dict(verified=0, unverified=22))
+        self.assertEqual({r["kind"] for r in live["recovery"]["files"] if r["layer"] == "reidentified"}, {"path"})
+        self.assertIn("路径重新识别 14", guard.render(live))
+        self.assertIn("完整正文回读已核验 0，未核验 22", sessions.display_status(state, state_dir=self.store))
         self.assertEqual(sessions.status(state, self.store)["lastAssessment"]["firstReport"], first)
         self.assertIn("主动回忆无法核验", sessions.display_status(state, state_dir=self.store))
         self.assertNotIn("private wording", json.dumps(state))
@@ -128,7 +132,7 @@ class DeliveryTests(unittest.TestCase):
         result = self.save()
         rows = result["recovery"]["files"]
         self.assertEqual(result["recovery"]["counts"],
-                         dict(unattributed=4, retained=2, delivered=2, reread=0, unverifiable=14))
+                         dict(unattributed=4, retained=2, delivered=2, reidentified=0, unverifiable=14))
         by_path = {r["path"]: r for r in rows}
         self.assertEqual([(by_path[p]["layer"], by_path[p]["kind"]) for p in self.paths[4:8]],
                          [("retained", "context")] * 2 + [("delivered", "delivery")] * 2)
@@ -145,12 +149,12 @@ class DeliveryTests(unittest.TestCase):
             self.compact_record(**args)
             self.message(self.paths[4:8])
             self.assertEqual(self.save()["recovery"]["counts"],
-                             dict(unattributed=4, retained=0, delivered=4, reread=0, unverifiable=14))
+                             dict(unattributed=4, retained=0, delivered=4, reidentified=0, unverifiable=14))
 
     def test_retention_needs_no_later_delivery(self):
         self.compact_record()
         self.assertEqual(self.save()["recovery"]["counts"],
-                         dict(unattributed=4, retained=2, delivered=0, reread=0, unverifiable=16))
+                         dict(unattributed=4, retained=2, delivered=0, reidentified=0, unverifiable=16))
 
     def test_ambiguous_compaction_cannot_prove_retention(self):
         newer = json.dumps({"type": "compacted", "payload": {"compaction_response_id": "resp_next"}})
@@ -179,7 +183,7 @@ class DeliveryTests(unittest.TestCase):
         self.emit(type="message", role="assistant", text="x" * 524288)
         self.message(self.paths[8:10])
         self.assertEqual(self.save()["recovery"]["counts"],
-                         dict(unattributed=4, retained=2, delivered=0, reread=0, unverifiable=16))
+                         dict(unattributed=4, retained=2, delivered=0, reidentified=0, unverifiable=16))
 
     def test_only_independent_host_delivery(self):
         self.compact()

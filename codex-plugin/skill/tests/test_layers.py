@@ -1,6 +1,7 @@
 """Anonymized 22-path incident. Only the first four paths are in the recall."""
 import copy
 import json
+import os
 import subprocess
 from pathlib import Path
 import sys
@@ -34,7 +35,7 @@ class LayerTests(unittest.TestCase):
 
     def check(self, result, counts):
         self.assertEqual(result["recovery"]["counts"],
-                         dict(zip(("unattributed", "retained", "delivered", "reread", "unverifiable"), counts)))
+                         dict(zip(("unattributed", "retained", "delivered", "reidentified", "unverifiable"), counts)))
         self.assertEqual(len(result["recovery"]["files"]), 22)
         self.assertEqual(guard.recall_counts(result)["filesMatched"], 4)
         self.assertEqual(result["fileListStatus"], "unverified")
@@ -61,7 +62,7 @@ class LayerTests(unittest.TestCase):
         self.assertIn("主动回忆无法核验", guard.render(later))
         self.assertNotIn("主动回忆 4", guard.render(later))
         self.assertEqual(later["recovery"]["firstReport"], early["recovery"]["firstReport"])
-        self.assertIn("重新读取恢复 14", handoff.render(self.report, self.root, "now", later))
+        self.assertIn("路径重新识别 14", handoff.render(self.report, self.root, "now", later))
         self.assertEqual(later, reconcile(later, dict(binding, events=[git])))
 
     def test_retention_and_later_delivery_have_distinct_sources_in_either_order(self):
@@ -318,6 +319,156 @@ class LayerTests(unittest.TestCase):
                                tool_use_id=ref, **extra), self.store)
         return sessions.load("demo", self.root, self.store)["lastAssessment"]["result"]
 
+    def test_content_requires_whole_file_output_and_preserves_first_report(self):
+        repo = self.prepare_listing()
+        out = self.git(repo, "diff", "--name-only")
+        first = self.post_listing(repo, "git diff --name-only", out)
+        for i in (0, 2, 9):
+            path = self.paths[i]
+            (repo / path).write_bytes(b"private body\nsecond line\n")
+            cmd = f"Get-Content -Raw -LiteralPath '{path}'"
+            result = self.post_listing(repo, cmd, "private body\r\nsecond line\r\n\r\n", f"read{i}")
+            row = next(r for r in result["recovery"]["files"] if r["path"] == path)
+            self.assertEqual(row["contentRef"], f"read{i}")
+        self.check(result, [1, 0, 7, 14, 0])
+        self.assertEqual(result["recovery"]["firstReport"], first["recovery"]["firstReport"])
+        self.assertEqual(result["recovery"]["contentReads"], dict(verified=3, unverified=19))
+        self.assertEqual(result["reportDigest"], first["reportDigest"])
+        self.assertEqual(result["level"], first["level"])
+        self.assertIn("完整正文回读已核验 3，未核验 19", guard.render(result))
+        self.assertIn("正文回执 read2", handoff.render(self.report, self.root, "now", result))
+        self.assertNotIn("private body", json.dumps(sessions.load("demo", self.root, self.store)))
+
+    def test_partial_output_and_candidate_reads_cannot_attest_content(self):
+        repo = self.prepare_listing()
+        cmd = f"Get-Content -LiteralPath '{self.paths[9]}' -Raw"
+        (repo / self.paths[9]).write_bytes(b"private body\nsecond line\n")
+        full = "private body\nsecond line\n"
+        for i, response in enumerate(["", "private body\n", full + "warning", self.paths[9],
+                                      dict(exit_code=0, output=full, truncated=True),
+                                      dict(exit_code=0, output=full, session_id=41),
+                                      dict(exit_code=0, output=full, timed_out=True), dict(exit_code=1, output=full),
+                                      dict(exit_code=0, output=full, stderr="oops")]):
+            result = self.post_listing(repo, cmd, response, f"partial{i}")
+            self.assertEqual(result["recovery"]["contentReads"]["verified"], 0)
+        for i, invalid in enumerate([cmd + " | Select-Object -First 1", cmd + "; echo ok", "echo private",
+                                     cmd.replace("-Raw", "-TotalCount 1"), cmd.replace("src/", "../src/")]):
+            result = self.post_listing(repo, invalid, full, f"invalid{i}")
+            self.assertEqual(result["recovery"]["contentReads"]["verified"], 0)
+        child = self.post_listing(repo, cmd, full, "child", agent_id="worker")
+        self.assertEqual(child["recovery"]["contentReads"]["verified"], 0)
+        verified = self.post_listing(repo, cmd, dict(exit_code=0, output=full), "complete")
+        self.assertEqual(verified["recovery"]["contentReads"]["verified"], 1)
+        self.check(verified, [1, 0, 7, 1, 13])
+        self.event("SessionStart", source="compact")
+        late = self.post_listing(repo, cmd.replace(self.paths[9], self.paths[10]), "after\n", "late")
+        self.assertEqual(late["recovery"], verified["recovery"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX cat")
+    def test_posix_text_and_symlink_boundary(self):
+        repo = self.prepare_listing()
+        path = repo / self.paths[9]
+        other = repo / "other.txt"
+        other.write_bytes(b"not authorized\n")
+        path.unlink()
+        path.symlink_to(other)
+        denied = self.post_listing(repo, f"cat -- {self.paths[9]}", "not authorized\n", "link")
+        self.assertEqual(denied["recovery"]["contentReads"]["verified"], 0)
+        path.unlink()
+        path.write_bytes(b"\xef\xbb\xbflocal\n")
+        ok = self.post_listing(repo, f"cat -- {self.paths[9]}", "\ufefflocal\n", "literal")
+        self.assertEqual(ok["recovery"]["contentReads"]["verified"], 1)
+
+    def test_do_not_open_unlisted_linked_or_oversized_files(self):
+        from unittest.mock import patch
+        repo = self.prepare_listing()
+        linked = repo / self.paths[10]
+        linked.unlink()
+        os.link(repo / self.paths[9], linked)
+        (repo / self.paths[11]).write_bytes(b"x" * 65537)
+        (repo / "other.txt").write_text("after\n")
+        for i, path in enumerate(("other.txt", self.paths[10], self.paths[11])):
+            with patch("recovery.os.open", side_effect=AssertionError("unexpected file read")):
+                result = self.post_listing(repo, f"Get-Content -Raw -LiteralPath {path}", "after\n", f"bad{i}")
+            self.assertEqual(result["recovery"]["contentReads"]["verified"], 0)
+
+    def test_imported_report_cannot_expand_live_read_scope(self):
+        from unittest.mock import patch
+        self.event("SessionStart", source="startup")
+        sessions.mutate("demo", self.root, lambda s: s.update(shared=True, files=[]), self.store)
+        self.event("SessionStart", source="compact")
+        (Path(self.root) / "outside.txt").write_bytes(b"private\n")
+        manifest = Path(self.root) / "paths.txt"
+        manifest.write_text("outside.txt\n")
+        result = subprocess.run([sys.executable, "-B", guard.__file__, "--session", "demo", "--epoch", "1",
+                                 "--root", self.root, "--state-dir", self.store, "--report", "-", "--save-report",
+                                 "--session-files", manifest, "--json"], input=json.dumps(self.report),
+                                text=True, capture_output=True)
+        self.assertIn(result.returncode, (0, 2), result.stderr)
+        self.assertEqual(json.loads(result.stdout)["actualFiles"], ["outside.txt"])
+        self.assertEqual(sessions.load("demo", self.root, self.store)["files"], [])
+        with patch("recovery.os.open", side_effect=AssertionError("opened an imported path")):
+            current = self.post_listing(self.root, "Get-Content -Raw -LiteralPath outside.txt", "private\n")
+        self.assertEqual(current["recovery"]["contentReads"]["verified"], 0)
+
+    def test_content_boundaries_including_closed_session(self):
+        from unittest.mock import patch
+        repo = self.prepare_listing()
+        cmd = f"Get-Content -Raw -LiteralPath {self.paths[9]}"
+        incomplete = [dict(output="after\n", exit_code=0, partial=True),
+                      dict(output="after\n", exit_code=0, completed=False),
+                      dict(output="after\n", exit_code=0, status="running"),
+                      "Process exited with code 0\nWarning: truncated output\nOutput:\nafter\n"]
+        for i, receipt in enumerate(incomplete):
+            with patch("recovery.os.open", side_effect=AssertionError("unexpected partial read")):
+                self.post_listing(repo, cmd, receipt, f"partial{i}")
+        (repo / self.paths[9]).write_bytes(b"\xef\xbb\xbfafter\n")
+        result = self.post_listing(repo, cmd, "\ufeffafter\n", "bom")
+        self.assertEqual(result["recovery"]["contentReads"]["verified"], 1)
+        self.event("SessionEnd")
+        with patch("recovery.os.open", side_effect=AssertionError("read after session ended")):
+            self.post_listing(repo, cmd, "after\n", "closed")
+
+    def test_projected_legacy_report_keeps_unknown_overlap(self):
+        import recovery
+        old = self.evaluate()
+        layers = old["recovery"]
+        del layers["contentReads"]
+        layers["counts"]["reread"] = layers["counts"].pop("reidentified")
+        layers["firstReport"] = dict(matched=4, activeRecall="unverified", legacy=True)
+        result = recovery.split_history(old)
+        self.assertEqual(result["recovery"]["firstReport"], layers["firstReport"])
+
+    def test_full_read_before_listing_and_legacy_path_only_receipts(self):
+        import recovery
+        repo = self.prepare_listing()
+        cmd = f"Get-Content -Raw -LiteralPath {self.paths[9]}"
+        read = self.post_listing(repo, cmd, "after\n", "before")
+        self.check(read, [1, 0, 7, 1, 13])
+        out = self.git(repo, "diff", "--name-only")
+        live = self.post_listing(repo, "git diff --name-only", out)
+        self.check(live, [1, 0, 7, 14, 0])
+        self.assertEqual(live["recovery"]["contentReads"]["verified"], 1)
+        old = copy.deepcopy(live)
+        layers = old["recovery"]
+        del layers["contentReads"]
+        layers["counts"]["reread"] = layers["counts"].pop("reidentified")
+        for row in layers["files"]:
+            row.pop("contentRef", None)
+            if row["layer"] == "reidentified":
+                row.update(layer="reread", kind="read")
+        frozen = copy.deepcopy(old)
+        projected = recovery.split_history(old)
+        self.check(projected, [1, 0, 7, 14, 0])
+        self.assertEqual(projected["recovery"]["contentReads"], dict(verified=0, unverified=22))
+        self.assertEqual(old, frozen)
+        packet = {k: old[k] for k in recovery.BINDING}
+        packet["events"] = [dict(kind="read", ref="fake", paths=self.paths, success=True, contentRef="fake")]
+        self.assertEqual(recovery.reconcile(old, packet)["recovery"]["contentReads"]["verified"], 0)
+        packet["events"][0]["kind"] = "content"
+        with self.assertRaises(ValueError):
+            recovery.reconcile(live, packet)
+
     def test_codex_stdout_needs_independent_git_confirmation(self):
         repo = self.prepare_listing()
         command = "git diff --name-only"
@@ -329,7 +480,7 @@ class LayerTests(unittest.TestCase):
         self.check(self.post_listing(repo, "echo git diff --name-only", out, "fake"), [1, 0, 7, 0, 14])
         result = self.post_listing(repo, command, out)
         self.check(result, [1, 0, 7, 14, 0])
-        self.assertEqual({row["ref"] for row in result["recovery"]["files"] if row["layer"] == "reread"},
+        self.assertEqual({row["ref"] for row in result["recovery"]["files"] if row["layer"] == "reidentified"},
                          {"git-check:call_1"})
 
     def test_git_check_handles_quoting_and_long_tool_ids(self):
@@ -403,6 +554,6 @@ class LayerTests(unittest.TestCase):
                    tool_response="Process exited with code 0\nOutput:\n" + self.paths[4])
         self.check(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"], [4, 0, 0, 1, 17])
         self.check(read("ok", "git diff HEAD^ --name-only"), [4, 0, 0, 18, 0])
-        self.assertIn("重新读取恢复 18", str(self.event("UserPromptSubmit", prompt="guard show")))
+        self.assertIn("路径重新识别 18", str(self.event("UserPromptSubmit", prompt="guard show")))
         self.event("SessionStart", source="compact")
         self.check(read("late", "git diff HEAD^ --name-only"), [4, 0, 0, 18, 0])
