@@ -1,4 +1,6 @@
 """Classify corroborating references without changing the first recall or its verdict."""
+import codecs
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -91,14 +93,67 @@ def update(state, packet):
     return updated
 
 
+def verified_listing(root, rows, revision, commit):
+    """Return only a complete, independently reproduced Git path block."""
+    from guard import run_git
+
+    code, top = run_git(root, ["rev-parse", "--show-toplevel"])
+    if code or os.path.normcase(os.path.normpath(top.rstrip("\n"))) != root:
+        return []
+    flags = ["--no-ext-diff", "--no-textconv", "--no-relative", "--name-only", "-z"]
+    if commit:
+        # A batch has no per-command status. Bind to the logged commit, not
+        # incidental dirty paths or text emitted by a subsequent command.
+        code, head = run_git(root, ["rev-parse", "--verify", "HEAD"])
+        head = head.strip()
+        if code or not head.startswith(commit) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
+            return []
+        args = ["diff-tree", "--no-commit-id", "-r", *flags, head + "^", head, "--"]
+    else:
+        args = ["diff", *flags, *([revision] if revision else []), "--"]
+    code, output = run_git(root, args)
+    if code or not output.endswith("\0") or "\ufffd" in output:
+        return []
+    names = output[:-1].split("\0")
+    # Git's display format C-quotes UTF-8 bytes. The -z check returns raw names.
+    if commit:
+        rows = rows[:len(names)]
+    try:
+        displayed = [codecs.escape_decode(row[1:-1].encode())[0].decode()
+                     if row.startswith('"') and row.endswith('"') else row for row in rows]
+    except ValueError:
+        return []
+    return names if names == displayed else []
+
+
 def observe_diff(state, arguments, response, cwd, tool_id):
-    """Only a completed single Git path listing in this exact workspace qualifies."""
+    """Attach a completed listing or a separate Git receipt to this check only."""
+    from guard import ledger_worktree
+
     result = current(state)
     if not result or not isinstance(tool_id, str) or not re.fullmatch(r"[\w.:-]{1,160}", tool_id):
         return
     listing = shell_writes.diff_listing(arguments, response, cwd)
-    # Git lists paths relative to the repository, not a nested session directory.
-    if not listing or state.get("worktree") != state["root"] or listing[0] != state["root"]:
+    if not listing:
         return
-    event = {"kind": "read", "ref": tool_id, "paths": listing[1], "success": True}
+    base, rows, revision, commit = listing
+    external = base != state["root"]
+    if external:
+        # Never probe an arbitrary command directory. Only a single existing
+        # ledger worktree with absolute paths can supply an alternate root.
+        top = ledger_worktree(result["actualFiles"])
+        if not top or os.path.normcase(top) != base:
+            return
+    elif state.get("worktree") != base:
+        return
+    if revision is not None:
+        rows = verified_listing(base, rows, revision, commit)
+        if not rows:
+            return
+        if len(tool_id) > 150:
+            tool_id = hashlib.sha256(tool_id.encode()).hexdigest()
+        tool_id = "git-check:" + tool_id
+    if external:
+        rows = [(Path(base) / path).as_posix() for path in rows if not Path(path).anchor]
+    event = {"kind": "read", "ref": tool_id, "paths": rows, "success": True}
     update(state, {**{key: result[key] for key in BINDING}, "events": [event]})

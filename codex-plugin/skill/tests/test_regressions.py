@@ -272,12 +272,15 @@ class EvidenceRegressions(unittest.TestCase):
     def test_git_diff_timeout_makes_the_workspace_evidence_unavailable(self):
         outcomes = [
             subprocess.CompletedProcess("git", 0, f"{Path.cwd()}\n"),
+            subprocess.CompletedProcess("git", 1, ""),  # no configured filters for status
             subprocess.CompletedProcess("git", 0, "?? f.txt\0"),
+            subprocess.CompletedProcess("git", 1, ""),  # no configured filters for diff
             subprocess.TimeoutExpired("git", 5),
         ]
         with patch("guard.subprocess.run", side_effect=outcomes) as run:
             self.assertIsNone(git_changed_files("."))
-            self.assertEqual(3, run.call_count)
+            self.assertEqual(5, run.call_count)
+            self.assertIn("diff", run.call_args.args[0])
             self.assertTrue(all(call.kwargs["timeout"] == 5 for call in run.call_args_list))
 
     @unittest.skipUnless(shutil.which("git"), "Git is required")
