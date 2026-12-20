@@ -126,7 +126,7 @@ def prompt(session_id, reason, root, epoch, state_dir=None):
         '"nextStep" (string), "verify" (array of planned command strings), and "unknowns" (array). '
         'Recall each fact and constraint separately in its recorded wording. Compare the next step with user authorization. '
         'Include phase and constraint ruleId/version if known. A report cannot change the confirmed phase or rules. '
-        'List every independently recalled write in "files" (objects with "path", "change", "reason"), not just examples. '
+        'List every write you can identify before lookup in "files" (objects with "path", "change", "reason"), not just examples. '
         'Use [] if none, mark fileListStatus partial when unsure. Never add later lookups to this first report. '
         'For other worktrees give absolute paths. Distinguish later progress from missing facts. '
         "Pass the in-memory JSON to stdin in one tool call. In the current shell and sandbox, pass arguments literally. "
@@ -137,6 +137,7 @@ def prompt(session_id, reason, root, epoch, state_dir=None):
         "For a format error, make one correction using the same recall. On a stale epoch, await the current check. "
         "Continue authorized work during pending checks or storage failures, without retries, access requests or escalation. "
         "Report health separately from fileListStatus and the five file counts. "
+        "Show first-report matches and their overlap with earlier references separately. Independent recall is unverified. "
         "Separate verified compact references from post-compact deliveries. Zero confirmed does not imply loss. "
         "Check automatic peer delivery and Git counts first. Use --reconcile only for remaining independently verified gaps. "
         "Do not search chats, infer encrypted content, or backfill recall. "

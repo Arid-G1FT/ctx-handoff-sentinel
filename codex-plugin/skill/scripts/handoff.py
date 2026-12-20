@@ -67,7 +67,7 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
     for entry in items(report.get("constraints")):
         if isinstance(entry, dict) and entry.get("text"):
             flag = "" if entry.get("certain", True) else "（不确定）"
-            out.append(f"- 回忆约束：{entry['text']}（来源：{entry.get('source') or '未提供'}）{flag}")
+            out.append(f"- 首报所列约束：{entry['text']}（来源：{entry.get('source') or '未提供'}）{flag}")
 
     out.extend(["", "## 2. 进度盘点", ""])
     for fact in result.get("taskFacts", []):
@@ -104,10 +104,20 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
     if "taskFacts" in result:
         out.append("文件清单仅供独立审计，不参与健康判定。")
     result = recovery.split_history(result)
-    layers = {row["path"]: row for row in result.get("recovery", {}).get("files", [])}
-    if layers:
+    layers = {os.path.normcase(row["path"]): row for row in result.get("recovery", {}).get("files", [])}
+    if result.get("recovery"):
         out.append("补核来源为当前会话。" if result.get("liveRecovery") else "仅显示保存时的历史快照。")
         out.append(recovery.summary(result) + "。只核对路径，未证实的内容是否保留仍未知。")
+
+    def path_source(path):
+        row = layers.get(os.path.normcase(path))
+        if not row:
+            return ""
+        label = " " + recovery.LABELS[row["layer"]]
+        if row.get("kind") and row.get("ref"):
+            label += f"（{row['kind']} · {row['ref']}）"
+        return label
+
     actual_keys = {os.path.normcase(path) for path in actual or []}
     for entry in reported_files:
         path = entry.get("path")
@@ -118,13 +128,9 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
         status = "路径已核对" if normalized in actual_keys else "路径未经核验"
         change = entry.get("change") or "改动未说明"
         reason = entry.get("reason") or "原因未说明"
-        out.append(f"- `{path}`。{change}。{reason}。{status}，改动细节为自述。")
+        out.append(f"- `{path}`。{change}。{reason}。{status}，改动细节为自述。{path_source(normalized)}")
     for path in result.get("missingFiles") or []:
-        row = layers.get(path)
-        source = (" " + recovery.LABELS[row["layer"]] if row else "")
-        if row and row.get("kind") and row.get("ref"):
-            source += f"（{row['kind']} · {row['ref']}）"
-        out.append(f"- `{path}`。会话证据已记录此路径，报告未说明改动与原因。{source}")
+        out.append(f"- `{path}`。会话证据已记录此路径，报告未说明改动与原因。{path_source(path)}")
     if not reported_files and not actual:
         out.append("- （无会话改动记录）")
 

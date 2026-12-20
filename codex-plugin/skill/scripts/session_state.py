@@ -457,6 +457,7 @@ def status(state, state_dir=None, *, live=False):
         layers = recovery.split_history(saved).get("recovery")
         if layers and "counts" in layers:
             summary["recoveryCounts"] = layers["counts"]
+            summary["firstReport"] = layers["firstReport"]
         if "fileListStatus" in saved:
             summary.update(recall_counts(saved), fileListStatus=saved["fileListStatus"],
                            evidenceStatus=saved["evidenceStatus"],
@@ -523,7 +524,7 @@ def display_status(state, detailed=False, state_dir=None, *, live=False):
     scope = info["constraintState"]
     lines.append(f"阶段 · {scope['phase'] or '未确认'} · 现行约束 {scope['active']} · 不生效 {scope['inactive']}")
     if last and "recoveryCounts" in last:
-        lines.append("上次核对 · " + recovery.describe(last["recoveryCounts"]))
+        lines.append("上次核对 · " + recovery.describe(last["recoveryCounts"], last["firstReport"]))
         lines.append("压缩保留只计可核实引用。未证实的内容是否保留仍未知。")
     if detailed:
         runtime = info["runtime"]

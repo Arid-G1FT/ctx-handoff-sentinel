@@ -34,7 +34,7 @@ class LayerTests(unittest.TestCase):
 
     def check(self, result, counts):
         self.assertEqual(result["recovery"]["counts"],
-                         dict(zip(("recalled", "retained", "delivered", "reread", "unverifiable"), counts)))
+                         dict(zip(("unattributed", "retained", "delivered", "reread", "unverifiable"), counts)))
         self.assertEqual(len(result["recovery"]["files"]), 22)
         self.assertEqual(guard.recall_counts(result)["filesMatched"], 4)
         self.assertEqual(result["fileListStatus"], "unverified")
@@ -49,16 +49,18 @@ class LayerTests(unittest.TestCase):
         context = {"kind": "context", "ref": "window-1", "paths": [],
                    "constraints": ["只读，不得展示凭据。"]}
         early = reconcile(first, dict(binding, events=[context, review]))
-        self.check(early, [4, 0, 4, 0, 14])
+        self.check(early, [1, 0, 7, 0, 14])
         self.assertEqual(early["recovery"]["constraints"][0]["layer"], "retained")
         self.assertEqual(guard.recall_counts(early)["pinsMatched"], 0)
         self.assertEqual(early["level"], first["level"])
         git = {"kind": "read", "ref": "git-27", "paths": self.paths, "success": True}
         later = reconcile(early, dict(binding, events=[git, git]))
-        self.check(later, [4, 0, 4, 14, 0])
+        self.check(later, [1, 0, 7, 14, 0])
         self.assertEqual(first, original)
         self.assertEqual(later["reportDigest"], original["reportDigest"])
-        self.assertIn("主动回忆 4", guard.render(later))
+        self.assertIn("主动回忆无法核验", guard.render(later))
+        self.assertNotIn("主动回忆 4", guard.render(later))
+        self.assertEqual(later["recovery"]["firstReport"], early["recovery"]["firstReport"])
         self.assertIn("重新读取恢复 14", handoff.render(self.report, self.root, "now", later))
         self.assertEqual(later, reconcile(later, dict(binding, events=[git])))
 
@@ -74,15 +76,19 @@ class LayerTests(unittest.TestCase):
             result = first
             for event in order:
                 result = recovery.reconcile(result, dict(binding, events=[event]))
-            self.check(result, [4, 2, 2, 2, 12])
+            self.check(result, [3, 3, 2, 2, 12])
+            self.assertEqual(result["recovery"]["firstReport"],
+                             dict(matched=4, retained=1, delivered=0, unattributed=3, activeRecall="unverified"))
             self.assertEqual(result["recovery"]["files"][4]["ref"], "window-1")
             self.assertEqual(result["recovery"]["constraints"][0]["layer"], "delivered")
             self.assertIn("压缩后送达 2", guard.render(result))
-            self.assertIn("已证实压缩保留 2", handoff.render(self.report, self.root, "now", result))
+            self.assertIn("已证实压缩保留 3", handoff.render(self.report, self.root, "now", result))
             self.assertEqual(result["level"], first["level"])
 
     def test_old_mixed_rows_are_split_on_read_without_rewriting_history(self):
         old = self.evaluate()
+        for row in old["recovery"]["files"][:4]:
+            row["layer"] = "recalled"
         rows = old["recovery"]["files"]
         rows[4].update(layer="retained", kind="delivery", ref="peer-1")
         rows[5].update(layer="retained", kind="context", ref="win-1")
@@ -100,6 +106,8 @@ class LayerTests(unittest.TestCase):
     def test_history_without_verifiable_source_or_compaction_is_not_promoted(self):
         import recovery
         old = self.evaluate()
+        for row in old["recovery"]["files"][:4]:
+            row["layer"] = "recalled"
         rows = old["recovery"]["files"]
         rows[4].update(layer="retained", kind="delivery")
         rows[5].update(layer="retained", ref="no-kind")
@@ -119,6 +127,41 @@ class LayerTests(unittest.TestCase):
         binding = {k: first[k] for k in recovery.BINDING}
         events = [{"kind": kind, "ref": "ref", "paths": self.paths} for kind in ("context", "delivery")]
         self.check(recovery.reconcile(first, dict(binding, events=events)), [4, 0, 0, 0, 18])
+
+    def test_013_first_report_without_source_is_not_proof_of_recall(self):
+        import recovery
+        old = self.evaluate()
+        rows = old["recovery"]["files"]
+        for row in rows:
+            row["layer"] = "recalled" if row.pop("reported") else "unverifiable"
+        rows[4].update(layer="retained", kind="context", ref="resp_verified")
+        old["recovery"] = dict(files=rows, constraints=[],
+                               counts=dict(recalled=4, retained=1, delivered=0, reread=0, unverifiable=17))
+        frozen = copy.deepcopy(old)
+        result = recovery.split_history(old)
+        self.check(result, [4, 1, 0, 0, 17])
+        self.assertEqual(result["recovery"]["firstReport"]["activeRecall"], "unverified")
+        self.assertEqual(sum(row["reported"] for row in result["recovery"]["files"]), 4)
+        self.assertEqual(old, frozen)
+        self.assertEqual(result, recovery.split_history(result))
+
+    def test_first_report_cannot_claim_independent_recall(self):
+        import recovery
+        self.report.update(activeRecall="verified", firstReport={"activeRecall": 4})
+        self.report["constraints"] = [{"text": self.evidence["pins"][0]["text"]}]
+        first = self.evaluate()
+        self.assertEqual(first["recovery"]["firstReport"]["activeRecall"], "unverified")
+        self.assertEqual(first["recovery"]["firstReport"]["unattributed"], 4)
+        rule = first["recovery"]["constraints"][0]
+        self.assertTrue(rule["reported"])
+        self.assertEqual(rule["layer"], "unattributed")
+        binding = {k: first[k] for k in recovery.BINDING}
+        event = dict(kind="delivery", ref="peer", constraints=[first["pins"][0]["text"]])
+        result = recovery.reconcile(first, dict(binding, events=[event]))
+        self.assertTrue(result["recovery"]["constraints"][0]["reported"])
+        self.assertEqual(result["recovery"]["constraints"][0]["layer"], "delivered")
+        with self.assertRaises(ValueError):
+            recovery.reconcile(first, dict(binding, events=[dict(event, kind="activeRecall")]))
 
     def test_wrong_scope_and_fabricated_layers_do_not_count(self):
         from recovery import reconcile
@@ -158,10 +201,10 @@ class LayerTests(unittest.TestCase):
         before = sidecar.read_bytes()
         packet = {k: first[k] for k in ("sessionId", "epoch", "reportDigest", "evidenceRevision")}
         packet["events"] = [{"kind": "delivery", "paths": self.paths[:8], "ref": "review-1"}]
-        self.check(cli(packet, "--reconcile", "-", "--report", path), [4, 0, 4, 0, 14])
+        self.check(cli(packet, "--reconcile", "-", "--report", path), [0, 0, 8, 0, 14])
         self.check(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"], [4, 0, 0, 0, 18])
-        self.check(cli(packet, "--reconcile", "-"), [4, 0, 4, 0, 14])
-        self.check(cli(self.report, "--save-report"), [4, 0, 4, 0, 14])
+        self.check(cli(packet, "--reconcile", "-"), [0, 0, 8, 0, 14])
+        self.check(cli(self.report, "--save-report"), [0, 0, 8, 0, 14])
         backfill = dict(self.report, files=[{"path": p} for p in self.paths])
         self.assertIn("already", cli(backfill, "--save-report", expected=1))
         dest = Path(self.root) / "note.md"
@@ -169,8 +212,12 @@ class LayerTests(unittest.TestCase):
                               "--session", "demo", "--state-dir", self.store, "--out", dest, "--confirmed"],
                              capture_output=True)
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("压缩后送达 4", dest.read_text(encoding="utf-8"))
-        self.check(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"], [4, 0, 4, 0, 14])
+        text = dest.read_text(encoding="utf-8")
+        self.assertIn("压缩后送达 8", text)
+        self.assertIn("主动回忆无法核验", text)
+        line = next(line for line in text.splitlines() if self.paths[0] in line)
+        self.assertIn("压缩后送达（delivery · review-1）", line)
+        self.check(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"], [0, 0, 8, 0, 14])
         self.assertEqual(sidecar.read_bytes(), before)
         self.event("UserPromptSubmit", prompt="新任务：检查界面", turn_id="next")
         cli(packet, "--reconcile", "-", expected=1)
@@ -262,7 +309,7 @@ class LayerTests(unittest.TestCase):
         from recovery import BINDING, update
         packet = {k: first[k] for k in BINDING}
         packet["events"] = [{"kind": "delivery", "paths": files[1:8], "ref": "review"}]
-        self.check(sessions.mutate("demo", self.root, lambda s: update(s, packet), self.store), [4, 0, 4, 0, 14])
+        self.check(sessions.mutate("demo", self.root, lambda s: update(s, packet), self.store), [1, 0, 7, 0, 14])
         return repo
 
     def post_listing(self, cwd, command, output, ref="call_1", **extra):
@@ -277,11 +324,11 @@ class LayerTests(unittest.TestCase):
         out = self.git(repo, "diff", "--name-only")
         for i, bad in enumerate([out[:-7], out + "extra.txt\n", "Exit code: 1\nOutput:\n" + out,
                                  {"exit_code": 1, "output": out}, {"truncated": True, "output": out, "exit_code": 0}]):
-            self.check(self.post_listing(repo, command, bad, f"bad{i}"), [4, 0, 4, 0, 14])
-        self.check(self.post_listing(repo, command, out, "child", agent_id="other"), [4, 0, 4, 0, 14])
-        self.check(self.post_listing(repo, "echo git diff --name-only", out, "fake"), [4, 0, 4, 0, 14])
+            self.check(self.post_listing(repo, command, bad, f"bad{i}"), [1, 0, 7, 0, 14])
+        self.check(self.post_listing(repo, command, out, "child", agent_id="other"), [1, 0, 7, 0, 14])
+        self.check(self.post_listing(repo, "echo git diff --name-only", out, "fake"), [1, 0, 7, 0, 14])
         result = self.post_listing(repo, command, out)
-        self.check(result, [4, 0, 4, 14, 0])
+        self.check(result, [1, 0, 7, 14, 0])
         self.assertEqual({row["ref"] for row in result["recovery"]["files"] if row["layer"] == "reread"},
                          {"git-check:call_1"})
 
@@ -292,7 +339,7 @@ class LayerTests(unittest.TestCase):
         long_id = "a" * 160
         result = self.post_listing(repo, "git diff --name-only", self.git(repo, "diff", "--name-only"), long_id)
         self.assertIn(long_id, sessions.load("demo", self.root, self.store)["seenTools"])
-        self.check(result, [4, 0, 4, 14, 0])
+        self.check(result, [1, 0, 7, 14, 0])
         self.assertLessEqual(len(result["recovery"]["files"][-1]["ref"]), 160)
 
     def test_auto_check_cannot_launch_configured_filters(self):
@@ -303,7 +350,7 @@ class LayerTests(unittest.TestCase):
         (repo / ".git/info/attributes").write_text("*.py filter=fixture\n")
         result = self.post_listing(repo, "git diff --name-only", out)
         self.assertFalse(marker.exists())
-        self.check(result, [4, 0, 4, 14, 0])
+        self.check(result, [1, 0, 7, 14, 0])
 
     def test_auto_check_does_not_launch_nested_worktree_filters(self):
         repo = self.prepare_listing()
@@ -321,7 +368,7 @@ class LayerTests(unittest.TestCase):
         (sub / "file").write_text("edit\n")
         result = self.post_listing(repo, "git diff --name-only", out)
         self.assertFalse((sub / "filter-ran").exists())
-        self.check(result, [4, 0, 4, 14, 0])
+        self.check(result, [1, 0, 7, 14, 0])
 
     def test_mixed_output_bound_to_git_commit_and_recorded_tree(self):
         self.paths[-1] = "src/文件.py"
@@ -331,10 +378,10 @@ class LayerTests(unittest.TestCase):
         log = self.git(repo, "log", "-1", "--oneline")
         paths = self.git(repo, "diff", "HEAD^", "--name-only")
         out = self.git(repo, "status", "--short", "--branch") + log + paths + "git version 2\n"
-        self.check(self.post_listing(self.root, command, out, "wrong"), [4, 0, 4, 0, 14])
-        self.check(self.post_listing(repo, command, out.replace(log, "0000000 stale\n"), "stale"), [4, 0, 4, 0, 14])
-        self.check(self.post_listing(repo, command, out.replace(paths, paths[:-8]), "short"), [4, 0, 4, 0, 14])
-        self.check(self.post_listing(repo, command, out), [4, 0, 4, 14, 0])
+        self.check(self.post_listing(self.root, command, out, "wrong"), [1, 0, 7, 0, 14])
+        self.check(self.post_listing(repo, command, out.replace(log, "0000000 stale\n"), "stale"), [1, 0, 7, 0, 14])
+        self.check(self.post_listing(repo, command, out.replace(paths, paths[:-8]), "short"), [1, 0, 7, 0, 14])
+        self.check(self.post_listing(repo, command, out), [1, 0, 7, 14, 0])
 
     def test_live_hook_blind_then_git_then_new_epoch(self):
         self.event("SessionStart", source="startup")

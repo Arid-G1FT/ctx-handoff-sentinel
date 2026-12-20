@@ -80,17 +80,28 @@ class DeliveryTests(unittest.TestCase):
         self.emit(type="custom_tool_call", input="guard.py --save-report")
         self.message(self.paths[10:])
         result = self.save()
-        self.assertEqual(result["recovery"]["counts"], dict(recalled=4, retained=0, delivered=4, reread=0, unverifiable=14))
+        self.assertEqual(result["recovery"]["counts"], dict(unattributed=1, retained=0, delivered=7, reread=0, unverifiable=14))
         self.assertEqual({p["ref"] for p in result["recovery"]["files"] if p["layer"] == "delivered"}, {ref})
         self.assertEqual(guard.recall_counts(result)["filesMatched"], 4)
+        first = dict(matched=4, retained=0, delivered=3, unattributed=1, activeRecall="unverified")
+        self.assertEqual(result["recovery"]["firstReport"], first)
+        reported = {p["path"]: p for p in result["recovery"]["files"] if p["reported"]}
+        self.assertEqual(set(reported), set(self.paths[:4]))
+        self.assertEqual(reported[self.paths[0]]["layer"], "unattributed")
+        for path in self.paths[1:4]:
+            self.assertEqual(reported[path]["ref"], ref)
+        self.assertIn("首报匹配 4（保留 0、送达 3、来源未明 1）", guard.render(result))
         self.message(self.paths[9:])
         self.assertEqual(self.save()["recovery"], result["recovery"])
         self.hook("PostToolUse", tool_name="Bash", tool_use_id="read", tool_input={"command": "git diff --name-only"},
                   tool_response={"exit_code": 0, "output": "\n".join(self.paths)})
         state = sessions.load(self.sid, self.root, self.store)
         live = state["lastAssessment"]["result"]
-        self.assertEqual(live["recovery"]["counts"], dict(recalled=4, retained=0, delivered=4, reread=14, unverifiable=0))
+        self.assertEqual(live["recovery"]["counts"], dict(unattributed=1, retained=0, delivered=7, reread=14, unverifiable=0))
         self.assertEqual(result["reportDigest"], live["reportDigest"])
+        self.assertEqual(live["recovery"]["firstReport"], first)
+        self.assertEqual(sessions.status(state, self.store)["lastAssessment"]["firstReport"], first)
+        self.assertIn("主动回忆无法核验", sessions.display_status(state, state_dir=self.store))
         self.assertNotIn("private wording", json.dumps(state))
 
     def compact_record(self, *, thread=None, response="resp_check", extra=""):
@@ -117,7 +128,7 @@ class DeliveryTests(unittest.TestCase):
         result = self.save()
         rows = result["recovery"]["files"]
         self.assertEqual(result["recovery"]["counts"],
-                         dict(recalled=4, retained=2, delivered=2, reread=0, unverifiable=14))
+                         dict(unattributed=4, retained=2, delivered=2, reread=0, unverifiable=14))
         by_path = {r["path"]: r for r in rows}
         self.assertEqual([(by_path[p]["layer"], by_path[p]["kind"]) for p in self.paths[4:8]],
                          [("retained", "context")] * 2 + [("delivered", "delivery")] * 2)
@@ -134,12 +145,12 @@ class DeliveryTests(unittest.TestCase):
             self.compact_record(**args)
             self.message(self.paths[4:8])
             self.assertEqual(self.save()["recovery"]["counts"],
-                             dict(recalled=4, retained=0, delivered=4, reread=0, unverifiable=14))
+                             dict(unattributed=4, retained=0, delivered=4, reread=0, unverifiable=14))
 
     def test_retention_needs_no_later_delivery(self):
         self.compact_record()
         self.assertEqual(self.save()["recovery"]["counts"],
-                         dict(recalled=4, retained=2, delivered=0, reread=0, unverifiable=16))
+                         dict(unattributed=4, retained=2, delivered=0, reread=0, unverifiable=16))
 
     def test_ambiguous_compaction_cannot_prove_retention(self):
         newer = json.dumps({"type": "compacted", "payload": {"compaction_response_id": "resp_next"}})
@@ -168,7 +179,7 @@ class DeliveryTests(unittest.TestCase):
         self.emit(type="message", role="assistant", text="x" * 524288)
         self.message(self.paths[8:10])
         self.assertEqual(self.save()["recovery"]["counts"],
-                         dict(recalled=4, retained=2, delivered=0, reread=0, unverifiable=16))
+                         dict(unattributed=4, retained=2, delivered=0, reread=0, unverifiable=16))
 
     def test_only_independent_host_delivery(self):
         self.compact()
