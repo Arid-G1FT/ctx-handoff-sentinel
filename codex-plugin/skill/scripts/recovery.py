@@ -1,4 +1,6 @@
 """Classify corroborating references without changing the first recall or its verdict."""
+import codecs
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -95,28 +97,33 @@ def verified_listing(root, rows, revision, commit):
     """Return only a complete, independently reproduced Git path block."""
     from guard import run_git
 
-    options = ["-c", "core.fsmonitor=false"]
-    code, top = run_git(root, options + ["rev-parse", "--show-toplevel"])
+    code, top = run_git(root, ["rev-parse", "--show-toplevel"])
     if code or os.path.normcase(os.path.normpath(top.rstrip("\n"))) != root:
         return []
     flags = ["--no-ext-diff", "--no-textconv", "--no-relative", "--name-only", "-z"]
     if commit:
         # A batch has no per-command status. Bind to the logged commit, not
         # incidental dirty paths or text emitted by a subsequent command.
-        code, head = run_git(root, options + ["rev-parse", "--verify", "HEAD"])
+        code, head = run_git(root, ["rev-parse", "--verify", "HEAD"])
         head = head.strip()
         if code or not head.startswith(commit) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head):
             return []
         args = ["diff-tree", "--no-commit-id", "-r", *flags, head + "^", head, "--"]
     else:
         args = ["diff", *flags, *([revision] if revision else []), "--"]
-    code, output = run_git(root, options + args)
+    code, output = run_git(root, args)
     if code or not output.endswith("\0") or "\ufffd" in output:
         return []
     names = output[:-1].split("\0")
-    if names != (rows[:len(names)] if commit else rows):
+    # Git's display format C-quotes UTF-8 bytes. The -z check returns raw names.
+    if commit:
+        rows = rows[:len(names)]
+    try:
+        displayed = [codecs.escape_decode(row[1:-1].encode())[0].decode()
+                     if row.startswith('"') and row.endswith('"') else row for row in rows]
+    except ValueError:
         return []
-    return names
+    return names if names == displayed else []
 
 
 def observe_diff(state, arguments, response, cwd, tool_id):
@@ -143,6 +150,8 @@ def observe_diff(state, arguments, response, cwd, tool_id):
         rows = verified_listing(base, rows, revision, commit)
         if not rows:
             return
+        if len(tool_id) > 150:
+            tool_id = hashlib.sha256(tool_id.encode()).hexdigest()
         tool_id = "git-check:" + tool_id
     if external:
         rows = [(Path(base) / path).as_posix() for path in rows if not Path(path).anchor]

@@ -298,7 +298,7 @@ def diff_listing(arguments, response, cwd):
     # A status/log/diff batch also includes other output. Only the block after
     # the commit header is eligible, and only after checking that exact commit.
     batch = re.fullmatch(r"git status --short --branch;\s*git log -1 --oneline;\s*"
-                         r"git diff HEAD\^ --name-only(?:;\s*[\w. -]+)?", cmd)
+                         r"git diff HEAD\^ --name-only(?:;[ \t]*[\w.-][\w. -]*)*", cmd)
     if not single and not batch:
         return None
     response = _decode(response)

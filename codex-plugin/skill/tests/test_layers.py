@@ -227,9 +227,31 @@ class LayerTests(unittest.TestCase):
         self.assertEqual({row["ref"] for row in result["recovery"]["files"] if row["layer"] == "reread"},
                          {"git-check:call_1"})
 
+    def test_git_check_handles_quoting_and_long_tool_ids(self):
+        self.paths[-1] = "src/文件.py"
+        repo = self.prepare_listing()
+        self.git(repo, "config", "core.quotePath", "true")
+        long_id = "a" * 160
+        result = self.post_listing(repo, "git diff --name-only", self.git(repo, "diff", "--name-only"), long_id)
+        self.assertIn(long_id, sessions.load("demo", self.root, self.store)["seenTools"])
+        self.check(result, [4, 4, 14, 0])
+        self.assertLessEqual(len(result["recovery"]["files"][-1]["ref"]), 160)
+
+    def test_auto_check_cannot_launch_configured_filters(self):
+        repo = self.prepare_listing()
+        out = self.git(repo, "diff", "--name-only")
+        marker = repo / "filter-ran"
+        self.git(repo, "config", "filter.fixture.clean", "echo invoked > filter-ran; cat")
+        (repo / ".git/info/attributes").write_text("*.py filter=fixture\n")
+        result = self.post_listing(repo, "git diff --name-only", out)
+        self.assertFalse(marker.exists())
+        self.check(result, [4, 4, 14, 0])
+
     def test_mixed_output_bound_to_git_commit_and_recorded_tree(self):
+        self.paths[-1] = "src/文件.py"
         repo = self.prepare_listing(outside=True)
-        command = "git status --short --branch; git log -1 --oneline; git diff HEAD^ --name-only; git --version"
+        self.git(repo, "config", "core.quotePath", "true")
+        command = "git status --short --branch; git log -1 --oneline; git diff HEAD^ --name-only; git --version; git --version"
         log = self.git(repo, "log", "-1", "--oneline")
         paths = self.git(repo, "diff", "HEAD^", "--name-only")
         out = self.git(repo, "status", "--short", "--branch") + log + paths + "git version 2\n"

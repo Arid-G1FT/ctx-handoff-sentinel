@@ -93,9 +93,23 @@ def relative_path(root: str, path: str) -> str:
 
 
 def run_git(root: str, args: list[str]) -> tuple[int, str]:
+    # Status refresh and stdout verification both inspect the working tree.
+    # Disable configured clean/process drivers for these child processes only.
+    options = ["-c", "core.fsmonitor=false"]
+    if args[0] in ("diff", "status"):
+        code, names = run_git(root, ["config", "--null", "--name-only", "--get-regexp",
+                                     r"^filter\..*\.(clean|process)$"])
+        if code not in (0, 1):
+            return code, ""
+        for driver in {key.rsplit(".", 1)[0] for key in names.split("\0") if key}:
+            if not re.fullmatch(r"filter\.[\w.-]+", driver):
+                return 1, ""
+            options.extend(["-c", driver + ".clean=", "-c", driver + ".process=",
+                            "-c", driver + ".required=false"])
     try:
         completed = subprocess.run(
-            ["git", "--no-optional-locks", *args],
+            ["git", "--no-optional-locks", *options, *args],
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
             cwd=root,
             capture_output=True,
             text=True,
