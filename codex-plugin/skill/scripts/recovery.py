@@ -51,8 +51,9 @@ def split_history(result):
             return {**row, "layer": "delivered"}
         return {**row, "layer": "unverifiable"}
 
+    legacy = "recalled" in counts or old.get("firstReport", {}).get("legacy", False)
     return {**result, "recovery": inventory([convert(row) for row in old["files"]],
-                                            [convert(row) for row in old.get("constraints", [])], legacy="recalled" in counts)}
+                                            [convert(row) for row in old.get("constraints", [])], legacy=legacy)}
 
 
 def describe(counts, first, content):
@@ -226,6 +227,10 @@ def verified_body(path, output, powershell):
         if len(data) != info.st_size or after.st_size != info.st_size or after.st_mtime_ns != info.st_mtime_ns:
             return False
         text = data.decode("utf-8-sig").replace("\r\n", "\n")
+        if data.startswith(codecs.BOM_UTF8):
+            output = output.removeprefix("\ufeff")
+        if not text.strip() or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", text):
+            return False
         # PowerShell may append a record terminator after the raw string.
         return output == text or (powershell and output == text + "\n")
     except (OSError, ValueError, RuntimeError):
@@ -242,7 +247,8 @@ def observe_content(state, result, arguments, response, cwd, tool_id):
     for row in old.get("files", []):
         if root / row["path"] != path:
             continue
-        if not verified_body(path, output, powershell):
+        # --session-files can supply an assessment list, never permission to open it.
+        if row["path"] not in state["files"] or not verified_body(path, output, powershell):
             return
         # The same file can already have a stronger path source. Preserve both.
         attach(row, "path", tool_id)
@@ -257,7 +263,8 @@ def observe_shell(state, arguments, response, cwd, tool_id):
     from guard import ledger_worktree
 
     result = current(state)
-    if not result or not isinstance(tool_id, str) or not re.fullmatch(r"[\w.:-]{1,160}", tool_id):
+    if (not result or state.get("closed") or not isinstance(tool_id, str)
+            or not re.fullmatch(r"[\w.:-]{1,160}", tool_id)):
         return
     listing = shell_writes.diff_listing(arguments, response, cwd)
     if not listing:

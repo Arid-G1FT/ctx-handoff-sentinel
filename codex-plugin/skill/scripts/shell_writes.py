@@ -307,14 +307,17 @@ def full_read(arguments, response, cwd):
         return None
     if isinstance(response, dict):
         if (not _succeeded(response) or response.get("session_id") or response.get("truncated")
-                or response.get("timed_out") or response.get("error") or response.get("cancelled")):
+                or response.get("timed_out") or response.get("error") or response.get("cancelled")
+                or response.get("partial") or response.get("has_more") or response.get("is_error")
+                or response.get("completed", True) is not True
+                or response.get("status", "completed") not in ("completed", "success")):
             return None
         output = response.get("output", response.get("stdout"))
     elif isinstance(response, str) and (header := _RESULT.match(response)):
         if not _succeeded(response):
             return None
-        _, marker, output = response[header.end():].replace("\r\n", "\n").partition("Output:\n")
-        if not marker:
+        header_text, marker, output = response[header.end():].replace("\r\n", "\n").partition("Output:\n")
+        if not marker or header_text:
             return None
     else:
         output = response  # Codex Bash may supply only stdout.

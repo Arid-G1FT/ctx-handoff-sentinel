@@ -375,8 +375,8 @@ class LayerTests(unittest.TestCase):
         denied = self.post_listing(repo, f"cat -- {self.paths[9]}", "not authorized\n", "link")
         self.assertEqual(denied["recovery"]["contentReads"]["verified"], 0)
         path.unlink()
-        path.write_bytes(b"local\n")
-        ok = self.post_listing(repo, f"cat -- {self.paths[9]}", "local\n", "literal")
+        path.write_bytes(b"\xef\xbb\xbflocal\n")
+        ok = self.post_listing(repo, f"cat -- {self.paths[9]}", "\ufefflocal\n", "literal")
         self.assertEqual(ok["recovery"]["contentReads"]["verified"], 1)
 
     def test_do_not_open_unlisted_linked_or_oversized_files(self):
@@ -391,6 +391,53 @@ class LayerTests(unittest.TestCase):
             with patch("recovery.os.open", side_effect=AssertionError("unexpected file read")):
                 result = self.post_listing(repo, f"Get-Content -Raw -LiteralPath {path}", "after\n", f"bad{i}")
             self.assertEqual(result["recovery"]["contentReads"]["verified"], 0)
+
+    def test_imported_report_cannot_expand_live_read_scope(self):
+        from unittest.mock import patch
+        self.event("SessionStart", source="startup")
+        sessions.mutate("demo", self.root, lambda s: s.update(shared=True, files=[]), self.store)
+        self.event("SessionStart", source="compact")
+        (Path(self.root) / "outside.txt").write_bytes(b"private\n")
+        manifest = Path(self.root) / "paths.txt"
+        manifest.write_text("outside.txt\n")
+        result = subprocess.run([sys.executable, "-B", guard.__file__, "--session", "demo", "--epoch", "1",
+                                 "--root", self.root, "--state-dir", self.store, "--report", "-", "--save-report",
+                                 "--session-files", manifest, "--json"], input=json.dumps(self.report),
+                                text=True, capture_output=True)
+        self.assertIn(result.returncode, (0, 2), result.stderr)
+        self.assertEqual(json.loads(result.stdout)["actualFiles"], ["outside.txt"])
+        self.assertEqual(sessions.load("demo", self.root, self.store)["files"], [])
+        with patch("recovery.os.open", side_effect=AssertionError("opened an imported path")):
+            current = self.post_listing(self.root, "Get-Content -Raw -LiteralPath outside.txt", "private\n")
+        self.assertEqual(current["recovery"]["contentReads"]["verified"], 0)
+
+    def test_content_boundaries_including_closed_session(self):
+        from unittest.mock import patch
+        repo = self.prepare_listing()
+        cmd = f"Get-Content -Raw -LiteralPath {self.paths[9]}"
+        incomplete = [dict(output="after\n", exit_code=0, partial=True),
+                      dict(output="after\n", exit_code=0, completed=False),
+                      dict(output="after\n", exit_code=0, status="running"),
+                      "Process exited with code 0\nWarning: truncated output\nOutput:\nafter\n"]
+        for i, receipt in enumerate(incomplete):
+            with patch("recovery.os.open", side_effect=AssertionError("unexpected partial read")):
+                self.post_listing(repo, cmd, receipt, f"partial{i}")
+        (repo / self.paths[9]).write_bytes(b"\xef\xbb\xbfafter\n")
+        result = self.post_listing(repo, cmd, "\ufeffafter\n", "bom")
+        self.assertEqual(result["recovery"]["contentReads"]["verified"], 1)
+        self.event("SessionEnd")
+        with patch("recovery.os.open", side_effect=AssertionError("read after session ended")):
+            self.post_listing(repo, cmd, "after\n", "closed")
+
+    def test_projected_legacy_report_keeps_unknown_overlap(self):
+        import recovery
+        old = self.evaluate()
+        layers = old["recovery"]
+        del layers["contentReads"]
+        layers["counts"]["reread"] = layers["counts"].pop("reidentified")
+        layers["firstReport"] = dict(matched=4, activeRecall="unverified", legacy=True)
+        result = recovery.split_history(old)
+        self.assertEqual(result["recovery"]["firstReport"], layers["firstReport"])
 
     def test_full_read_before_listing_and_legacy_path_only_receipts(self):
         import recovery
