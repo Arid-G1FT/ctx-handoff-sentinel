@@ -291,7 +291,9 @@ def parse_pins(items: object, default_source: str) -> list[dict[str, str]]:
                 if field in row:
                     pin[field] = row[field]
             if "ruleId" in pin:
-                key = ("rule", pin["ruleId"], pin.get("version"), key)
+                key = ("rule", pin["ruleId"])
+                if key in pins and pins[key] != pin:
+                    raise ValueError("conflicting versions or definitions for one active rule ID")
         if key not in pins or kind == "critical":
             pins[key] = pin
     return list(pins.values())
@@ -355,13 +357,12 @@ def task_health(root: str, report: dict, pins: list[dict]) -> dict:
         if row.get("certain", True) is True:
             recall.update(keys)
             if "version" in row or "ruleId" in row:
-                if type(row.get("version")) is not int or not any(
-                    pin.get("ruleId") == row.get("ruleId") and pin.get("version") == row["version"]
-                    and constraint_key(pin["text"]) in keys for pin in rules
-                ):
+                matches = [pin for pin in rules if pin.get("ruleId") == row.get("ruleId")
+                           and pin.get("version") == row.get("version") and constraint_key(pin["text"]) in keys]
+                if type(row.get("version")) is not int or not matches:
                     stale = True
                     continue
-                confirmed.extend(pin for pin in rules if pin.get("ruleId") == row["ruleId"])
+                confirmed.extend(matches)
             else:
                 confirmed.extend(pin for pin in rules if constraint_key(pin["text"]) in keys)
     missing = [pin for pin in rules if pin not in confirmed]
@@ -847,8 +848,8 @@ def main(argv: list[str] | None = None) -> int:
                 if args.session:
                     from session_state import save_assessment
 
-                    save_assessment(args.session, root, report, result,
-                                    evidence_revision=evidence.get("revision"), state_dir=args.state_dir)
+                    result = save_assessment(args.session, root, report, result,
+                                             evidence_revision=evidence.get("revision"), state_dir=args.state_dir)
                     saved = True
                 if args.save_report:
                     result["storage"] = {"mode": "saved", "reportPath": save_pair(report, result, args.state_dir)}

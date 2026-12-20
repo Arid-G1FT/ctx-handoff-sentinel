@@ -287,6 +287,13 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
         revision = state["revision"]
         recall_revision = state.get("recallRevision", 0)
         file_revision = state.get("fileRevision", 0)
+        last = state.get("lastAssessment")
+        if (last and not state["pending"] and last["epoch"] == state["epoch"]
+                and last.get("recallRevision") == recall_revision and last["policyVersion"] == POLICY_VERSION
+                and last["result"].get("reportDigest")):
+            if result.get("reportDigest") != last["result"]["reportDigest"]:
+                raise ValueError("recall already saved; use --reconcile for new evidence or request guard check")
+            return last["result"]
         if evidence_revision is not None and evidence_revision != revision:
             checked_recall = result.get("recallRevision")
             checked_epoch = result.get("epoch")
@@ -305,7 +312,8 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
         state["pending"] = None
         state.pop("recallPromptCount", None)
         state["deferUntilPrompt"] = False
-    mutate(session_id, root, save, state_dir)
+        return result
+    return mutate(session_id, root, save, state_dir)
 
 
 def begin_task(state):

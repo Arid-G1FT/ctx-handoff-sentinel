@@ -103,10 +103,47 @@ class LayerTests(unittest.TestCase):
         self.check(cli(packet, "--reconcile", "-", "--report", path), [4, 4, 0, 14])
         self.check(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"], [4, 0, 0, 18])
         self.check(cli(packet, "--reconcile", "-"), [4, 4, 0, 14])
+        self.check(cli(self.report, "--save-report"), [4, 4, 0, 14])
+        backfill = dict(self.report, files=[{"path": p} for p in self.paths])
+        self.assertIn("already", cli(backfill, "--save-report", expected=1))
+        dest = Path(self.root) / "note.md"
+        run = subprocess.run([sys.executable, "-B", handoff.__file__, "--report", path, "--root", self.root,
+                              "--session", "demo", "--state-dir", self.store, "--out", dest, "--confirmed"],
+                             capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("上下文保留 4", dest.read_text(encoding="utf-8"))
         self.check(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"], [4, 4, 0, 14])
         self.assertEqual(sidecar.read_bytes(), before)
         self.event("UserPromptSubmit", prompt="新任务：检查界面", turn_id="next")
         cli(packet, "--reconcile", "-", expected=1)
+
+    def test_filling_a_red_recall_cannot_replace_the_original(self):
+        self.event("SessionStart", source="startup")
+        sessions.pin("demo", self.root, "禁止上传", "user:1", self.store, kind="critical")
+        self.event("SessionStart", source="compact")
+        def save(data):
+            ev = sessions.evidence("demo", self.root, self.store)
+            verdict = guard.evaluate(self.root, data, ev)
+            sessions.save_assessment("demo", self.root, data, verdict, ev["revision"], self.store)
+            return verdict["level"]
+        self.assertEqual(save(self.report), "red")
+        filled = dict(self.report, constraints=[{"text": "禁止上传"}])
+        with self.assertRaises(ValueError):
+            save(filled)
+        self.assertEqual(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"]["level"], "red")
+        self.event("UserPromptSubmit", prompt="guard check")
+        self.assertEqual(save(filled), "green")
+
+    def test_injected_previous_version_cannot_satisfy_active_prohibition(self):
+        v1 = dict(text="Never publish", kind="critical", ruleId="approval", version=1)
+        v2 = dict(v1, text="Never upload", version=2)
+        report = dict(self.report, constraints=[v1])
+        self.assertEqual(guard.evaluate(self.root, report, dict(self.evidence, pins=[v2]))["level"], "red")
+        for old in (v1, dict(v1, version=2), dict(v2, kind="constraint")):
+            with self.assertRaisesRegex(ValueError, "conflict"):
+                guard.evaluate(self.root, report, dict(self.evidence, pins=[v2, old]))
+        result = guard.evaluate(self.root, report, dict(self.evidence, pins=[v2, v2]))
+        self.assertEqual(result["missingPins"], result["pins"])
 
     def test_phases_do_not_revoke_privacy_or_promote_an_old_version(self):
         state = sessions.initial_state("demo", self.root, "startup")

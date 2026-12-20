@@ -105,6 +105,7 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
         out.append("文件清单仅供独立审计，不参与健康判定。")
     layers = {row["path"]: row for row in result.get("recovery", {}).get("files", [])}
     if layers:
+        out.append("补核来源为当前会话。" if result.get("liveRecovery") else "仅显示保存时的历史快照。")
         out.append(recovery.summary(result) + "。重新读取仅核对路径。")
     actual_keys = {os.path.normcase(path) for path in actual or []}
     for entry in reported_files:
@@ -212,6 +213,12 @@ def main(argv: list[str] | None = None) -> int:
         saved = args.assessment or assessment_path(args.report)
         if saved is not None and (args.assessment or os.path.exists(saved)):
             verdict = read_assessment(saved, root, report)
+            if args.session and verdict.get("recovery"):
+                from session_state import load
+                live = recovery.current(load(args.session, root, args.state_dir))
+                if not live or any(live.get(k) != verdict.get(k) for k in recovery.BINDING):
+                    raise ValueError("no matching current check; omit --session for the saved snapshot only")
+                verdict.update(recovery=live["recovery"], liveRecovery=True)
         else:
             evidence = load_evidence(root, args, include_workspace=False)
             verdict = evaluate(root, report, evidence)
