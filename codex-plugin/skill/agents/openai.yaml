@@ -1,0 +1,5 @@
+interface:
+  display_name: "Context guard"
+  short_description: "Check task continuity and audit file coverage separately"
+policy:
+  allow_implicit_invocation: true
