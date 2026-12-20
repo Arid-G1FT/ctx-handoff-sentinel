@@ -337,6 +337,7 @@ class LayerTests(unittest.TestCase):
             (source + " | Select-Object -Skip 3", "same\nlast\n", 4, 5),
             (source + " | Select-Object -Skip 1 | Select-Object -First 1", "same\n", 2, 2),
             (source + " | Select-Object -Index 3", "same\n", 4, 4),
+            (f"({source})[0]", "start\n", 1, 1),
             (f"({source})[1]", "same\n", 2, 2),
         ]
         for i, (command, output, first, last) in enumerate(cases):
@@ -383,6 +384,14 @@ class LayerTests(unittest.TestCase):
             self.assertEqual(after["recovery"]["contentReads"]["full"], 1)
             self.assertEqual(after["recovery"]["contentReads"]["lastOperation"]["firstLine"], 3)
         self.check(after, [1, 0, 7, 0, 14])
+
+    def test_ranges_reject_variable_sed_addresses(self):
+        import shell_writes
+        for expression in ('"2,$p"', '2,$p'):
+            with self.subTest(expression=expression):
+                self.assertIsNone(shell_writes._posix_read(f"sed -n {expression} test.txt"))
+        self.assertEqual(shell_writes._posix_read("sed -n '2,$p' test.txt"), ("test.txt", "posix", 1, None))
+        self.assertEqual(shell_writes._posix_read('sed -n "2,4p" test.txt'), ("test.txt", "posix", 1, 4))
 
     @unittest.skipIf(os.name == "nt", "POSIX line selectors")
     def test_ranges_posix_sed_and_tail(self):
@@ -513,7 +522,11 @@ class LayerTests(unittest.TestCase):
                 patch("recovery.os.fdopen", side_effect=track):
             result = self.post_listing(repo, cmd, dict(exit_code=0, stdout="alpha\nbeta\n"), "two")
             self.post_listing(repo, cmd, dict(exit_code=0, stdout="alpha\n", truncated=True), "bad")
-        self.assertEqual(offsets, [len(prefix)])
+            for prefix_mode, ref in (("", "index"), ("@", "array")):
+                index = f"{prefix_mode}(Get-Content -LiteralPath '{path}')[0..1]"
+                selected = self.post_listing(repo, index, "alpha\nbeta\n", ref)
+                self.assertEqual(selected["recovery"]["contentReads"]["lastOperation"]["ref"], ref)
+        self.assertEqual(offsets, [len(prefix)] * 3)
         row = next(r for r in result["recovery"]["files"] if r["path"] == path)
         self.assertEqual(row["partialRead"]["lastLine"], 2)
         self.assertEqual(row["layer"], "delivered")

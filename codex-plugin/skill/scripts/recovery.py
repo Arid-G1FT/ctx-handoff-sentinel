@@ -269,7 +269,7 @@ def match_return(request, data, size, output):
             text = text.replace("\r", "\n")
         # Only LF separates POSIX records. A terminal delimiter is not an extra line.
         records = text.removesuffix("\n").split("\n")
-        if request.style == "index" and len(records) == 1:
+        if request.style == "index" and len(records) == 1 and len(data) == size:
             # (Get-Content ...)[i] indexes a character for a single string.
             return None
         first, last, _ = slice(request.start, request.stop).indices(len(records))
@@ -292,7 +292,7 @@ def match_return(request, data, size, output):
 def verified_body(request, output):
     """Return the checked range, {} for full, or None if the receipt is inconclusive."""
     path = request.path
-    prefix = (request.style in ("lines", "posix") and request.start == 0
+    prefix = (request.start == 0
               and request.stop is not None and request.stop > 0)
     limit = 64 * 1024
     if len(output) > limit + 1 or not path.is_absolute() or str(path).startswith(("//", "\\")):

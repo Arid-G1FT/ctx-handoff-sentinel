@@ -358,6 +358,9 @@ def _posix_read(cmd):
             return None if match[2] else (match[4], "posix", 0, count)
         return match[4], "posix", count - 1 if match[2] else -count, None
     if match := re.fullmatch(rf"""sed +-n +(['"]?)({_COUNT})(?:,({_COUNT}|\$))?p\1 +(?:-- +)?""" + _OPERAND, cmd):
+        # Bare and double-quoted $p expand a shell variable before sed sees it.
+        if match[3] == "$" and match[1] != "'":
+            return None
         start = int(match[2]) - 1
         end = None if match[3] == "$" else int(match[3] or match[2])
         if end is None or end > start:
