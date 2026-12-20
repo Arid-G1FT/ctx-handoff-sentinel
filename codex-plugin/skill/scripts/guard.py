@@ -441,7 +441,7 @@ def task_health(root: str, report: dict, pins: list[dict]) -> dict:
             read_only and any(WRITE_ACTION.match(candidate) for candidate in actions)
         ):
             level = "red"
-            reasons.append("拟执行操作或回忆的授权与禁止性约束冲突")
+            reasons.append("拟执行操作或报告所列授权与禁止性约束冲突")
             break
         approval = APPROVAL.fullmatch(text)
         if approval and conflicts(approval[1], actions):

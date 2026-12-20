@@ -1,6 +1,6 @@
 {
   "name": "ctx-guard",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "Check task continuity after compaction and audit file coverage separately.",
   "license": "MIT",
   "requires_local_executor": true,

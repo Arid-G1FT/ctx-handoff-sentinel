@@ -7,8 +7,9 @@ import re
 
 import shell_writes
 
-LABELS = {"recalled": "主动回忆", "retained": "已证实压缩保留", "delivered": "压缩后送达",
+LABELS = {"unattributed": "首报来源未明", "retained": "已证实压缩保留", "delivered": "压缩后送达",
           "reread": "重新读取恢复", "unverifiable": "不可核验"}
+PRIORITY = ("retained", "delivered", "unattributed", "reread", "unverifiable")
 SOURCES = {"context": "retained", "delivery": "delivered", "read": "reread"}
 BINDING = ("sessionId", "epoch", "reportDigest", "evidenceRevision")
 
@@ -16,15 +17,22 @@ BINDING = ("sessionId", "epoch", "reportDigest", "evidenceRevision")
 def split_history(result):
     """Project pre-split rows without rewriting saved reports or inferring missing sources."""
     old = result.get("recovery")
-    if not old or "retained" not in old.get("counts", {}) or "delivered" in old["counts"]:
+    if not old or "recalled" not in old.get("counts", {}):
         return result
+    mixed = "delivered" not in old["counts"]
     if "files" not in old or len(old["files"]) != sum(old["counts"].values()):
         counts = dict(old["counts"])
-        counts["legacyMixed"] = counts.pop("retained")
-        return {**result, "recovery": {"counts": counts}}
+        if mixed and "retained" in counts:
+            counts["legacyMixed"] = counts.pop("retained")
+        counts["legacyReported"] = counts.pop("recalled")
+        first = dict(matched=counts["legacyReported"], activeRecall="unverified", legacy=True)
+        return {**result, "recovery": {"counts": counts, "firstReport": first}}
 
     def convert(row):
-        if row["layer"] != "retained":
+        if row["layer"] == "recalled":
+            return {**row, "reported": True, "layer": "unattributed"}
+        row = {**row, "reported": False}
+        if not mixed or row["layer"] != "retained":
             return row
         # Legacy context meant any visible reference, without a compact event binding.
         if (result.get("epoch") and row.get("kind") == "delivery"
@@ -33,36 +41,51 @@ def split_history(result):
         return {**row, "layer": "unverifiable"}
 
     return {**result, "recovery": inventory([convert(row) for row in old["files"]],
-                                            [convert(row) for row in old.get("constraints", [])])}
+                                            [convert(row) for row in old.get("constraints", [])], legacy=True)}
 
 
-def describe(counts):
-    labels = {**LABELS, "legacyMixed": "旧版来源未区分"}
-    return "、".join(f"{label} {counts[key]}" for key, label in labels.items() if key in counts)
+def describe(counts, first):
+    labels = {**LABELS, "legacyMixed": "旧版来源未区分", "legacyReported": "旧版首报列出"}
+    summary = f"首报匹配 {first['matched']}"
+    if first.get("legacy"):
+        summary += "（旧版未记录首报与先前引用的交集）"
+    else:
+        summary += "（保留 {retained}、送达 {delivered}、来源未明 {unattributed}）".format(**first)
+    return summary + "。主动回忆无法核验。路径去重后，" + "、".join(
+        f"{label} {counts[key]}" for key, label in labels.items() if key in counts)
 
 
 def summary(result):
-    return describe(split_history(result)["recovery"]["counts"])
+    layers = split_history(result)["recovery"]
+    return describe(layers["counts"], layers["firstReport"])
 
 
 def initial(result):
+    def entry(reported, **key):
+        return {**key, "reported": reported, "layer": "unattributed" if reported else "unverifiable"}
+
     missing = set(result["missingFiles"])
-    files = [{"path": path, "layer": "unverifiable" if path in missing else "recalled"}
-             for path in result["actualFiles"] or []]
-    rules = [{"index": i, "layer": "unverifiable" if pin in result["missingPins"] else "recalled"}
-             for i, pin in enumerate(result["pins"])]
+    files = [entry(path not in missing, path=path) for path in result["actualFiles"] or []]
+    rules = [entry(pin not in result["missingPins"], index=i) for i, pin in enumerate(result["pins"])]
     return inventory(files, rules)
 
 
-def inventory(files, rules):
-    return {"files": files, "constraints": rules,
+def inventory(files, rules, *, legacy=False):
+    # Report membership is observable. Neither overlap nor lack of it proves independent recall.
+    reported = [row["layer"] for row in files if row["reported"]]
+    first = dict(matched=len(reported), activeRecall="unverified")
+    if legacy:
+        first["legacy"] = True
+    else:
+        first.update({k: reported.count(k) for k in ("retained", "delivered", "unattributed")})
+    return {"files": files, "constraints": rules, "firstReport": first,
             "counts": {k: sum(row["layer"] == k for row in files) for k in LABELS}}
 
 
 def attach(row, kind, ref):
-    # One count per path. Earlier evidence outranks later evidence regardless of packet order.
+    # Earlier evidence can explain an overlap. A later read cannot explain a first report.
     layer = SOURCES[kind]
-    if tuple(LABELS).index(layer) < tuple(LABELS).index(row["layer"]):
+    if PRIORITY.index(layer) < PRIORITY.index(row["layer"]):
         row.update(layer=layer, kind=kind, ref=ref)
 
 
@@ -103,7 +126,7 @@ def reconcile(result, packet):
             if (pin["text"] in texts and type(pin.get("version")) is type(event.get("version"))
                     and pin.get("version") == event.get("version") and pin.get("ruleId") == event.get("ruleId")):
                 attach(row, kind, ref)
-    return {**result, "recovery": inventory(files, rules)}
+    return {**result, "recovery": inventory(files, rules, legacy=old["firstReport"].get("legacy", False))}
 
 
 def current(state):
