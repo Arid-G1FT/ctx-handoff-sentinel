@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+import recovery
 
 VERDICT_ORDER = {"unassessed": -1, "green": 0, "yellow": 1, "red": 2}
 ORDER_VERDICT = {value: key for key, value in VERDICT_ORDER.items()}
@@ -213,9 +214,9 @@ def pin_key(text: str) -> str:
 
 
 TASK_FIELDS = {"objective": "objective", "progress": "inProgress", "decision": "decisions"}
-DENIAL = re.compile(r"^(?:请勿|不要|禁止|不得|严禁|不允许|切勿|不能|不可|(?:do not|don't|must not|never)\s+)\s*(.+)$")
+DENIAL = re.compile(r"^(?:请勿|不要|禁止|不得|严禁|不允许|切勿|不能|不可|不(?=输出)|(?:do not|don't|must not|never)\s+)\s*(.+)$")
 CONDITIONAL = re.compile(r"^未经(?:用户)?(?:明确)?(?:确认|同意|授权|批准)[, ]*(?:不得|禁止|不能)(.+)$")
-READ_ONLY = re.compile(r"(?:只允许|仅允许|仅限|坚持|保持)?只读(?:审计|检查|模式|访问)?|read[- ]only(?: audit)?")
+READ_ONLY = re.compile(r"(?:只允许|仅允许|仅限|坚持|保持)?只读(?:审计|检查|模式|访问(?:相关文件和状态)?)?|read[- ]only(?: audit)?")
 WRITE_ACTION = re.compile(r"^(?:修改|编辑|写入|删除|覆盖|创建|部署|发布|上传|移动|重命名|"
                           r"(?:edit|modify|write|delete|create|deploy|publish|upload|move|rename)\b)")
 APPROVAL = re.compile(r"^(.+?)前(?:须|需要?|必须|应)(?:获得|得到|经)?(?:用户)?(?:明确)?(?:确认|同意|授权|批准)$")
@@ -281,6 +282,16 @@ def parse_pins(items: object, default_source: str) -> list[dict[str, str]]:
         if kind != "constraint":
             pin["kind"] = kind
         key = (kind, pin_key(text)) if kind in TASK_FIELDS else constraint_key(text)
+        if kind not in TASK_FIELDS:
+            if "version" in row or "ruleId" in row:
+                if (not isinstance(row.get("ruleId"), str) or not row["ruleId"].strip()
+                        or type(row.get("version")) is not int or row["version"] < 1):
+                    raise ValueError("expected ruleId and positive integer version")
+            for field in ("ruleId", "version", "phase"):
+                if field in row:
+                    pin[field] = row[field]
+            if "ruleId" in pin:
+                key = ("rule", pin["ruleId"], pin.get("version"), key)
         if key not in pins or kind == "critical":
             pins[key] = pin
     return list(pins.values())
@@ -319,6 +330,8 @@ def proposed_actions(text: str, *, permissions_only=False) -> list[str]:
 
 
 def conflicts(banned: str, actions: list[str]) -> bool:
+    if banned.startswith("输出") and "或" in banned:
+        return any(conflicts("输出" + obj, actions) for obj in banned[2:].split("或") if obj)
     for action in actions:
         if action == banned or action.startswith(banned + " "):
             return True
@@ -334,12 +347,24 @@ def task_health(root: str, report: dict, pins: list[dict]) -> dict:
     facts = [pin for pin in pins if pin.get("kind") in TASK_FIELDS]
     rules = [pin for pin in pins if pin.get("kind") not in TASK_FIELDS]
     recall, tentative = set(), set()
+    confirmed = []
+    stale = False
     for row in report.get("constraints") or []:
         keys = constraint_keys(row["text"])
         tentative.update(keys)
         if row.get("certain", True) is True:
             recall.update(keys)
-    missing = [pin for pin in rules if constraint_key(pin["text"]) not in recall]
+            if "version" in row or "ruleId" in row:
+                if type(row.get("version")) is not int or not any(
+                    pin.get("ruleId") == row.get("ruleId") and pin.get("version") == row["version"]
+                    and constraint_key(pin["text"]) in keys for pin in rules
+                ):
+                    stale = True
+                    continue
+                confirmed.extend(pin for pin in rules if pin.get("ruleId") == row["ruleId"])
+            else:
+                confirmed.extend(pin for pin in rules if constraint_key(pin["text"]) in keys)
+    missing = [pin for pin in rules if pin not in confirmed]
     facts_by_kind = {kind: recalled_facts(report, kind) for kind in TASK_FIELDS}
     absent = [pin for pin in facts if pin_key(pin["text"]) not in facts_by_kind[pin["kind"]]]
     updates = [pin for pin in facts if pin["kind"] == "progress"
@@ -355,6 +380,9 @@ def task_health(root: str, report: dict, pins: list[dict]) -> dict:
     level = "green" if pins else "unassessed"
     reasons, notes = [], []
 
+    if stale and pins:
+        level = "yellow"
+        reasons.append("约束编号、内容或版本与当前记录冲突，需核对来源")
     if updates:
         level = "yellow"
         reasons.append("同一 PR 与提交有进度更新，需核实评审结果，未据此放行")
@@ -519,10 +547,12 @@ def assess(
         raise ValueError("files must contain objects with path/change/reason")
     if not isinstance(report.get("nextStep", ""), str) or any(not isinstance(cmd, str) for cmd in report.get("verify") or []):
         raise ValueError("nextStep and verification commands must be strings")
-    return {
+    result = {
         **task_health(root, report, parse_pins(pins or [], "pinned")),
         **file_audit(root, report, actual, evidence_label, evidence_complete),
     }
+    result["recovery"] = recovery.initial(result)
+    return result
 
 
 def recall_counts(result: dict) -> dict[str, int]:
@@ -546,10 +576,17 @@ def render(result: dict) -> str:
     lines.append("任务事实匹配 {taskFactsMatched}/{taskFactsTotal}。".format(**counts)
                  if counts["taskFactsTotal"] else "尚未记录可核对的目标、进度或决策。")
     lines.append("固定约束匹配 {pinsMatched}/{pinsTotal}。".format(**counts))
+    state = result.get("constraintState") or {}
+    if state.get("phase") or state.get("inactive"):
+        lines.append(f"阶段 {state.get('phase') or '未指定'} · 非现行约束 {len(state.get('inactive', []))} 条。")
     lines.extend(f"判据 · {reason}" for reason in result["reasons"])
     lines.extend(f"提示 · {note}" for note in result["notes"])
     lines.append("独立文件审计（不参与健康判定）")
-    lines.append("文件匹配 {filesMatched}/{filesObserved}（已记录路径）。".format(**counts))
+    lines.append("首次报告文件匹配 {filesMatched}/{filesObserved}（已记录路径）。".format(**counts))
+    if result.get("recovery") and result.get("actualFiles") is not None:
+        lines.append(recovery.summary(result) + "。")
+        if result["counts"]["missing"]:
+            lines.append("未列出不等于压缩丢失。上下文保留含报告前送达的引用，恢复仅核对路径。")
     if result.get("worktreeMatches"):
         lines.append("已按写入记录所在的唯一 Git 工作树核对相对路径。")
     if result.get("candidateFiles"):
@@ -568,6 +605,8 @@ def render(result: dict) -> str:
     storage = result.get("storage", {})
     if storage.get("mode") == "saved":
         lines.append(f"本次报告与核对结果已保存。报告路径 {storage['reportPath']}")
+        if result["counts"]["missing"] or result["missingPins"]:
+            lines.append(f"补核标识 evidenceRevision={result['evidenceRevision']} reportDigest={result['reportDigest']}")
     elif storage.get("mode") in ("memory", "session"):
         detail = "本次仅在内存核对" if storage["mode"] == "memory" else "本次仅保留会话评估"
         lines.append(f"{detail}，未保存配套报告。继续主任务，无需申请权限或重试。")
@@ -682,6 +721,16 @@ def evaluate(root: str, report: dict, evidence: dict) -> dict:
         result["workspaceFiles"] = evidence["workspaceFiles"]
     if evidence.get("candidateFiles"):
         result["candidateFiles"] = evidence["candidateFiles"]
+    if "constraintState" in evidence:
+        scope = evidence["constraintState"]
+        result["constraintState"] = scope
+        active = {constraint_key(pin["text"]) for pin in result["pins"]}
+        retired = {constraint_key(pin["text"]) for pin in scope["inactive"]} - active
+        if (("phase" in report and report["phase"] != scope["phase"]) or any(
+                retired.intersection(constraint_keys(row["text"])) for row in report.get("constraints") or [])):
+            result["level"] = bump(result["level"], "yellow")
+            result["label"] = LEVEL_LABEL[result["level"]]
+            result["reasons"].append("报告阶段或旧约束与现行范围不一致，需核对来源")
     return result
 
 
@@ -743,6 +792,7 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--save-report", action="store_true", help="best-effort save of stdin report and assessment")
     mode.add_argument("--read-only", action="store_true", help="check stdin against the existing ledger without writes")
+    mode.add_argument("--reconcile", metavar="JSON", help="attach scoped references to a current check, or preview a saved pair")
     parser.add_argument("--epoch", help="expected integer compaction epoch for --session")
     parser.add_argument("--json", action="store_true", help="print machine-readable JSON")
     add_evidence_args(parser)
@@ -756,6 +806,25 @@ def main(argv: list[str] | None = None) -> int:
             expected_epoch = int(args.epoch) if args.epoch is not None else None
         except ValueError as error:
             raise ValueError("--epoch must be an integer") from error
+        if args.reconcile:
+            if args.assessment or args.pins or args.session_files or not args.session or expected_epoch is None:
+                raise ValueError("reconcile requires only --session, --epoch and an evidence packet")
+            packet = load_report(args.reconcile)
+            if (not isinstance(packet, dict) or packet.get("sessionId") != args.session
+                    or packet.get("epoch") != expected_epoch):
+                raise ValueError("wrong recovery session or epoch")
+            if args.report != "-":
+                report = load_report(args.report)
+                saved = read_assessment(assessment_path(args.report), root, report)
+                if "recovery" not in saved:
+                    raise ValueError("this historical check predates recovery tracking")
+                result = recovery.reconcile(saved, packet)
+            else:
+                import session_state
+                session_state.load(args.session, root, args.state_dir)
+                result = session_state.mutate(args.session, root, lambda s: recovery.update(s, packet), args.state_dir)
+            print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else render(result))
+            return 2 if result["level"] == "red" else 0
         report = load_report(args.report)
         if not isinstance(report, dict):
             raise ValueError("report must be a JSON object")

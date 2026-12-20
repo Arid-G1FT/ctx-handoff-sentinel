@@ -12,6 +12,7 @@ import time
 import session_state as sessions
 import runtime_status
 import shell_writes
+import recovery
 
 
 def plain_request(prompt):
@@ -123,7 +124,9 @@ def prompt(session_id, reason, root, epoch, state_dir=None):
         '"constraints" (array of objects with "text", "source", "certain"), '
         '"nextStep" (string), "verify" (array of planned command strings), and "unknowns" (array). '
         'Recall each fact and constraint separately in its recorded wording. Compare the next step with user authorization. '
-        'Include "files" for the independent file audit (array of objects with "path", "change", "reason", or an empty array). '
+        'Include phase and constraint ruleId/version if known. A report cannot change the confirmed phase or rules. '
+        'List every independently recalled write in "files" (objects with "path", "change", "reason"), not just examples. '
+        'Use [] if none, mark fileListStatus partial when unsure. Never add later lookups to this first report. '
         'For other worktrees give absolute paths. Distinguish later progress from missing facts. '
         "Pass the in-memory JSON to stdin in one tool call. In the current shell and sandbox, pass arguments literally. "
         f'Run "{sys.executable}" -B "{script}" --root "{root}" --session "{session_id}" --epoch {epoch} '
@@ -132,7 +135,9 @@ def prompt(session_id, reason, root, epoch, state_dir=None):
         "If this epoch was checked without storage, skip automatic reminders. "
         "For a format error, make one correction using the same recall. On a stale epoch, await the current check. "
         "Continue authorized work during pending checks or storage failures, without retries, access requests or escalation. "
-        "Report task health and file coverage separately. Include fileListStatus for an exhaustive file audit. "
+        "Report health separately from fileListStatus and the four file counts. Unlisted paths do not prove context loss. "
+        "After saving, use --reconcile per the ctx-guard skill for independently sourced pre-report references or later read receipts. "
+        "Do not search chats, infer encrypted content, or backfill recall. "
         "If unassessed, say independent task evidence is missing. "
         "On red, identify the specific conflict or missing boundary. Do not infer context exhaustion. "
         "Only on red, ask whether to write a handoff and wait for explicit confirmation before writing or invoking a handoff skill."
@@ -206,6 +211,9 @@ def handle(payload, state_dir=None):
                     f'--state-dir "{directory}" --best-effort --kind KIND --text "..." --source "...". '
                     "Use objective, progress, decision, constraint (verbatim), or critical (verbatim lasting prohibition "
                     "or approval requirement). Use --new-task with objective only when the user explicitly switches tasks. "
+                    "Pin phase limits separately from lasting restrictions. With explicit user evidence only, use "
+                    "phase --phase NAME --source user:ID --confirmed. Scope pins via --phase NAME and version them "
+                    "with --rule-id ID --version N. Replacements require --replaces OLD --confirmed and a new user source. "
                     "Previous task authorizations do not carry over. Pass arguments literally in the current sandbox. "
                     "For unavailable storage, keep facts in context and skip pins, retries, access requests and escalation. "
                     "Automatic recall follows compaction. Use guard status or guard show to display status, "
@@ -232,6 +240,8 @@ def handle(payload, state_dir=None):
                     uncertain = success and not paths
                 sessions.refresh(state, paths, agent_id=agent, method="shell" if shell else "native",
                                  uncertain=uncertain, inferred=shell and isinstance(response, str) and not response.strip())
+                if shell and not agent:
+                    recovery.observe_diff(state, arguments, response, tool_cwd, tool_id)
                 if tool_id:
                     state["seenTools"] = (state["seenTools"] + [tool_id])[-512:]
         elif event == "PostModelRequest":
