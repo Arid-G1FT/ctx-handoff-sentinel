@@ -383,6 +383,28 @@ class LayerTests(unittest.TestCase):
         again = self.post_listing(repo, src + " -Tail 1", "last\n", "again")
         self.assertEqual(again["recovery"]["contentReads"]["partial"], 1)
 
+    def test_versioned_unusable_success_retires_without_reopening(self):
+        from unittest.mock import patch
+        repo = self.prepare_listing()
+        path = self.paths[9]
+        target = repo / path
+        src = f"Get-Content {path}"
+        for i, bad in enumerate([dict(stdout="\ufffd\n"), dict(output="\0\n"), dict(stdout="Get-Content: x"),
+                                 dict(output="partial", truncated=True), {}, dict(output="Set-Content: x")]):
+            with self.subTest(case=i):
+                target.write_bytes(b"one\ntwo\n")
+                self.post_listing(repo, src, "one\ntwo\n", f"ok{i}")
+                target.write_bytes(bad.get("stdout", bad.get("output", "changed")).encode())
+                with patch("recovery.os.open", side_effect=AssertionError("unexpected file read")):
+                    failed = self.post_listing(repo, src, dict(exit_code=1, **bad), f"fail{i}")
+                    self.assertEqual(failed["recovery"]["contentReads"]["full"], 1)
+                    seen = self.post_listing(repo, src, dict(exit_code=0, **bad), f"seen{i}")
+                counts = seen["recovery"]["contentReads"]
+                self.assertEqual((counts["full"], counts.get("pending")), (0, 1))
+                target.write_bytes(b"one\ntwo\n")
+                back = self.post_listing(repo, src + " -Tail 1", "two\n", f"tail{i}")
+                self.assertEqual(back["recovery"]["contentReads"]["partial"], 1)
+
     def test_versioned_empty_read_and_bom_tail_boundary(self):
         import recovery
         from shell_writes import ReadRequest

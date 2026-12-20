@@ -50,18 +50,18 @@ def _decode(value):
     return value
 
 
-def _succeeded(response):
+def _succeeded(response, *, check_output=True):
     response = _decode(response)
     if isinstance(response, dict):
         output = response.get("output")
         if (response.get("isError") is True or response.get("success") is False or response.get("stderr")
-                or isinstance(output, str) and _PS_ERROR.search(output)):
+                or check_output and isinstance(output, str) and _PS_ERROR.search(output)):
             return False
         if "exit_code" in response:
             return type(response["exit_code"]) is int and response["exit_code"] == 0
         return response.get("success") is True
     match = _RESULT.match(response) if isinstance(response, str) else None
-    return bool(match and match[1] == "0" and not _PS_ERROR.search(response))
+    return bool(match and match[1] == "0" and (not check_output or not _PS_ERROR.search(response)))
 
 
 def _literal(raw):
@@ -391,27 +391,35 @@ def read_request(arguments, cwd):
     return ReadRequest(Path(base) / name, style, start, stop)
 
 
+UNVERIFIABLE_OUTPUT = object()
+
+
 def read_output(response):
+    """Distinguish a failed attempt (None) from success without usable text."""
     if isinstance(response, dict):
-        if (not _succeeded(response) or response.get("session_id") or response.get("truncated")
+        if (not _succeeded(response, check_output=False) or response.get("session_id")
                 or response.get("timed_out") or response.get("error") or response.get("cancelled")
-                or response.get("partial") or response.get("has_more") or response.get("is_error")
+                or response.get("is_error")
                 or response.get("completed", True) is not True
                 or response.get("status", "completed") not in ("completed", "success")):
             return None
+        if response.get("truncated") or response.get("partial") or response.get("has_more"):
+            return UNVERIFIABLE_OUTPUT
         output = response.get("output", response.get("stdout"))
     elif isinstance(response, str) and (header := _RESULT.match(response)):
-        if not _succeeded(response):
+        if not _succeeded(response, check_output=False):
             return None
         header_text, marker, output = response[header.end():].replace("\r\n", "\n").partition("Output:\n")
         if not marker or header_text:
-            return None
-    else:
+            return UNVERIFIABLE_OUTPUT
+    elif isinstance(response, str):
         output = response  # Codex Bash may supply only stdout.
+    else:
+        return None
     # Preserve empty success separately from failure for version checks.
     if (not isinstance(output, str) or "\0" in output or "\ufffd" in output
-            or re.match(r"^(?:\x1b\[[0-9;]*m)*Get-Content\s*:", output, re.I)):
-        return None
+            or _PS_ERROR.search(output) or re.match(r"^(?:\x1b\[[0-9;]*m)*Get-Content\s*:", output, re.I)):
+        return UNVERIFIABLE_OUTPUT
     return output.replace("\r\n", "\n")
 
 
@@ -435,7 +443,7 @@ def diff_listing(arguments, response, cwd):
         return None
     response = _decode(response)
     output = read_output(response)
-    if not output:
+    if not isinstance(output, str) or not output:
         return None
     if single and isinstance(response, str) and not _RESULT.match(response):
         # Bare stdout still requires independent confirmation from Git.

@@ -443,7 +443,7 @@ def observe_content(state, request, response, tool_id):
         if root / row["path"] != request.path or row["path"] not in state["files"]:
             continue
         output = shell_writes.read_output(response)
-        snapshot = verified_body(request, output) if output is not None else None
+        snapshot = verified_body(request, output) if isinstance(output, str) else None
         span = snapshot[0] if snapshot else None
         status = "unknown" if span is None else "partial" if span else "full"
         if snapshot:
