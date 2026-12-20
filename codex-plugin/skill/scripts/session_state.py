@@ -295,6 +295,22 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
     mutate(session_id, root, save, state_dir)
 
 
+def begin_task(state):
+    # A switch must also work when the new objective is too sensitive to store.
+    active = state["pins"]
+    state.setdefault("archivedPins", []).extend(p for p in active if p.get("kind") != "critical")
+    state["pins"] = [p for p in active if p.get("kind") == "critical"]
+    state.setdefault("archivedAudits", []).append({
+        key: state.get(key) for key in ("files", "fileSources", "complete", "uncertainWrites")
+    })
+    baseline = initial_state(state["sessionId"], state["root"], "startup")
+    for key in ("head", "initial", "files", "fileSources", "nativeFiles", "uncertainWrites", "taskRequests"):
+        state[key] = baseline[key]
+    state["complete"] = baseline["complete"] and not state.get("shared")
+    advance_revision(state, file_ledger=True)
+    advance_revision(state)
+
+
 def add_pin(state, text, source, *, kind="constraint", new_task=False):
     if not text.strip() or not source.strip():
         raise ValueError("pin text and its source are required")
@@ -305,22 +321,13 @@ def add_pin(state, text, source, *, kind="constraint", new_task=False):
     value = {"text": text.strip(), "source": source.strip()}
     if kind != "constraint":
         value["kind"] = kind
+    if new_task:
+        begin_task(state)
     active = state["pins"]
-    if not new_task and value in active:
+    if value in active:
         return
     archived = []
-    if new_task:
-        # The prior dirty tree must not immediately reappear in the new audit.
-        archived = [item for item in active if item.get("kind") != "critical"]
-        state.setdefault("archivedAudits", []).append({
-            key: state.get(key) for key in ("files", "fileSources", "complete", "uncertainWrites")
-        })
-        baseline = initial_state(state["sessionId"], state["root"], "startup")
-        for key in ("head", "initial", "files", "fileSources", "nativeFiles", "uncertainWrites", "taskRequests"):
-            state[key] = baseline[key]
-        state["complete"] = baseline["complete"] and not state.get("shared")
-        advance_revision(state, file_ledger=True)
-    elif kind in ("objective", "progress"):
+    if kind in ("objective", "progress"):
         archived = [item for item in active if item.get("kind") == kind]
     if archived:
         state.setdefault("archivedPins", []).extend(archived)

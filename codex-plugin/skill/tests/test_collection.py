@@ -94,6 +94,25 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual([p["text"] for p in self.state()["taskRequests"]], ["新任务：审核结果"])
         self.assertEqual(len(self.state()["archivedAudits"]), 1)
 
+    def test_private_new_task_rotates_once_without_retaining_prompt(self):
+        self.event("SessionStart", source="startup")
+        sessions.pin("a", self.root, "禁止上传数据", "user", self.store, kind="critical")
+        for i, prompt in enumerate(("新任务：修复token计数", "新任务：修改密码输入框", "New task: PIN 123456",
+                                    "新任务：检查片段\n```\n密码123456\n```")):
+            self.event("UserPromptSubmit", prompt="目标：修复旧项目")
+            sessions.pin("a", self.root, "允许发布旧项目", "user", self.store)
+            self.event("PostToolUse", tool_name="Write", tool_input={"path": "oldfile.py"},
+                       tool_response={"success": True})
+            for _ in range(2):
+                self.event("UserPromptSubmit", prompt=prompt, turn_id=f"switch-{i}")
+            state = self.state()
+            self.assertEqual([p["text"] for p in state["pins"]], ["禁止上传数据"])
+            self.assertEqual(len(state["archivedAudits"]), i + 1)
+            self.assertEqual(state["archivedAudits"][-1]["files"], ["oldfile.py"])
+            self.assertFalse(state["files"])
+            self.assertFalse(state["taskRequests"])
+            self.assertNotIn(prompt.split()[-1], str(state))
+
     def test_failed_child_output_and_secret_wrappers_never_become_evidence(self):
         self.event("SessionStart", source="startup")
         self.event("PostToolUse", agent_id="child", tool_name="Write",

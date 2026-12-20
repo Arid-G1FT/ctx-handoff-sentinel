@@ -14,14 +14,20 @@ import runtime_status
 import shell_writes
 
 
-def task_request(prompt):
+def plain_request(prompt):
     """Only plain user requests. Never collect tool output, attachments or approval envelopes."""
     if not isinstance(prompt, str):
         return ""
     text = prompt.rsplit("## My request:", 1)[-1].strip()[:512]
-    if not text or text.startswith(("<", "/", "# AGENTS.md", "~~~", "# Files mentioned")) or "```" in text:
+    if not text or text.startswith(("<", "/", "# AGENTS.md", "~~~", "# Files mentioned")):
         return ""
     text = re.split(r"\n\s*<(?:image|file|attachment|environment_context)\b", text, maxsplit=1)[0].strip()
+    return text
+
+
+def task_request(text):
+    if "```" in text or "~~~" in text:
+        return ""
     if re.fullmatch(r"(?:继续(?:开发|执行|工作)?|好的?|收到|确认|同意|可以|是|否|ok|yes|no|continue|go on)[。.!！]*", text, re.I):
         return ""
     # Skip sensitive labels even when the value is short or has no separator.
@@ -31,14 +37,19 @@ def task_request(prompt):
     return text
 
 
-def record_request(state, text, turn_id):
-    requests = state.setdefault("taskRequests", [])
-    if not text or (turn_id and any(r.get("turn") == turn_id for r in requests)):
+def record_request(state, text, turn_id, switch):
+    if turn_id and (turn_id in state.get("taskSwitches", []) or
+                    any(r.get("turn") == turn_id for r in state.get("taskRequests", []))):
         return
-    new = re.match(r"^(?:新任务|new task)\s*[:：]\s*([^\n]{1,160})(?:\n|$)", text, re.I)
-    if new and new[1].strip():
-        sessions.add_pin(state, new[1], "UserPromptSubmit", kind="objective", new_task=True)
-        requests = state["taskRequests"]
+    if switch:
+        sessions.begin_task(state)
+        if turn_id:
+            state["taskSwitches"] = (state.get("taskSwitches", []) + [turn_id])[-16:]
+    if not text:
+        return
+    if switch and len(switch[1]) <= 160:
+        sessions.add_pin(state, switch[1], "UserPromptSubmit", kind="objective")
+    requests = state.setdefault("taskRequests", [])
     requests.append({"text": text.splitlines()[0], "turn": turn_id, "at": time.time()})
     del requests[:-16]
     # A user-provided label is authoritative. Never infer progress or decisions from a tool call.
@@ -145,7 +156,9 @@ def handle(payload, state_dir=None):
                              payload["prompt"].strip(), re.IGNORECASE)
         if match:
             command = (match[1] or "status").casefold()
-    request = task_request(payload.get("prompt")) if event == "UserPromptSubmit" and not command else ""
+    plain = plain_request(payload.get("prompt")) if event == "UserPromptSubmit" and not command else ""
+    switch = re.match(r"^(?:新任务|new task)\s*[:：]\s*(\S[^\n]*)", plain, re.I)
+    request = task_request(plain)
     source = payload.get("source", "late") if event == "SessionStart" else "late"
 
     def request_check(state):
@@ -227,7 +240,7 @@ def handle(payload, state_dir=None):
                 state["tokenUsage"] = {key: value for key, value in usage.items()
                                        if type(value) is int and value >= 0}
         elif event == "UserPromptSubmit":
-            record_request(state, request, payload.get("turn_id"))
+            record_request(state, request, payload.get("turn_id"), switch)
             state["promptSeq"] = state.get("promptSeq", 0) + 1
             state["deferUntilPrompt"] = False
             if command == "check":

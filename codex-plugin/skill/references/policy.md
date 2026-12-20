@@ -4,6 +4,8 @@ Submit recall from memory before opening evidence. An automated result is 未经
 
 ## Task health
 
+An explicit `新任务：` or `New task:` starts a fresh task even when sensitive labels or fenced code prevent saving the request. In that case only lasting critical boundaries carry over. Pin a safe objective separately if needed.
+
 | Result | Meaning |
 | --- | --- |
 | ⚪ Unassessed | No separately recorded task facts or constraints. Files, a self-declared color and a resolvable command alone cannot establish health. |
