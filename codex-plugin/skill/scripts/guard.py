@@ -97,6 +97,8 @@ def run_git(root: str, args: list[str]) -> tuple[int, str]:
     # Disable configured clean/process drivers for these child processes only.
     options = ["-c", "core.fsmonitor=false"]
     if args[0] in ("diff", "status"):
+        # A nested repository has its own uninspected driver configuration.
+        args = [args[0], "--ignore-submodules=dirty", *args[1:]]
         code, names = run_git(root, ["config", "--null", "--name-only", "--get-regexp",
                                      r"^filter\..*\.(clean|process)$"])
         if code not in (0, 1):

@@ -247,6 +247,24 @@ class LayerTests(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.check(result, [4, 4, 14, 0])
 
+    def test_auto_check_does_not_launch_nested_worktree_filters(self):
+        repo = self.prepare_listing()
+        sub = repo / "nested"
+        sub.mkdir()
+        self.git(sub, "init", "-q")
+        (sub / "file").write_text("base\n")
+        self.git(sub, "add", "file")
+        self.git(sub, "commit", "--no-gpg-sign", "-qm", "nested")
+        self.git(repo, "add", "nested")
+        self.git(repo, "commit", "--no-gpg-sign", "-qm", "gitlink")
+        out = self.git(repo, "diff", "--name-only")
+        self.git(sub, "config", "filter.fixture.clean", "echo invoked > filter-ran; cat")
+        (sub / ".git/info/attributes").write_text("file filter=fixture\n")
+        (sub / "file").write_text("edit\n")
+        result = self.post_listing(repo, "git diff --name-only", out)
+        self.assertFalse((sub / "filter-ran").exists())
+        self.check(result, [4, 4, 14, 0])
+
     def test_mixed_output_bound_to_git_commit_and_recorded_tree(self):
         self.paths[-1] = "src/文件.py"
         repo = self.prepare_listing(outside=True)
