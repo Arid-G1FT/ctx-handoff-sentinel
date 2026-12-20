@@ -139,6 +139,7 @@ def mutate(session_id, root, change, state_dir=None, source="late"):
         state = decode_state(row[1]) if row else initial_state(session_id, root, source)
         if not row or (state.get("closed") and source in ("startup", "resume", "compact", "fork")):
             if row:
+                state.pop("liveReads", None)
                 current = initial_state(session_id, root, source)
                 for key in ("head", "initial", "worktree"):
                     state[key] = current[key]
@@ -154,6 +155,7 @@ def mutate(session_id, root, change, state_dir=None, source="late"):
                         active["shared"] = True
                         active["complete"] = False
                         active["files"] = list(active.get("nativeFiles", []))
+                        active.pop("liveReads", None)
                         advance_revision(active, file_ledger=True)
                 db.execute("UPDATE sessions SET data=? WHERE id=?", (json.dumps(other, ensure_ascii=False), other_id))
         result = change(state)
@@ -325,6 +327,7 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
 
 
 def begin_task(state):
+    state.pop("liveReads", None)
     state.pop("deliveryWindow", None)
     state.pop("compactCursor", None)
     # A switch must also work when the new objective is too sensitive to store.
@@ -443,6 +446,8 @@ def status(state, state_dir=None, *, live=False):
     # Do not reveal answers to the next recall check.
     result = {k: state[k] for k in ("sessionId", "epoch", "pending", "complete", "revision", "tokenUsage")}
     result["runtime"] = runtime_status.inspect_runtime(state, live=live)
+    if reads := recovery.live_counts(state):
+        result["liveContentReads"] = reads
     result["deferredUntilNextPrompt"] = state.get("deferUntilPrompt", False)
     result["automaticRemindersPaused"] = bool(state["pending"] and state.get("recallPromptCount", 0) >= 2)
     try:
@@ -528,6 +533,8 @@ def display_status(state, detailed=False, state_dir=None, *, live=False):
         lines[-1] += " · " + audit
     scope = info["constraintState"]
     lines.append(f"阶段 · {scope['phase'] or '未确认'} · 现行约束 {scope['active']} · 不生效 {scope['inactive']}")
+    if reads := info.get("liveContentReads"):
+        lines.append("本轮工具读取" + recovery.describe_content(reads))
     if last and "recoveryCounts" in last:
         lines.append("上次核对 · " + recovery.describe(last["recoveryCounts"], last["firstReport"],
                                                      last["contentReads"]))

@@ -197,6 +197,7 @@ def handle(payload, state_dir=None):
                 checked = (state.get("lastAssessment") or {}).get("promptSeq") == seq
                 prompted = state.get("lastRecallPromptSeq") == seq
                 already_deferred = state.get("deferUntilPrompt", False)
+                state.pop("liveReads", None)
                 state["epoch"] += 1
                 delivery.begin(state, payload.get("transcript_path"))
                 sessions.advance_revision(state)
