@@ -92,10 +92,33 @@ class LayerTests(unittest.TestCase):
         sidecar.write_text(json.dumps(old), encoding="utf8")
         raw = sidecar.read_bytes()
         result = guard.read_assessment(sidecar, self.root, self.report)
-        self.check(result, [4, 1, 1, 0, 16])
+        self.check(result, [4, 0, 1, 0, 17])
         self.assertEqual(result["recovery"]["constraints"][0]["layer"], "delivered")
         self.assertIn("压缩后送达（delivery · peer-1）", handoff.render(self.report, self.root, "now", result))
         self.assertEqual(sidecar.read_bytes(), raw)
+
+    def test_history_without_verifiable_source_or_compaction_is_not_promoted(self):
+        import recovery
+        old = self.evaluate()
+        rows = old["recovery"]["files"]
+        rows[4].update(layer="retained", kind="delivery")
+        rows[5].update(layer="retained", ref="no-kind")
+        rows[6].update(layer="retained", kind="context")
+        old["recovery"]["counts"] = dict(recalled=4, retained=3, reread=0, unverifiable=15)
+        self.assertNotIn("no-kind", handoff.render(self.report, self.root, "now", old))
+        self.check(recovery.split_history(old), [4, 0, 0, 0, 18])
+        old["epoch"] = 0
+        rows[4]["ref"] = "peer-1"
+        rows[6]["ref"] = "window-1"
+        self.check(recovery.split_history(old), [4, 0, 0, 0, 18])
+
+    def test_no_compaction_no_compact_layers(self):
+        import recovery
+        self.report["epoch"] = self.evidence["epoch"] = 0
+        first = self.evaluate()
+        binding = {k: first[k] for k in recovery.BINDING}
+        events = [{"kind": kind, "ref": "ref", "paths": self.paths} for kind in ("context", "delivery")]
+        self.check(recovery.reconcile(first, dict(binding, events=events)), [4, 0, 0, 0, 18])
 
     def test_wrong_scope_and_fabricated_layers_do_not_count(self):
         from recovery import reconcile

@@ -26,7 +26,11 @@ def split_history(result):
     def convert(row):
         if row["layer"] != "retained":
             return row
-        return {**row, "layer": SOURCES.get(row.get("kind"), "unverifiable")}
+        # Legacy context meant any visible reference, without a compact event binding.
+        if (result.get("epoch") and row.get("kind") == "delivery"
+                and isinstance(row.get("ref"), str) and re.fullmatch(r"[\w.:-]{1,160}", row["ref"])):
+            return {**row, "layer": "delivered"}
+        return {**row, "layer": "unverifiable"}
 
     return {**result, "recovery": inventory([convert(row) for row in old["files"]],
                                             [convert(row) for row in old.get("constraints", [])])}
@@ -83,6 +87,8 @@ def reconcile(result, packet):
         kind, ref = event["kind"], event.get("ref")
         if not isinstance(ref, str) or not re.fullmatch(r"[\w.:-]{1,160}", ref):
             raise ValueError("each source requires a short reference ID")
+        if kind != "read" and result["epoch"] <= 0:
+            continue
         if kind == "read" and event.get("success") is not True:
             continue
         paths, texts = event.get("paths", []), event.get("constraints", [])

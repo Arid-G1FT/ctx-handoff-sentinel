@@ -122,7 +122,7 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
     for path in result.get("missingFiles") or []:
         row = layers.get(path)
         source = (" " + recovery.LABELS[row["layer"]] if row else "")
-        if row and row.get("ref"):
+        if row and row.get("kind") and row.get("ref"):
             source += f"（{row['kind']} · {row['ref']}）"
         out.append(f"- `{path}`。会话证据已记录此路径，报告未说明改动与原因。{source}")
     if not reported_files and not actual:

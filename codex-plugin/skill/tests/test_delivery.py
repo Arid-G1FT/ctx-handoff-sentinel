@@ -93,7 +93,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(result["reportDigest"], live["reportDigest"])
         self.assertNotIn("private wording", json.dumps(state))
 
-    def compact_record(self, *, thread=None, response="resp_check"):
+    def compact_record(self, *, thread=None, response="resp_check", extra=""):
         self.hook("PostModelRequest", kind="foreground_compaction", status="completed",
                   response_id="resp_check", thread_id=self.sid, transcript_path=str(self.log))
         payload = {
@@ -108,6 +108,7 @@ class DeliveryTests(unittest.TestCase):
         }
         with self.log.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"type": "compacted", "payload": payload}) + "\n")
+            f.write(extra)
         self.compact()
 
     def test_compact_snapshot_and_post_compact_delivery_never_merge(self):
@@ -137,6 +138,35 @@ class DeliveryTests(unittest.TestCase):
 
     def test_retention_needs_no_later_delivery(self):
         self.compact_record()
+        self.assertEqual(self.save()["recovery"]["counts"],
+                         dict(recalled=4, retained=2, delivered=0, reread=0, unverifiable=16))
+
+    def test_ambiguous_compaction_cannot_prove_retention(self):
+        newer = json.dumps({"type": "compacted", "payload": {"compaction_response_id": "resp_next"}})
+        for epoch, tail in enumerate([newer + "\n", newer[:20]], 1):
+            self.report["epoch"] = epoch
+            self.compact_record(extra=tail)
+            self.assertEqual(self.save()["recovery"]["counts"]["retained"], 0)
+
+    def test_new_response_closes_previous_window_before_session_start(self):
+        self.compact_record()
+        self.hook("PostModelRequest", kind="foreground_compaction", status="completed",
+                  response_id="resp_new", thread_id=self.sid, transcript_path=str(self.log))
+        self.message(self.paths[8:10])
+        self.assertEqual(self.save()["recovery"]["counts"]["delivered"], 0)
+
+    def test_unannounced_compaction_stops_peer_delivery(self):
+        self.compact()
+        self.message(self.paths[4:6])
+        with self.log.open("a", encoding="utf8") as f:
+            f.write(json.dumps({"type": "compacted", "payload": {}}) + "\n")
+        self.message(self.paths[6:8])
+        self.assertEqual(self.save()["recovery"]["counts"]["delivered"], 2)
+
+    def test_oversized_delivery_does_not_erase_compact_evidence(self):
+        self.compact_record()
+        self.emit(type="message", role="assistant", text="x" * 524288)
+        self.message(self.paths[8:10])
         self.assertEqual(self.save()["recovery"]["counts"],
                          dict(recalled=4, retained=2, delivered=0, reread=0, unverifiable=16))
 

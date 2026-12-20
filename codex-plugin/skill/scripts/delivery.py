@@ -46,6 +46,8 @@ def compact_response(state, payload):
     if payload.get("kind") != "foreground_compaction":
         return
     state.pop("compactCursor", None)
+    if payload.get("status") == "completed":
+        state.pop("deliveryWindow", None)
     ref = payload.get("response_id")
     if (payload.get("status") == "completed" and payload.get("thread_id") == state["sessionId"]
             and isinstance(ref, str) and re.fullmatch(r"resp_[\w.-]{1,155}", ref)):
@@ -73,7 +75,7 @@ def cutoff(state):
         return None
     try:
         info = checked_path(state["sessionId"], window["file"]).stat()
-        if identity(info) == window["identity"] and 0 <= info.st_size - window["offset"] <= MAX_WINDOW:
+        if identity(info) == window["identity"] and info.st_size >= window["offset"]:
             return window, info.st_size
     except (OSError, RuntimeError, ValueError):
         pass
@@ -122,23 +124,24 @@ def retained(stream, state, window):
         return {}
     stream.seek(window["compactOffset"])
     ref = window["compactRef"]
-    for line in stream.read(window["offset"] - window["compactOffset"]).split(b"\n"):
-        if b'"compacted"' not in line or ref.encode() not in line:
-            continue
-        try:
-            event = json.loads(line)
-            payload = event["payload"]
-            if (event["type"] != "compacted" or payload["compaction_response_id"] != ref
-                    or payload["retained_context"]["message_retention"]["thread_id"] != state["sessionId"]):
-                continue
-            return {name: ("context", ref)
-                    for item in payload["replacement_history"]
-                    if item.get("type") == "message" and item.get("role") in ("user", "assistant")
-                    for part in item["content"] if part.get("type") in ("input_text", "output_text")
-                    for name in citations(part["text"])}
-        except (KeyError, AttributeError, TypeError, ValueError, RecursionError):
-            continue
-    return {}
+    size = window["offset"] - window["compactOffset"]
+    data = stream.read(size)
+    if len(data) != size or not data.endswith(b"\n"):
+        return {}
+    try:
+        # A missed hook can leave multiple compactions between the cursors.
+        events = [json.loads(line) for line in data.split(b"\n") if b'"compacted"' in line]
+        payload, = [event["payload"] for event in events if event["type"] == "compacted"]
+        if (payload["compaction_response_id"] != ref
+                or payload["retained_context"]["message_retention"]["thread_id"] != state["sessionId"]):
+            return {}
+        return {name: ("context", ref)
+                for item in payload["replacement_history"]
+                if item.get("type") == "message" and item.get("role") in ("user", "assistant")
+                for part in item["content"] if part.get("type") in ("input_text", "output_text")
+                for name in citations(part["text"])}
+    except (KeyError, AttributeError, TypeError, ValueError, RecursionError):
+        return {}
 
 
 def references(state, window, end):
@@ -147,6 +150,8 @@ def references(state, window, end):
         if identity(os.fstat(stream.fileno())) != window["identity"]:
             return {}
         refs = retained(stream, state, window)
+        if not 0 < end - window["offset"] <= MAX_WINDOW:
+            return refs
         stream.seek(window["offset"])
         data = stream.read(end - window["offset"])
     if len(data) != end - window["offset"] or not data.endswith(b"\n"):
@@ -155,6 +160,12 @@ def references(state, window, end):
         if (b"guard.py" in line and (b"--save-report" in line or b"--read-only" in line)
                 and (b'"custom_tool_call"' in line or b'"function_call"' in line)):
             break
+        if b'"compacted"' in line:
+            try:
+                if json.loads(line)["type"] == "compacted":
+                    break
+            except (KeyError, TypeError, ValueError, RecursionError):
+                break
         if b'"agent_message"' not in line and b"multi_agent.subagent_notification" not in line:
             continue
         try:
