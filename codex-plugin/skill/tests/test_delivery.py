@@ -100,10 +100,12 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(live["recovery"]["counts"], dict(unattributed=1, retained=0, delivered=7, reidentified=14, unverifiable=0))
         self.assertEqual(result["reportDigest"], live["reportDigest"])
         self.assertEqual(live["recovery"]["firstReport"], first)
-        self.assertEqual(live["recovery"]["contentReads"], dict(verified=0, unverified=22))
+        self.assertEqual(live["recovery"]["contentReads"], dict(
+            verified=0, unverified=22, full=0, partial=0, unknown=22,
+            lastOperation=dict(status="unread", ref="read", files=22)))
         self.assertEqual({r["kind"] for r in live["recovery"]["files"] if r["layer"] == "reidentified"}, {"path"})
         self.assertIn("路径重新识别 14", guard.render(live))
-        self.assertIn("完整正文回读已核验 0，未核验 22", sessions.display_status(state, state_dir=self.store))
+        self.assertIn("部分读取 0，完整读取 0，不可核验 22", sessions.display_status(state, state_dir=self.store))
         self.assertEqual(sessions.status(state, self.store)["lastAssessment"]["firstReport"], first)
         self.assertIn("主动回忆无法核验", sessions.display_status(state, state_dir=self.store))
         self.assertNotIn("private wording", json.dumps(state))

@@ -139,7 +139,7 @@ def prompt(session_id, reason, root, epoch, state_dir=None):
         "Report health separately from fileListStatus and the five file counts. "
         "Show first-report matches and their overlap with earlier references separately. Independent recall is unverified. "
         "Separate verified compact references from post-compact deliveries. Zero confirmed does not imply loss. "
-        "Git names only reidentify paths. Report verified full-text tool returns separately from retention. Use --reconcile only for remaining independently verified gaps. "
+        "Git names only reidentify paths. Separate the last observed operation (names only, partial, full or unknown) from verified partial/full returns per file. Missing evidence is unknown. Use --reconcile only for remaining independently verified gaps. "
         "Do not search chats, infer encrypted content, or backfill recall. "
         "If unassessed, say independent task evidence is missing. "
         "On red, identify the specific conflict or missing boundary. Do not infer context exhaustion. "
@@ -158,6 +158,8 @@ def handle(payload, state_dir=None):
     if not isinstance(session_id, str) or not isinstance(root, str):
         raise ValueError("Codex hook input must include session_id and cwd")
     tool_cwd = root
+    shell = event == "PostToolUse" and payload.get("tool_name") in ("Bash", "exec_command", "shell", "shell_command")
+    read = shell_writes.read_request(payload.get("tool_input"), tool_cwd) if shell else None
     command = None
     if event == "UserPromptSubmit" and isinstance(payload.get("prompt"), str):
         match = re.fullmatch(r"(?:/?guard|\$ctx-guard)(?:\s+(status|状态|show|check))?",
@@ -236,8 +238,11 @@ def handle(payload, state_dir=None):
                 tool = payload.get("tool_name")
                 response = payload.get("tool_response")
                 arguments = payload.get("tool_input")
-                shell = tool in ("Bash", "exec_command", "shell", "shell_command")
-                if shell:
+                if read:
+                    # A literal read needs no workspace refresh, even if its output is unusable.
+                    if not agent:
+                        recovery.observe_content(state, read, response, tool_id)
+                elif shell:
                     prompt_event = state.get("hookObservations", {}).get("UserPromptSubmit", {})
                     paths, uncertain = shell_writes.collect(arguments, response, tool_cwd,
                                                             since=prompt_event.get("at", state.get("createdAt")))
@@ -246,10 +251,11 @@ def handle(payload, state_dir=None):
                     paths = direct_writes(tool, arguments) if success else []
                     paths = [str(Path(tool_cwd) / path) for path in paths]
                     uncertain = success and not paths
-                sessions.refresh(state, paths, agent_id=agent, method="shell" if shell else "native",
-                                 uncertain=uncertain, inferred=shell and isinstance(response, str) and not response.strip())
-                if shell and not agent:
-                    recovery.observe_shell(state, arguments, response, tool_cwd, tool_id)
+                if not read:
+                    sessions.refresh(state, paths, agent_id=agent, method="shell" if shell else "native",
+                                     uncertain=uncertain, inferred=shell and isinstance(response, str) and not response.strip())
+                    if shell and not agent:
+                        recovery.observe_shell(state, arguments, response, tool_cwd, tool_id)
                 if tool_id:
                     state["seenTools"] = (state["seenTools"] + [tool_id])[-512:]
         elif event == "PostModelRequest":
@@ -282,7 +288,7 @@ def handle(payload, state_dir=None):
             root = state["root"]
         except sessions.SessionNotInitialized:
             state = None
-            if agent:
+            if agent or read:
                 return {}
             if event == "UserPromptSubmit" and command is None:
                 if not request:

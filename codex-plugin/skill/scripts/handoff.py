@@ -116,7 +116,11 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
         label = " " + recovery.LABELS[row["layer"]]
         if row.get("kind") and row.get("ref"):
             label += f"（{row['kind']} · {row['ref']}）"
-        return label + (f"。正文回执 {row['contentRef']}" if row.get("contentRef") else "。正文未核验")
+        if row.get("contentRef"):
+            return label + f"。完整读取 · 正文回执 {row['contentRef']}"
+        if part := row.get("partialRead"):
+            return label + f"。部分读取 第 {part['firstLine']}–{part['lastLine']} 行 · {part['ref']}"
+        return label + "。正文不可核验"
 
     actual_keys = {os.path.normcase(path) for path in actual or []}
     for entry in reported_files:

@@ -319,6 +319,95 @@ class LayerTests(unittest.TestCase):
                                tool_use_id=ref, **extra), self.store)
         return sessions.load("demo", self.root, self.store)["lastAssessment"]["result"]
 
+    def test_read_scope_git_then_first_line_then_full(self):
+        repo = self.prepare_listing()
+        path = self.paths[9]
+        (repo / path).write_bytes(b"first private line\r\nsecond private line\n")
+        names = self.git(repo, "diff", "--name-only")
+        git = self.post_listing(repo, "git diff --name-only", names, "names")
+        self.check(git, [1, 0, 7, 14, 0])
+        cmd = f"Get-Content -LiteralPath '{path}' -TotalCount 1"
+
+        def check(result, status, ref, partial, full, count=1):
+            layer = result["recovery"]
+            reads = layer["contentReads"]
+            self.assertEqual(reads["lastOperation"], dict(status=status, ref=ref, files=count))
+            self.assertEqual((reads["partial"], reads["full"], reads["unknown"]),
+                             (partial, full, 22 - partial - full))
+            self.assertEqual(layer["firstReport"], git["recovery"]["firstReport"])
+            self.assertEqual(result["reportDigest"], git["reportDigest"])
+            self.assertEqual(layer["counts"], git["recovery"]["counts"])
+            return next(r for r in layer["files"] if r["path"] == path)
+
+        self.assertEqual(check(git, "unread", "git-check:names", 0, 0, 22)["contentStatus"], "unknown")
+        self.assertIn("仅列名，未读正文 22", guard.render(git))
+        first = self.post_listing(repo, cmd, "first private line\r\n", "one")
+        row = check(first, "partial", "one", 1, 0)
+        self.assertEqual(row["contentStatus"], "partial")
+        self.assertEqual(row["partialRead"], dict(ref="one", firstLine=1, lastLine=1))
+        self.assertNotIn("contentRef", row)
+        self.assertIn("部分读取 1，完整读取 0，不可核验 21", guard.render(first))
+        self.assertIn("部分读取 第 1–1 行 · one", handoff.render(self.report, self.root, "now", first))
+        check(self.post_listing(repo, cmd, "first private line\n", "again"), "partial", "again", 1, 0)
+        raw = f"Get-Content -Raw -LiteralPath '{path}'"
+        check(self.post_listing(repo, raw, "first private line\n", "short"), "unknown", "short", 1, 0)
+        full = self.post_listing(repo, raw, "first private line\nsecond private line\n", "all")
+        row = check(full, "full", "all", 0, 1)
+        self.assertEqual(row["contentRef"], "all")
+        self.assertNotIn("partialRead", row)
+        check(self.post_listing(repo, cmd, "first private line\n", "later"), "partial", "later", 0, 1)
+        last = self.post_listing(repo, "git diff --name-only", names, "more")
+        self.assertEqual(check(last, "unread", "git-check:more", 0, 1, 22)["contentStatus"], "full")
+        self.assertNotIn("private line", json.dumps(sessions.load("demo", self.root, self.store)))
+
+    def test_read_scope_only_requested_lines_without_refresh_or_prefetch(self):
+        from unittest.mock import patch
+        repo = self.prepare_listing()
+        path = self.paths[2]
+        prefix = b"\xef\xbb\xbfalpha\r\nbeta\n"
+        (repo / path).write_bytes(prefix + b"untouched\n")
+        cmd = f"Get-Content -TotalCount 2 -LiteralPath '{path}' -Encoding utf8"
+        original = os.fdopen
+        offsets = []
+
+        def track(*args, **kwargs):
+            stream = original(*args, **kwargs)
+            self.assertFalse(hasattr(stream, "peek"))
+            old_close = stream.close
+
+            def close():
+                if not stream.closed:
+                    offsets.append(stream.tell())
+                old_close()
+            stream.close = close
+            return stream
+
+        with patch.object(sessions, "refresh", side_effect=AssertionError("unrelated scan")), \
+                patch("recovery.os.fdopen", side_effect=track):
+            result = self.post_listing(repo, cmd, dict(exit_code=0, stdout="alpha\nbeta\n"), "two")
+            self.post_listing(repo, cmd, dict(exit_code=0, stdout="alpha\n", truncated=True), "bad")
+        self.assertEqual(offsets, [len(prefix)])
+        row = next(r for r in result["recovery"]["files"] if r["path"] == path)
+        self.assertEqual(row["partialRead"]["lastLine"], 2)
+        self.assertEqual(row["layer"], "delivered")
+
+    def test_read_scope_rejects_ambiguous_and_incomplete_output(self):
+        repo = self.prepare_listing()
+        path = self.paths[9]
+        cmd = f"Get-Content -LiteralPath {path} -TotalCount 1"
+        (repo / path).write_bytes(b"alpha\nbeta\n")
+        for i, response in enumerate(["alpha\nbeta\n", "alp", "alpha\n\n", " alpha\n", "",
+                                      dict(exit_code=1, output="alpha\n"),
+                                      dict(exit_code=0, truncated=True, output="alpha\n"),
+                                      dict(exit_code=0, partial=True, output="alpha\n")]):
+            result = self.post_listing(repo, cmd, response, f"invalid{i}")
+            self.assertEqual(result["recovery"]["contentReads"]["unknown"], 22)
+        child = self.post_listing(repo, cmd, "alpha\n", "child", agent_id="child")
+        self.assertEqual(child["recovery"]["contentReads"]["unknown"], 22)
+        (repo / path).write_bytes(b"alpha")
+        result = self.post_listing(repo, cmd, "alpha\n", "eof")
+        self.assertEqual(result["recovery"]["contentReads"]["full"], 1)
+
     def test_content_requires_whole_file_output_and_preserves_first_report(self):
         repo = self.prepare_listing()
         out = self.git(repo, "diff", "--name-only")
@@ -332,10 +421,12 @@ class LayerTests(unittest.TestCase):
             self.assertEqual(row["contentRef"], f"read{i}")
         self.check(result, [1, 0, 7, 14, 0])
         self.assertEqual(result["recovery"]["firstReport"], first["recovery"]["firstReport"])
-        self.assertEqual(result["recovery"]["contentReads"], dict(verified=3, unverified=19))
+        self.assertEqual(result["recovery"]["contentReads"], dict(
+            verified=3, unverified=19, full=3, partial=0, unknown=19,
+            lastOperation=dict(status="full", ref="read9", files=1)))
         self.assertEqual(result["reportDigest"], first["reportDigest"])
         self.assertEqual(result["level"], first["level"])
-        self.assertIn("完整正文回读已核验 3，未核验 19", guard.render(result))
+        self.assertIn("部分读取 0，完整读取 3，不可核验 19", guard.render(result))
         self.assertIn("正文回执 read2", handoff.render(self.report, self.root, "now", result))
         self.assertNotIn("private body", json.dumps(sessions.load("demo", self.root, self.store)))
 
@@ -375,6 +466,9 @@ class LayerTests(unittest.TestCase):
         denied = self.post_listing(repo, f"cat -- {self.paths[9]}", "not authorized\n", "link")
         self.assertEqual(denied["recovery"]["contentReads"]["verified"], 0)
         path.unlink()
+        path.write_bytes(b"local\nmore\n")
+        first = self.post_listing(repo, f"head -n 1 -- {self.paths[9]}", "local\n", "head")
+        self.assertEqual(first["recovery"]["contentReads"]["partial"], 1)
         path.write_bytes(b"\xef\xbb\xbflocal\n")
         ok = self.post_listing(repo, f"cat -- {self.paths[9]}", "\ufefflocal\n", "literal")
         self.assertEqual(ok["recovery"]["contentReads"]["verified"], 1)
@@ -451,6 +545,13 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(live["recovery"]["contentReads"]["verified"], 1)
         old = copy.deepcopy(live)
         layers = old["recovery"]
+        layers["contentReads"] = dict(verified=1, unverified=21)
+        for row in layers["files"]:
+            row.pop("contentStatus", None)
+        frozen = copy.deepcopy(old)
+        self.assertEqual(recovery.split_history(old)["recovery"]["contentReads"],
+                         dict(verified=1, unverified=21, full=1, partial=0, unknown=21))
+        self.assertEqual(old, frozen)
         del layers["contentReads"]
         layers["counts"]["reread"] = layers["counts"].pop("reidentified")
         for row in layers["files"]:
@@ -460,7 +561,8 @@ class LayerTests(unittest.TestCase):
         frozen = copy.deepcopy(old)
         projected = recovery.split_history(old)
         self.check(projected, [1, 0, 7, 14, 0])
-        self.assertEqual(projected["recovery"]["contentReads"], dict(verified=0, unverified=22))
+        self.assertEqual(projected["recovery"]["contentReads"], dict(
+            verified=0, unverified=22, full=0, partial=0, unknown=22))
         self.assertEqual(old, frozen)
         packet = {k: old[k] for k in recovery.BINDING}
         packet["events"] = [dict(kind="read", ref="fake", paths=self.paths, success=True, contentRef="fake")]
@@ -468,6 +570,21 @@ class LayerTests(unittest.TestCase):
         packet["events"][0]["kind"] = "content"
         with self.assertRaises(ValueError):
             recovery.reconcile(live, packet)
+
+    def test_incomplete_listing_cannot_attest_path_or_operation(self):
+        repo = self.prepare_listing()
+        # A truncated .bak path can be indistinguishable from a shorter ledger name.
+        prefix = self.paths[9]
+        receipts = [dict(exit_code=0, stdout=prefix, **flag) for flag in (
+            dict(partial=True), dict(timed_out=True), dict(completed=False), dict(status="running"),
+            dict(has_more=True), dict(is_error=True), dict(cancelled=True), dict(error="invalid"))]
+        receipts.append("Process exited with code 0\nWarning: truncated output\nOutput:\n" + prefix)
+        good = self.post_listing(repo, f"Get-Content -Raw -LiteralPath {self.paths[2]}", "after\n", "previous")
+        for i, receipt in enumerate(receipts):
+            with self.subTest(index=i):
+                result = self.post_listing(repo, "git diff --name-only", receipt, f"unfinished{i}")
+                self.assertEqual(result["recovery"], good["recovery"])
+                self.check(result, [1, 0, 7, 0, 14])
 
     def test_codex_stdout_needs_independent_git_confirmation(self):
         repo = self.prepare_listing()
