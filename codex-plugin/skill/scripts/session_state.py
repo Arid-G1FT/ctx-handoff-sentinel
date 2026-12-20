@@ -15,7 +15,7 @@ import time
 import runtime_status
 from guard import FILE_LIST_LABEL, git_changed_files, normalize_path, recall_counts, run_git
 
-POLICY_VERSION = 5
+POLICY_VERSION = 6
 DB_TIMEOUT = 0.25
 PIN_KINDS = ("constraint", "critical", "objective", "progress", "decision")
 TASK_FACT_KINDS = ("objective", "progress", "decision")
@@ -242,12 +242,25 @@ def candidate_files(state):
                   if os.path.normcase(path) not in confirmed and any(item.get("inferred") for item in origins))
 
 
+def effective_pins(state):
+    source = state.get("phaseSource")
+    phase = state.get("phaseHistory", {}).get(source)
+    active, inactive = [], list(state.get("replacedPins", []))
+    for item in state["pins"]:
+        if phase and item.get("phase") and item["phase"] != phase and item.get("kind") != "critical":
+            inactive.append(dict(item, reason="phase"))
+        else:
+            active.append(item)
+    return active, {"phase": phase, "source": source, "inactive": inactive}
+
+
 def evidence(session_id, root, state_dir=None, *, read_only=False):
     def snapshot(state):
+        pins, scope = effective_pins(state)
         return {
             "sessionId": session_id, "root": state["root"], "actualFiles": state["files"],
             "candidateFiles": candidate_files(state),
-            "pins": state["pins"], "complete": state["complete"],
+            "pins": pins, "constraintState": scope, "complete": state["complete"],
             "label": ("partial attributed writes (shared workspace; Git attribution unavailable)" if state.get("shared")
                       else "session ledger (Git-visible and observed native writes; ignored shell writes not covered)"),
             "revision": state["revision"], "recallRevision": state.get("recallRevision", 0),
@@ -274,6 +287,13 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
         revision = state["revision"]
         recall_revision = state.get("recallRevision", 0)
         file_revision = state.get("fileRevision", 0)
+        last = state.get("lastAssessment")
+        if (last and not state["pending"] and last["epoch"] == state["epoch"]
+                and last.get("recallRevision") == recall_revision and last["policyVersion"] == POLICY_VERSION
+                and last["result"].get("reportDigest")):
+            if result.get("reportDigest") != last["result"]["reportDigest"]:
+                raise ValueError("recall already saved; use --reconcile for new evidence or request guard check")
+            return last["result"]
         if evidence_revision is not None and evidence_revision != revision:
             checked_recall = result.get("recallRevision")
             checked_epoch = result.get("epoch")
@@ -292,14 +312,17 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
         state["pending"] = None
         state.pop("recallPromptCount", None)
         state["deferUntilPrompt"] = False
-    mutate(session_id, root, save, state_dir)
+        return result
+    return mutate(session_id, root, save, state_dir)
 
 
 def begin_task(state):
     # A switch must also work when the new objective is too sensitive to store.
-    active = state["pins"]
-    state.setdefault("archivedPins", []).extend(p for p in active if p.get("kind") != "critical")
-    state["pins"] = [p for p in active if p.get("kind") == "critical"]
+    state.pop("phaseSource", None)
+    for key in ("pins", "replacedPins"):
+        items = state.get(key, [])
+        state.setdefault("archivedPins", []).extend(p for p in items if p.get("kind") != "critical")
+        state[key] = [p for p in items if p.get("kind") == "critical"]
     state.setdefault("archivedAudits", []).append({
         key: state.get(key) for key in ("files", "fileSources", "complete", "uncertainWrites")
     })
@@ -311,7 +334,31 @@ def begin_task(state):
     advance_revision(state)
 
 
-def add_pin(state, text, source, *, kind="constraint", new_task=False):
+def user_reference(source):
+    # Validate the caller's reference format; this does not authenticate a message.
+    if not re.fullmatch(r"(?:(?:user|用户):|Sentinel_)[\w.-]+", source):
+        raise ValueError("use a stable user message reference: user:<id>, 用户:<id> or Sentinel_<id>")
+    return source.split(":", 1)[-1]
+
+
+def set_phase(state, phase, source, *, confirmed=False):
+    phase, source = phase.strip(), source.strip()
+    if not phase or not source or confirmed is not True:
+        raise ValueError("phase requires --phase, a user --source and --confirmed")
+    # Treat each user confirmation as a single event, including across task switches.
+    ref = user_reference(source)
+    history = state.setdefault("phaseHistory", {})
+    if state.get("phaseSource") == source and history[source] == phase:
+        return
+    if any(user_reference(previous) == ref for previous in history):
+        raise ValueError("stale or conflicting phase confirmation")
+    history[source] = phase
+    state["phaseSource"] = source
+    advance_revision(state)
+
+
+def add_pin(state, text, source, *, kind="constraint", new_task=False, phase=None,
+            rule_id=None, version=None, replaces=None, confirmed=False):
     if not text.strip() or not source.strip():
         raise ValueError("pin text and its source are required")
     if kind not in PIN_KINDS:
@@ -321,11 +368,39 @@ def add_pin(state, text, source, *, kind="constraint", new_task=False):
     value = {"text": text.strip(), "source": source.strip()}
     if kind != "constraint":
         value["kind"] = kind
+    if phase is not None:
+        if not phase.strip():
+            raise ValueError("--phase cannot be blank")
+        value["phase"] = phase.strip()
+    if rule_id is not None or version is not None or replaces is not None:
+        if not rule_id or not rule_id.strip() or type(version) is not int or version < 1:
+            raise ValueError("a versioned rule requires --rule-id and a positive integer --version")
+        value.update(ruleId=rule_id.strip(), version=version)
+    if phase is not None or rule_id is not None:
+        if kind in TASK_FACT_KINDS:
+            raise ValueError("phase and version apply only to constraint and critical pins")
+        ref = user_reference(value["source"])
+        if any((p.get("phase") or p.get("ruleId")) and p.get("ruleId") == value.get("ruleId")
+               and user_reference(p["source"]) == ref
+               for group in ("archivedPins", "replacedPins") for p in state.get(group, [])):
+            raise ValueError("stale pin source")
     if new_task:
         begin_task(state)
     active = state["pins"]
     if value in active:
         return
+    if rule_id is not None:
+        old = next((p for p in active if p.get("ruleId") == value["ruleId"]), None)
+        if old:
+            if (type(replaces) is not int or replaces != old["version"] or version <= replaces
+                    or confirmed is not True or ref == user_reference(old["source"])
+                    or old.get("kind") != value.get("kind")):
+                raise ValueError("replacement requires the same kind, current --replaces, newer --version, "
+                                 "a new user --source and --confirmed")
+            state.setdefault("replacedPins", []).append(dict(old, reason="replaced", replacedBy=version))
+            active.remove(old)
+        elif replaces is not None:
+            raise ValueError("no current rule to replace")
     archived = []
     if kind in ("objective", "progress"):
         archived = [item for item in active if item.get("kind") == kind]
@@ -336,9 +411,9 @@ def add_pin(state, text, source, *, kind="constraint", new_task=False):
     advance_revision(state)
 
 
-def pin(session_id, root, text, source, state_dir=None, *, kind="constraint", new_task=False):
+def pin(session_id, root, text, source, state_dir=None, **options):
     def add(state):
-        add_pin(state, text, source, kind=kind, new_task=new_task)
+        add_pin(state, text, source, **options)
     mutate(session_id, root, add, state_dir)
 
 
@@ -373,12 +448,18 @@ def status(state, state_dir=None, *, live=False):
         saved = last["result"]
         summary = {"level": saved["level"], "current": current, "policyVersion": last.get("policyVersion"),
                    **{k: last[k] for k in ("revision", "epoch", "at")}}
+        recovery = saved.get("recovery")
+        if recovery and "counts" in recovery:
+            summary["recoveryCounts"] = recovery["counts"]
         if "fileListStatus" in saved:
             summary.update(recall_counts(saved), fileListStatus=saved["fileListStatus"],
                            evidenceStatus=saved["evidenceStatus"],
                            fileAuditCurrent=same_policy and last.get("fileRevision") == state.get("fileRevision", 0))
         result["lastAssessment"] = summary
-    facts = [p["kind"] for p in state["pins"] if p.get("kind") in TASK_FACT_KINDS]
+    pins, scope = effective_pins(state)
+    facts = [p["kind"] for p in pins if p.get("kind") in TASK_FACT_KINDS]
+    result["constraintState"] = {"phase": scope["phase"], "active": len(pins) - len(facts),
+                                 "inactive": len(scope["inactive"])}
     origins = state.get("fileSources", {}).values()
     last_audit = result["lastAssessment"] or {}
     gaps = []
@@ -396,7 +477,7 @@ def status(state, state_dir=None, *, live=False):
     result["evidenceIntegrity"] = {
         "status": "partial" if gaps else "covered", "gaps": gaps,
         "requests": len(state.get("taskRequests", [])), "taskFacts": len(facts),
-        "constraints": len(state["pins"]) - len(facts), "files": len(state["files"]),
+        "constraints": len(pins) - len(facts), "files": len(state["files"]),
         "childFiles": sum(any(item["agentId"] and not item.get("inferred") for item in items) for items in origins),
         "shellFiles": sum(any(item["method"] == "shell" and not item.get("inferred") for item in items) for items in origins),
         "inferredShellFiles": len(candidates),
@@ -433,6 +514,11 @@ def display_status(state, detailed=False, state_dir=None, *, live=False):
     if last and "fileAuditCurrent" in last:
         audit = "上次文件核对基于当前账本" if last["fileAuditCurrent"] else "历史文件核对"
         lines[-1] += " · " + audit
+    scope = info["constraintState"]
+    lines.append(f"阶段 · {scope['phase'] or '未确认'} · 现行约束 {scope['active']} · 不生效 {scope['inactive']}")
+    if last and "recoveryCounts" in last:
+        lines.append("上次核对 · 主动回忆 {recalled} · 上下文保留 {retained} · 重新读取恢复 {reread} · "
+                     "不可核验 {unverifiable}".format(**last["recoveryCounts"]))
     if detailed:
         runtime = info["runtime"]
         def stamp(key):
@@ -463,25 +549,37 @@ def main():
     from guard import _utf8_stdio
     _utf8_stdio()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("init", "pin", "status", "show"))
+    parser.add_argument("action", choices=("init", "pin", "phase", "status", "show"))
     parser.add_argument("--session", required=True)
     parser.add_argument("--root", default=".")
     parser.add_argument("--state-dir")
     parser.add_argument("--text")
     parser.add_argument("--source")
     parser.add_argument("--kind", choices=PIN_KINDS, default="constraint")
+    parser.add_argument("--phase", help="applicable phase for a pin, or current phase for the phase action")
+    parser.add_argument("--rule-id")
+    parser.add_argument("--version", type=int)
+    parser.add_argument("--replaces", type=int, help="expected current version of the rule")
+    parser.add_argument("--confirmed", action="store_true", help="user explicitly confirmed this change")
     parser.add_argument("--new-task", action="store_true", help="start a new task after the user explicitly switches tasks")
     parser.add_argument("--best-effort", action="store_true", help="skip unavailable storage without requesting access")
     args = parser.parse_args()
     if args.new_task and args.action != "pin":
         parser.error("--new-task requires pin --kind objective")
+    if args.action != "pin" and any(x is not None for x in (args.rule_id, args.version, args.replaces)):
+        parser.error("--rule-id, --version and --replaces require pin")
     try:
         if args.action == "init":
             # Manual initialization cannot assert that earlier work was observed.
             mutate(args.session, args.root, lambda state: None, args.state_dir)
         elif args.action == "pin":
             pin(args.session, args.root, args.text or "", args.source or "", args.state_dir,
-                kind=args.kind, new_task=args.new_task)
+                kind=args.kind, new_task=args.new_task, phase=args.phase, rule_id=args.rule_id,
+                version=args.version, replaces=args.replaces, confirmed=args.confirmed)
+        elif args.action == "phase":
+            def change(state):
+                set_phase(state, args.phase or "", args.source or "", confirmed=args.confirmed)
+            mutate(args.session, args.root, change, args.state_dir)
         state = load(args.session, args.root, args.state_dir)
         if args.action == "show":
             print(display_status(state, detailed=True, state_dir=args.state_dir))

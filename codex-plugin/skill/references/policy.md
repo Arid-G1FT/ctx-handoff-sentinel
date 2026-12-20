@@ -25,6 +25,18 @@ Verification resolves executable entries and simple direct Python, Node and Powe
 
 ## Independent file audit
 
+The first report is preserved. Each observed path has one strongest source, in priority order: recalled, retained, reread or unverifiable. Retained references distinguish host context from messages delivered after compression but before reporting. Neither proves what was in an encrypted summary. A reread proves a path reference only. Counts do not certify file contents, completeness, authorization or testing.
+
+For a saved check, send a separate packet to guard.py using the original session, root, state directory, epoch and `--reconcile -`. The caller must check source identity, scope and ordering. Supply the evidenceRevision and reportDigest printed with the original gap report. Example with placeholder bindings:
+
+```json
+{"sessionId":"SESSION","epoch":1,"evidenceRevision":7,"reportDigest":"DIGEST","events":[{"kind":"context","ref":"window-1","paths":["src/a.py"]},{"kind":"delivery","ref":"review-17","paths":["src/b.py"]},{"kind":"read","ref":"git-27","success":true,"paths":["src/c.py"]}]}
+```
+
+Use exact ledger paths, including absolute paths outside the chat root. Events may also list verbatim constraint texts in a constraints array. Include ruleId and version for each versioned rule, one rule per event. The local caller supplies references, and the adapter cannot authenticate their content. Never attach a later lookup as a pre-report reference. No raw conversations, shell bodies or file contents are needed. Only matched references are saved. Without a receipt leave the item unverifiable. A successful single git diff --name-only in the chat's own Git root can supply read evidence through PostToolUse. Ambiguous commands require a separate checked receipt.
+
+Reconciliation changes the live recovery view only. A changed task, revision or epoch requires its own check. Add `--report SAVED_REPORT` for a read-only preview against that original pair, without modifying the live view. The saved assessment remains the historical first report. Source IDs and explicit confirmation are caller attestations. Version replacements keep both sources and the old rule. No report can set the effective phase or change a pin.
+
 Use absolute paths for writes outside the chat root. For a ledger of absolute paths in a single local Git worktree the checker can align a relative entry to that tree when the entire relative path agrees and there is no conflicting file at the chat root. This alignment never expands the spot-check read boundary or changes the recorded coverage.
 
 The Hook limits automatic Git scans and dirty-file digests to the workspace. It attributes successful native writes and recognizable literal shell targets to the root task, retaining the child agent identifier when supplied. Outside the workspace these events supply path evidence only. Ambiguous writes can leave the audit partial. A shared worktree cannot prove which chat made a Git change. Switching tasks starts a fresh file baseline. File lists and command bodies never supply task goals.

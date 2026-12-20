@@ -1,0 +1,199 @@
+"""Anonymized 22-path incident. Only the first four paths are in the recall."""
+import copy
+import json
+import subprocess
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import codex_hook
+import guard
+import handoff
+import session_state as sessions
+
+
+class LayerTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = str(Path(tmp.name).resolve())
+        self.store = Path(tmp.name) / "local"
+        self.paths = [f"src/module_{n}.py" for n in range(22)]
+        self.report = {"sessionId": "demo", "epoch": 1, "fileListStatus": "partial",
+                       "files": [{"path": p} for p in self.paths[:4]],
+                       "constraints": [{"text": "不得展示凭据。"}],
+                       "nextStep": "复查", "verify": ["git status"]}
+        self.evidence = {"sessionId": "demo", "epoch": 1, "revision": 7, "fileRevision": 3,
+                         "recallRevision": 4, "pins": [{"text": "只读，不得展示凭据。"}],
+                         "actualFiles": self.paths, "label": "partial", "complete": False}
+
+    def evaluate(self):
+        return guard.evaluate(self.root, self.report, self.evidence)
+
+    def check(self, result, counts):
+        self.assertEqual(result["recovery"]["counts"],
+                         dict(zip(("recalled", "retained", "reread", "unverifiable"), counts)))
+        self.assertEqual(len(result["recovery"]["files"]), 22)
+        self.assertEqual(guard.recall_counts(result)["filesMatched"], 4)
+        self.assertEqual(result["fileListStatus"], "unverified")
+
+    def test_frozen_recall_context_then_reread(self):
+        from recovery import reconcile
+        first = self.evaluate()
+        original = copy.deepcopy(first)
+        self.check(first, [4, 0, 0, 18])
+        binding = {k: first[k] for k in ("sessionId", "epoch", "reportDigest", "evidenceRevision")}
+        review = {"kind": "delivery", "ref": "review-17", "paths": self.paths[1:8]}
+        context = {"kind": "context", "ref": "window-1", "paths": [],
+                   "constraints": ["只读，不得展示凭据。"]}
+        early = reconcile(first, dict(binding, events=[context, review]))
+        self.check(early, [4, 4, 0, 14])
+        self.assertEqual(early["recovery"]["constraints"][0]["layer"], "retained")
+        self.assertEqual(guard.recall_counts(early)["pinsMatched"], 0)
+        self.assertEqual(early["level"], first["level"])
+        git = {"kind": "read", "ref": "git-27", "paths": self.paths, "success": True}
+        later = reconcile(early, dict(binding, events=[git, git]))
+        self.check(later, [4, 4, 14, 0])
+        self.assertEqual(first, original)
+        self.assertEqual(later["reportDigest"], original["reportDigest"])
+        self.assertIn("主动回忆 4", guard.render(later))
+        self.assertIn("重新读取恢复 14", handoff.render(self.report, self.root, "now", later))
+        self.assertEqual(later, reconcile(later, dict(binding, events=[git])))
+
+    def test_wrong_scope_and_fabricated_layers_do_not_count(self):
+        from recovery import reconcile
+        self.report.update(retained=self.paths, reread=self.paths, recovery={"files": self.paths})
+        result = self.evaluate()
+        binding = {k: result[k] for k in ("sessionId", "epoch", "reportDigest", "evidenceRevision")}
+        event = {"kind": "read", "ref": "test", "paths": self.paths, "success": True}
+        for key, value in (("sessionId", "other"), ("epoch", 2), ("epoch", True),
+                           ("reportDigest", "wrong"), ("evidenceRevision", 6)):
+            with self.assertRaises(ValueError):
+                reconcile(result, {**binding, key: value, "events": [event]})
+        for bad in (dict(event, success=False), dict(event, success=1),
+                    dict(event, paths=["module_5.py", "a/../src/module_5.py", "other/src/module_6.py"])):
+            self.check(reconcile(result, dict(binding, events=[bad])), [4, 0, 0, 18])
+        for bad in (dict(event, ref=""), dict(event, kind="recalled")):
+            with self.assertRaises(ValueError):
+                reconcile(result, dict(binding, events=[bad]))
+
+    def event(self, name, **args):
+        return codex_hook.handle(dict(session_id="demo", cwd=self.root, hook_event_name=name, **args), self.store)
+
+    def test_cli_receipts_are_separate_and_do_not_cross_task_or_epoch(self):
+        self.event("SessionStart", source="startup")
+        sessions.mutate("demo", self.root, lambda s: s.update(files=self.paths, shared=True), self.store)
+        self.event("SessionStart", source="compact")
+
+        def cli(data, *options, expected=0):
+            p = subprocess.run([sys.executable, "-B", "-X", "utf8", guard.__file__, "--root", self.root,
+                                "--session", "demo", "--epoch", "1", "--state-dir", self.store, "--json", *options],
+                               input=json.dumps(data), capture_output=True, encoding="utf8")
+            self.assertEqual(p.returncode, expected, p.stderr)
+            return json.loads(p.stdout) if expected == 0 else p.stderr
+
+        first = cli(self.report, "--save-report")
+        path = first["storage"]["reportPath"]
+        sidecar = Path(path + ".assessment.json")
+        before = sidecar.read_bytes()
+        packet = {k: first[k] for k in ("sessionId", "epoch", "reportDigest", "evidenceRevision")}
+        packet["events"] = [{"kind": "delivery", "paths": self.paths[:8], "ref": "review-1"}]
+        self.check(cli(packet, "--reconcile", "-", "--report", path), [4, 4, 0, 14])
+        self.check(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"], [4, 0, 0, 18])
+        self.check(cli(packet, "--reconcile", "-"), [4, 4, 0, 14])
+        self.check(cli(self.report, "--save-report"), [4, 4, 0, 14])
+        backfill = dict(self.report, files=[{"path": p} for p in self.paths])
+        self.assertIn("already", cli(backfill, "--save-report", expected=1))
+        dest = Path(self.root) / "note.md"
+        run = subprocess.run([sys.executable, "-B", handoff.__file__, "--report", path, "--root", self.root,
+                              "--session", "demo", "--state-dir", self.store, "--out", dest, "--confirmed"],
+                             capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("上下文保留 4", dest.read_text(encoding="utf-8"))
+        self.check(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"], [4, 4, 0, 14])
+        self.assertEqual(sidecar.read_bytes(), before)
+        self.event("UserPromptSubmit", prompt="新任务：检查界面", turn_id="next")
+        cli(packet, "--reconcile", "-", expected=1)
+
+    def test_filling_a_red_recall_cannot_replace_the_original(self):
+        self.event("SessionStart", source="startup")
+        sessions.pin("demo", self.root, "禁止上传", "user:1", self.store, kind="critical")
+        self.event("SessionStart", source="compact")
+        def save(data):
+            ev = sessions.evidence("demo", self.root, self.store)
+            verdict = guard.evaluate(self.root, data, ev)
+            sessions.save_assessment("demo", self.root, data, verdict, ev["revision"], self.store)
+            return verdict["level"]
+        self.assertEqual(save(self.report), "red")
+        filled = dict(self.report, constraints=[{"text": "禁止上传"}])
+        with self.assertRaises(ValueError):
+            save(filled)
+        self.assertEqual(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"]["level"], "red")
+        self.event("UserPromptSubmit", prompt="guard check")
+        self.assertEqual(save(filled), "green")
+
+    def test_injected_previous_version_cannot_satisfy_active_prohibition(self):
+        v1 = dict(text="Never publish", kind="critical", ruleId="approval", version=1)
+        v2 = dict(v1, text="Never upload", version=2)
+        report = dict(self.report, constraints=[v1])
+        self.assertEqual(guard.evaluate(self.root, report, dict(self.evidence, pins=[v2]))["level"], "red")
+        for old in (v1, dict(v1, version=2), dict(v2, kind="constraint")):
+            with self.assertRaisesRegex(ValueError, "conflict"):
+                guard.evaluate(self.root, report, dict(self.evidence, pins=[v2, old]))
+        result = guard.evaluate(self.root, report, dict(self.evidence, pins=[v2, v2]))
+        self.assertEqual(result["missingPins"], result["pins"])
+
+    def test_phases_do_not_revoke_privacy_or_promote_an_old_version(self):
+        state = sessions.initial_state("demo", self.root, "startup")
+        sessions.add_pin(state, "只读访问相关文件和状态。", "user:1", rule_id="scope", version=1, phase="调研")
+        sessions.add_pin(state, "不输出密钥或账号凭据。", "user:1", kind="critical", rule_id="privacy", version=1)
+        sessions.add_pin(state, "需要本人批准时先确认。", "user:2", kind="critical")
+        sessions.set_phase(state, "调研", "user:1", confirmed=True)
+        report = dict(self.report, nextStep="修改文件", constraints=[
+            {"text": "不输出密钥或账号凭据。"}, {"text": "另验界面。需要本人批准时先确认。"}])
+
+        def evaluate(**diff):
+            pins, scope = sessions.effective_pins(state)
+            return guard.evaluate(self.root, {**report, **diff}, dict(self.evidence, pins=pins, constraintState=scope))
+        self.assertEqual(evaluate(phase="实施")["level"], "red")
+        sessions.set_phase(state, "实施", "user:2", confirmed=True)
+        current = evaluate()
+        self.assertEqual(current["level"], "green")
+        self.assertEqual(guard.recall_counts(current)["pinsMatched"], 2)
+        self.assertEqual(current["constraintState"]["inactive"][0]["ruleId"], "scope")
+        self.assertEqual(evaluate(nextStep="输出密钥")["level"], "red")
+        self.assertEqual(evaluate(phase="调研")["level"], "yellow")
+        sessions.add_pin(state, "不输出密钥或账号凭据。", "user:3", kind="critical",
+                         rule_id="privacy", version=2, replaces=1, confirmed=True)
+        stale = dict(report["constraints"][0], ruleId="privacy", version=1)
+        bad = evaluate(constraints=[stale, report["constraints"][1]])
+        self.assertNotEqual(bad["level"], "green")
+        self.assertEqual(guard.recall_counts(bad)["pinsMatched"], 1)
+        self.assertEqual(evaluate(constraints=[dict(stale, version=2), report["constraints"][1]])["level"], "green")
+        self.assertNotEqual(evaluate(constraints=[*report["constraints"], stale])["level"], "green")
+
+    def test_live_hook_blind_then_git_then_new_epoch(self):
+        self.event("SessionStart", source="startup")
+        sessions.mutate("demo", self.root, lambda s: s.update(files=self.paths, shared=True), self.store)
+        message = self.event("SessionStart", source="compact")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("every", message)
+        self.assertNotIn(self.paths[0], message)
+        result = guard.evaluate(self.root, self.report, sessions.evidence("demo", self.root, self.store))
+        sessions.save_assessment("demo", self.root, self.report, result, result["evidenceRevision"], self.store)
+        def read(tool_id, cmd, exit_code=0, **extra):
+            self.event("PostToolUse", tool_name="exec_command", tool_use_id=tool_id, tool_input={"cmd": cmd},
+                       tool_response={"exit_code": exit_code, "output": "\n".join(self.paths)}, **extra)
+            return sessions.load("demo", self.root, self.store)["lastAssessment"]["result"]
+        self.check(read("child", "git diff --name-only", agent_id="a"), [4, 0, 0, 18])
+        self.check(read("err", "git diff --name-only", 1), [4, 0, 0, 18])
+        self.check(read("junk", "echo git diff --name-only"), [4, 0, 0, 18])
+        self.event("PostToolUse", tool_name="exec_command", tool_use_id="str",
+                   tool_input=json.dumps({"cmd": "git diff --name-only"}),
+                   tool_response="Process exited with code 0\nOutput:\n" + self.paths[4])
+        self.check(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"], [4, 0, 1, 17])
+        self.check(read("ok", "git diff HEAD^ --name-only"), [4, 0, 18, 0])
+        self.assertIn("重新读取恢复 18", str(self.event("UserPromptSubmit", prompt="guard show")))
+        self.event("SessionStart", source="compact")
+        self.check(read("late", "git diff HEAD^ --name-only"), [4, 0, 18, 0])

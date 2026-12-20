@@ -283,6 +283,32 @@ def _analyze(command):
     return [], known_write
 
 
+def diff_listing(arguments, response, cwd):
+    """Return only paths in an explicitly successful single Git listing."""
+    arguments = _decode(arguments)
+    if not isinstance(arguments, dict):
+        return None
+    cmd = arguments.get("cmd") or arguments.get("command")
+    if not isinstance(cmd, str) or not re.fullmatch(r"git diff (?:HEAD\^? )?--name-only(?: HEAD\^?)?", cmd.strip()):
+        return None
+    response = _decode(response)
+    if not _succeeded(response):
+        return None
+    if isinstance(response, dict):
+        if response.get("session_id") or response.get("truncated"):
+            return None
+        output = response.get("output") or response.get("stdout")
+    else:
+        output = response[_RESULT.match(response).end():]
+        if "Output:\n" not in output.replace("\r\n", "\n"):
+            return None
+        output = output.replace("\r\n", "\n").split("Output:\n", 1)[1]
+    base = arguments.get("workdir") or arguments.get("cwd") or cwd
+    if isinstance(output, str) and isinstance(base, str) and os.path.isabs(base):
+        return os.path.normcase(os.path.normpath(base)), output.splitlines()
+    return None
+
+
 def collect(arguments, response, cwd, *, since=None):
     """Return existing literal targets and whether some shell evidence is unresolved."""
     if isinstance(arguments, str) and len(arguments) > 2 * _MAX_COMMAND:

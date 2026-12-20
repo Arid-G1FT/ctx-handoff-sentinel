@@ -9,6 +9,7 @@ import json
 import os
 import sqlite3
 import sys
+import recovery
 from itertools import count
 
 from guard import (
@@ -55,7 +56,14 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
     ]
     for pin in pins:
         label = "关键约束" if pin.get("kind") == "critical" else "固定约束"
+        if pin.get("version"):
+            label += f" {pin['ruleId']} v{pin['version']}"
         out.append(f"- {label}：{pin['text']}（来源：{pin['source']}）")
+    scope = result.get("constraintState") or {}
+    if scope.get("phase"):
+        out.append(f"- 当前阶段 {scope['phase']}（依据 {scope['source']}）")
+    for rule in scope.get("inactive", []):
+        out.append(f"- 非现行约束（{rule['reason']}）{rule['text']}（来源 {rule['source']}）")
     for entry in items(report.get("constraints")):
         if isinstance(entry, dict) and entry.get("text"):
             flag = "" if entry.get("certain", True) else "（不确定）"
@@ -95,6 +103,10 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
     out.extend(["", "## 4. 已改文件清单", ""])
     if "taskFacts" in result:
         out.append("文件清单仅供独立审计，不参与健康判定。")
+    layers = {row["path"]: row for row in result.get("recovery", {}).get("files", [])}
+    if layers:
+        out.append("补核来源为当前会话。" if result.get("liveRecovery") else "仅显示保存时的历史快照。")
+        out.append(recovery.summary(result) + "。重新读取仅核对路径。")
     actual_keys = {os.path.normcase(path) for path in actual or []}
     for entry in reported_files:
         path = entry.get("path")
@@ -107,7 +119,11 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
         reason = entry.get("reason") or "原因未说明"
         out.append(f"- `{path}`。{change}。{reason}。{status}，改动细节为自述。")
     for path in result.get("missingFiles") or []:
-        out.append(f"- `{path}`。会话证据已记录此路径，报告未说明改动与原因。")
+        row = layers.get(path)
+        source = (" " + recovery.LABELS[row["layer"]] if row else "")
+        if row and row.get("ref"):
+            source += f"（{row['kind']} · {row['ref']}）"
+        out.append(f"- `{path}`。会话证据已记录此路径，报告未说明改动与原因。{source}")
     if not reported_files and not actual:
         out.append("- （无会话改动记录）")
 
@@ -197,6 +213,12 @@ def main(argv: list[str] | None = None) -> int:
         saved = args.assessment or assessment_path(args.report)
         if saved is not None and (args.assessment or os.path.exists(saved)):
             verdict = read_assessment(saved, root, report)
+            if args.session and verdict.get("recovery"):
+                from session_state import load
+                live = recovery.current(load(args.session, root, args.state_dir))
+                if not live or any(live.get(k) != verdict.get(k) for k in recovery.BINDING):
+                    raise ValueError("no matching current check; omit --session for the saved snapshot only")
+                verdict.update(recovery=live["recovery"], liveRecovery=True)
         else:
             evidence = load_evidence(root, args, include_workspace=False)
             verdict = evaluate(root, report, evidence)
