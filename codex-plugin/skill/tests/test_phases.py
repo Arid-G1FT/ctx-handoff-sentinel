@@ -146,7 +146,7 @@ class PhaseTests(unittest.TestCase):
         self.assertEqual(last["policyVersion"], 6)
         self.assertEqual(last["recoveryCounts"]["legacyMixed"], 2)
         self.assertNotIn("retained", last["recoveryCounts"])
-        self.assertEqual(last["contentReads"], dict(verified=0, unverified=10))
+        self.assertEqual(last["contentReads"], dict(verified=0, unverified=10, full=0, partial=0, unknown=10))
         self.assertIsNone(self.evidence()["constraintState"]["phase"])
         shown = sessions.display_status(state, state_dir=self.store)
         for label in ("首报匹配 1", "主动回忆无法核验", "旧版来源未区分 2", "路径重新识别 3", "不可核验 4"):

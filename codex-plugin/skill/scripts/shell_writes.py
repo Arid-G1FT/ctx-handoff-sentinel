@@ -283,8 +283,8 @@ def _analyze(command):
     return [], known_write
 
 
-def full_read(arguments, response, cwd):
-    """Recognize one literal full-file request. Its output still needs an exact local check."""
+def read_request(arguments, cwd):
+    """Recognize a single literal full or leading-lines read, independent of its success."""
     args = _decode(arguments)
     if not isinstance(args, dict):
         return None
@@ -293,18 +293,29 @@ def full_read(arguments, response, cwd):
     if not isinstance(cmd, str) or len(cmd) > 4096 or not isinstance(base, str) or not os.path.isabs(base):
         return None
     operand = r"""('[^'\r\n]+'|"[^"\r\n]+"|[\w./\\:-]+)"""
-    ps = re.fullmatch(r"Get-Content +(?:(-Raw) +)?-LiteralPath +" + operand +
-                      r"(?: +(-Raw))?(?: +-Encoding +utf8)?", cmd.strip(), re.I)
+    mode = r"(-Raw|-(?:TotalCount|Head|First) +[1-9][0-9]{0,4})"
+    ps = re.fullmatch(r"Get-Content +(?:" + mode + r" +)?-LiteralPath +" + operand +
+                      r"(?: +" + mode + r")?(?: +-Encoding +utf8)?", cmd.strip(), re.I)
+    lines = None
     if ps and bool(ps[1]) != bool(ps[3]):
         raw = ps[2]
+        option = ps[1] or ps[3]
+        if option.casefold() != "-raw":
+            lines = int(option.split()[-1])
     elif os.name != "nt" and (cat := re.fullmatch(r"cat +(?:-- +)?" + operand, cmd.strip())):
         raw = cat[1]
+    elif os.name != "nt" and (head := re.fullmatch(r"head +-n +([1-9][0-9]{0,4}) +(?:-- +)?" + operand, cmd.strip())):
+        raw, lines = head[2], int(head[1])
     else:
         return None
     name = _literal(raw)
     if (not name or name.startswith(("-", "//", "\\")) or ".." in Path(name).parts
             or not re.fullmatch(r"[\w./\\: -]+", name)):
         return None
+    return Path(base) / name, bool(ps), lines
+
+
+def read_output(response):
     if isinstance(response, dict):
         if (not _succeeded(response) or response.get("session_id") or response.get("truncated")
                 or response.get("timed_out") or response.get("error") or response.get("cancelled")
@@ -324,7 +335,7 @@ def full_read(arguments, response, cwd):
     if (not isinstance(output, str) or not output.strip() or "\0" in output or "\ufffd" in output
             or re.match(r"^(?:\x1b\[[0-9;]*m)*Get-Content\s*:", output, re.I)):
         return None
-    return Path(base) / name, output.replace("\r\n", "\n"), bool(ps)
+    return output.replace("\r\n", "\n")
 
 
 def diff_listing(arguments, response, cwd):
