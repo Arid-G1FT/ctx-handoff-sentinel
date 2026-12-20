@@ -139,7 +139,7 @@ def prompt(session_id, reason, root, epoch, state_dir=None):
         "Report health separately from fileListStatus and the five file counts. "
         "Show first-report matches and their overlap with earlier references separately. Independent recall is unverified. "
         "Separate verified compact references from post-compact deliveries. Zero confirmed does not imply loss. "
-        "Git names only reidentify paths. Separate the last observed operation (names only, partial, full or unknown) from verified partial/full returns per file. Missing evidence is unknown. Use --reconcile only for remaining independently verified gaps. "
+        "Git names only reidentify paths. Separate the last observed operation (names only, partial, full or unknown) from verified partial/full returns per file. Show verified line ranges. Never join separate ranges into a full read. Missing evidence is unknown. Use --reconcile only for remaining independently verified gaps. "
         "Do not search chats, infer encrypted content, or backfill recall. "
         "If unassessed, say independent task evidence is missing. "
         "On red, identify the specific conflict or missing boundary. Do not infer context exhaustion. "

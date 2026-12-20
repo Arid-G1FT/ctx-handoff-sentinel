@@ -119,7 +119,9 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
         if row.get("contentRef"):
             return label + f"。完整读取 · 正文回执 {row['contentRef']}"
         if part := row.get("partialRead"):
-            return label + f"。部分读取 第 {part['firstLine']}–{part['lastLine']} 行 · {part['ref']}"
+            ranges = [part, *row.get("otherReads", [])]
+            return label + "。部分读取 " + "、".join(
+                f"第 {p['firstLine']}–{p['lastLine']} 行 · {p['ref']}" for p in ranges)
         return label + "。正文不可核验"
 
     actual_keys = {os.path.normcase(path) for path in actual or []}

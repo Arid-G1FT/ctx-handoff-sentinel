@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import time
+from typing import NamedTuple
 
 
 _RESULT = re.compile(
@@ -283,36 +284,111 @@ def _analyze(command):
     return [], known_write
 
 
+class ReadRequest(NamedTuple):
+    # Zero-based, half-open bounds. Negative offsets count from the end.
+    path: Path
+    style: str
+    start: int = 0
+    stop: int | None = None
+
+
+_OPERAND = r"""('[^'\r\n]+'|"[^"\r\n]+"|[\w./\\:-]+)"""
+_COUNT = r"[1-9][0-9]{0,4}"
+_INDEX = rf"(?:0|{_COUNT})"
+_MODE = rf"(-Raw|-(?:TotalCount|Head|First|Tail|Last) +{_COUNT})"
+
+
+def _selection(selector):
+    """Only contiguous ascending selections, never arbitrary shell expressions."""
+    if match := re.fullmatch(rf"-Last +({_COUNT})", selector, re.I):
+        return -int(match[1]), None
+    if match := re.fullmatch(rf"-Index +(?:({_INDEX})|\( *({_INDEX}) *\.\. *({_INDEX}) *\))", selector, re.I):
+        start, end = int(match[1] or match[2]), int(match[1] or match[3])
+        return (start, end + 1) if start <= end else None
+    if match := re.fullmatch(rf"-First +({_COUNT})(?: +-Skip +({_INDEX}))?", selector, re.I):
+        start = int(match[2] or 0)
+        return start, start + int(match[1])
+    if match := re.fullmatch(rf"-Skip +({_INDEX})(?:(?: +| *\| *(?:Select-Object|select) +)-First +({_COUNT}))?",
+                             selector, re.I):
+        start = int(match[1])
+        return start, start + int(match[2]) if match[2] else None
+    return None
+
+
+def _ps_read(cmd):
+    source, pipe, selector = cmd.partition("|")
+    indexed = re.fullmatch(rf"(@?)\( *([^()]+?) *\) *\[ *(-?{_INDEX})(?: *\.\. *(-?{_INDEX}))? *\]", source)
+    if indexed:
+        source = indexed[2]
+    # Keep options outside the operand so that quoted filenames remain literal.
+    enc = r"(-Encoding +utf8)"
+    ps = re.fullmatch(rf"(?:Get-Content|gc) +(?:{enc} +)?(?:{_MODE} +)?(?:{enc} +)?"
+                      rf"(?:-(?:LiteralPath|Path) +)?{_OPERAND}(?: +{enc})?(?: +{_MODE})?(?: +{enc})?",
+                      source.rstrip(), re.I)
+    if not ps or (ps[2] and ps[6]) or sum(bool(ps[i]) for i in (1, 3, 5, 7)) > 1:
+        return None
+    operand, mode = ps[4], ps[2] or ps[6]
+    if sum(map(bool, [mode, pipe, indexed])) > 1:
+        return None
+    if indexed:
+        start, end = int(indexed[3]), int(indexed[4] or indexed[3])
+        if start > end or (start < 0 <= end):
+            return None
+        return operand, "array" if indexed[1] else "index", start, end + 1 or None
+    if pipe:
+        select = re.fullmatch(r" *(?:Select-Object|select) +(.+)", selector, re.I)
+        bounds = select and _selection(select[1])
+        return (operand, "lines", *bounds) if bounds else None
+    if not mode:
+        return operand, "lines", 0, None
+    if mode.casefold() == "-raw":
+        return operand, "raw", 0, None
+    option, number = mode.lower().split()
+    if option in ("-tail", "-last"):
+        return operand, "lines", -int(number), None
+    return operand, "lines", 0, int(number)
+
+
+def _posix_read(cmd):
+    if match := re.fullmatch(r"cat +(?:-- +)?" + _OPERAND, cmd):
+        return match[1], "posix", 0, None
+    if match := re.fullmatch(rf"(head|tail) +-n +(\+?)({_COUNT}) +(?:-- +)?" + _OPERAND, cmd):
+        count = int(match[3])
+        if match[1] == "head":
+            return None if match[2] else (match[4], "posix", 0, count)
+        return match[4], "posix", count - 1 if match[2] else -count, None
+    if match := re.fullmatch(rf"""sed +-n +(['"]?)({_COUNT})(?:,({_COUNT}|\$))?p\1 +(?:-- +)?""" + _OPERAND, cmd):
+        # Bare and double-quoted $p expand a shell variable before sed sees it.
+        if match[3] == "$" and match[1] != "'":
+            return None
+        start = int(match[2]) - 1
+        end = None if match[3] == "$" else int(match[3] or match[2])
+        if end is None or end > start:
+            return match[4], "posix", start, end
+    return None
+
+
 def read_request(arguments, cwd):
-    """Recognize a single literal full or leading-lines read, independent of its success."""
+    """Recognize a single literal file read without running any shell text."""
     args = _decode(arguments)
-    if not isinstance(args, dict):
+    if not isinstance(args, dict) or (args.get("cmd") and args.get("command")):
         return None
     cmd = args.get("cmd") or args.get("command")
     base = args.get("workdir") or args.get("cwd") or cwd
     if not isinstance(cmd, str) or len(cmd) > 4096 or not isinstance(base, str) or not os.path.isabs(base):
         return None
-    operand = r"""('[^'\r\n]+'|"[^"\r\n]+"|[\w./\\:-]+)"""
-    mode = r"(-Raw|-(?:TotalCount|Head|First) +[1-9][0-9]{0,4})"
-    ps = re.fullmatch(r"Get-Content +(?:" + mode + r" +)?-LiteralPath +" + operand +
-                      r"(?: +" + mode + r")?(?: +-Encoding +utf8)?", cmd.strip(), re.I)
-    lines = None
-    if ps and bool(ps[1]) != bool(ps[3]):
-        raw = ps[2]
-        option = ps[1] or ps[3]
-        if option.casefold() != "-raw":
-            lines = int(option.split()[-1])
-    elif os.name != "nt" and (cat := re.fullmatch(r"cat +(?:-- +)?" + operand, cmd.strip())):
-        raw = cat[1]
-    elif os.name != "nt" and (head := re.fullmatch(r"head +-n +([1-9][0-9]{0,4}) +(?:-- +)?" + operand, cmd.strip())):
-        raw, lines = head[2], int(head[1])
-    else:
+    cmd = cmd.strip()
+    parsed = _ps_read(cmd)
+    if not parsed and os.name != "nt":
+        parsed = _posix_read(cmd)
+    if not parsed:
         return None
+    raw, style, start, stop = parsed
     name = _literal(raw)
     if (not name or name.startswith(("-", "//", "\\")) or ".." in Path(name).parts
             or not re.fullmatch(r"[\w./\\: -]+", name)):
         return None
-    return Path(base) / name, bool(ps), lines
+    return ReadRequest(Path(base) / name, style, start, stop)
 
 
 def read_output(response):
