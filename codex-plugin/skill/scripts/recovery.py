@@ -45,6 +45,7 @@ def split_history(result):
         row = dict(row)
         row.pop("contentRef", None)
         row.pop("partialRead", None)
+        row.pop("otherReads", None)
         if row["layer"] == "reread":
             row.update(layer="reidentified", kind="path")
         if "recalled" not in counts:
@@ -77,6 +78,8 @@ def describe(counts, first, content):
     if op := content.get("lastOperation"):
         labels = {"unread": "Git 路径块仅列名，未读正文", "partial": "部分读取", "full": "完整读取", "unknown": "不可核验"}
         summary += f"。最近一次可识别的操作（{op['ref']}）{labels[op['status']]} {op['files']}"
+        if "firstLine" in op:
+            summary += f"（第 {op['firstLine']}–{op['lastLine']} 行）"
     return summary + "。按文件汇总工具回执，部分读取 {partial}，完整读取 {full}，不可核验 {unknown}".format(**content)
 
 
@@ -247,54 +250,80 @@ def read_prefix(stream, lines, powershell, size):
             lines -= 1
         data.extend(byte)
         if not lines:
-            # A final CR with one byte left could be CRLF or a new record.
-            # Do not inspect that next byte to decide.
-            if byte == b"\r" and len(data) + 1 == size:
-                raise ValueError("ambiguous final record")
+            # Resolve a possible final CRLF without treating LF as another record.
+            if byte == b"\r" and len(data) + 1 == size and stream.read(1) == b"\n":
+                data.extend(b"\n")
             break
     return bytes(data)
 
 
-def verified_body(path, output, powershell, lines):
-    """Compare one local UTF-8 text file in memory. Never retain tool output or file data."""
+def match_return(request, data, size, output):
+    """Resolve the command's bounds, then match that slice, never search by substring."""
+    text = data.decode("utf-8-sig").replace("\r\n", "\n")
+    if request.style == "raw":
+        expected = text
+        first, last = 0, None
+        complete = True
+    else:
+        if request.style != "posix":
+            text = text.replace("\r", "\n")
+        # Only LF separates POSIX records. A terminal delimiter is not an extra line.
+        records = text.removesuffix("\n").split("\n")
+        if request.style == "index" and len(records) == 1:
+            # (Get-Content ...)[i] indexes a character for a single string.
+            return None
+        first, last, _ = slice(request.start, request.stop).indices(len(records))
+        if first >= last:
+            return None
+        expected = "\n".join(records[first:last])
+        if last < len(records) or text.endswith("\n"):
+            expected += "\n"
+        complete = first == 0 and last == len(records) and len(data) == size
+    if not expected.strip() or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", text):
+        return None
+    if first == 0 and data.startswith(codecs.BOM_UTF8):
+        output = output.removeprefix("\ufeff")
+    can_append = request.style == "raw" or (request.style != "posix" and not expected.endswith("\n"))
+    if output != expected and not (can_append and output == expected + "\n"):
+        return None
+    return {} if complete else dict(firstLine=first + 1, lastLine=last)
+
+
+def verified_body(request, output):
+    """Return the checked range, {} for full, or None if the receipt is inconclusive."""
+    path = request.path
+    prefix = (request.style in ("lines", "posix") and request.start == 0
+              and request.stop is not None and request.stop > 0)
     limit = 64 * 1024
     if len(output) > limit + 1 or not path.is_absolute() or str(path).startswith(("//", "\\")):
-        return False
+        return None
     if any(":" in part or part.endswith((" ", ".")) for part in path.parts[1:]):
-        return False
+        return None
     try:
         for parent in reversed(path.parents):
             info = parent.lstat()
             if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                return False
+                return None
         info = path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= limit
                 or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            return False
+            return None
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
         with os.fdopen(os.open(path, flags), "rb", buffering=0) as stream:
             if not os.path.samestat(info, os.fstat(stream.fileno())):
-                return False
-            data = read_prefix(stream, lines, powershell, info.st_size) if lines else stream.read(limit + 1)
+                return None
+            if prefix:
+                data = read_prefix(stream, request.stop, request.style != "posix", info.st_size)
+            else:
+                data = stream.read(info.st_size)
             after = os.fstat(stream.fileno())
         if after.st_size != info.st_size or after.st_mtime_ns != info.st_mtime_ns:
-            return False
-        if not lines and len(data) != info.st_size:
-            return False
-        text = data.decode("utf-8-sig").replace("\r\n", "\n")
-        if data.startswith(codecs.BOM_UTF8):
-            output = output.removeprefix("\ufeff")
-        if not text.strip() or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", text):
-            return False
-        if lines and powershell:
-            text = text.replace("\r", "\n")
-            if output != text and not (not text.endswith("\n") and output == text + "\n"):
-                return False
-        elif output != text and not (powershell and output == text + "\n"):
-            return False
-        return "full" if len(data) == info.st_size else "partial"
+            return None
+        if not prefix and len(data) != info.st_size:
+            return None
+        return match_return(request, data, info.st_size, output)
     except (OSError, ValueError, RuntimeError):
-        return False
+        return None
 
 
 def read_target(state, tool_id):
@@ -303,27 +332,43 @@ def read_target(state, tool_id):
     return current(state)
 
 
+def record_part(row, part):
+    # Preserve distinct recent observations without joining spans across file versions.
+    def bounds(item):
+        return item["firstLine"], item["lastLine"]
+
+    earlier = row.get("otherReads", []) + ([row["partialRead"]] if row.get("partialRead") else [])
+    parts = [item for item in earlier if bounds(item) != bounds(part)] + [part]
+    best = max(reversed(parts), key=lambda item: item["lastLine"] - item["firstLine"])
+    row["partialRead"] = best
+    others = [item for item in parts if item is not best][-7:]
+    if others:
+        row["otherReads"] = others
+
+
 def observe_content(state, request, response, tool_id):
     result = read_target(state, tool_id)
     if not result:
         return
-    path, powershell, lines = request
     root = Path(state["root"])
     old = result["recovery"]
     for row in old.get("files", []):
-        if root / row["path"] != path or row["path"] not in state["files"]:
+        if root / row["path"] != request.path or row["path"] not in state["files"]:
             continue
         output = shell_writes.read_output(response)
-        status = (output and verified_body(path, output, powershell, lines)) or "unknown"
-        if status != "unknown":
+        span = verified_body(request, output) if output else None
+        status = "unknown" if span is None else "partial" if span else "full"
+        if span is not None:
             attach(row, "path", tool_id)
-            if status == "full":
+            if not span:
                 row["contentRef"] = tool_id
                 row.pop("partialRead", None)
-            elif not row.get("contentRef") and lines > row.get("partialRead", {}).get("lastLine", 0):
-                row["partialRead"] = dict(ref=tool_id, firstLine=1, lastLine=lines)
+                row.pop("otherReads", None)
+            elif not row.get("contentRef"):
+                record_part(row, dict(ref=tool_id, **span))
+        operation = dict(status=status, ref=tool_id, files=1, **(span or {}))
         result["recovery"] = inventory(old["files"], old["constraints"], legacy=old["firstReport"].get("legacy", False),
-                                       operation=dict(status=status, ref=tool_id, files=1))
+                                       operation=operation)
         state["lastAssessment"]["result"] = result
         return
 

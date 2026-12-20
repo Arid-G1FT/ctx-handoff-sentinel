@@ -319,6 +319,132 @@ class LayerTests(unittest.TestCase):
                                tool_use_id=ref, **extra), self.store)
         return sessions.load("demo", self.root, self.store)["lastAssessment"]["result"]
 
+    def test_ranges_observe_middle_tail_and_repeated_lines(self):
+        repo = self.prepare_listing()
+        path = self.paths[9]
+        (repo / path).write_bytes(b"\xef\xbb\xbfstart\r\nsame\r\nmid\r\nsame\r\nlast")
+        source = f"Get-Content -LiteralPath '{path}'"
+        cases = [
+            (source + " | Select-Object -Skip 1 -First 2", "same\r\nmid\r\n", 2, 3),
+            (source + " -Tail 2", "same\nlast\n", 4, 5),
+            (f"({source})[2..3]", "mid\nsame\n", 3, 4),
+            (source + " | Select-Object -Last 1", "last\n", 5, 5),
+            (f"({source})[-2..-1]", "same\nlast\n", 4, 5),
+            (source + " | Select-Object -Index (1..2)", "same\nmid\n", 2, 3),
+            (f"Get-Content -Tail 2 -LiteralPath {path} -Encoding utf8", "same\nlast\n", 4, 5),
+            (f"Get-Content {path} | Select-Object -First 2 -Skip 1", "same\nmid\n", 2, 3),
+            (source + " | Select-Object -Skip 3 -First 10", "same\nlast\n", 4, 5),
+            (source + " | Select-Object -Skip 3", "same\nlast\n", 4, 5),
+            (source + " | Select-Object -Skip 1 | Select-Object -First 1", "same\n", 2, 2),
+            (source + " | Select-Object -Index 3", "same\n", 4, 4),
+            (f"({source})[1]", "same\n", 2, 2),
+        ]
+        for i, (command, output, first, last) in enumerate(cases):
+            with self.subTest(command=command):
+                result = self.post_listing(repo, command, output, f"range{i}")
+                op = result["recovery"]["contentReads"].get("lastOperation")
+                self.assertEqual(op, dict(status="partial", ref=f"range{i}", files=1,
+                                          firstLine=first, lastLine=last))
+                self.assertEqual(result["recovery"]["contentReads"]["partial"], 1)
+                self.assertIn(f"第 {first}–{last} 行", guard.render(result))
+        state = sessions.load("demo", self.root, self.store)
+        self.assertNotIn("same", json.dumps(state))
+        self.assertIn("第 2–2 行", sessions.display_status(state, state_dir=self.store))
+        self.assertIn("第 4–5 行", handoff.render(self.report, self.root, "now", result))
+        self.assertIn("第 2–3 行", handoff.render(self.report, self.root, "now", result))
+        self.check(result, [1, 0, 7, 1, 13])
+
+    def test_ranges_exact_scope_and_no_forged_full(self):
+        from unittest.mock import patch
+        repo = self.prepare_listing()
+        path = self.paths[2]
+        (repo / path).write_bytes(b"one\r\ntwo\r\nthree\r\nfour\r\n")
+        src = f"Get-Content -LiteralPath '{path}'"
+        tail = src + " -Tail 2"
+        with patch.object(sessions, "refresh", side_effect=AssertionError("scan")):
+            for i, (cmd, out) in enumerate([
+                (tail, "one\ntwo\n"), (tail, "four\n"), (tail, "three\nfour\n\n"),
+                (tail, dict(stdout="three\nfour\n", exit_code=0, truncated=True)),
+                (src + " | Select-Object -Skip 2 -First 1", "two\n"),
+                (src + " | Select-Object -Skip 5 -First 1", "one\n"),
+            ]):
+                bad = self.post_listing(repo, cmd, out, f"bad{i}")
+                self.assertEqual(bad["recovery"]["contentReads"]["unknown"], 22)
+            self.post_listing(repo, src + " -First 2", "one\ntwo\n", "front")
+            result = self.post_listing(repo, tail, "three\nfour\n", "back")
+            self.assertEqual(result["recovery"]["contentReads"]["partial"], 1)
+            self.assertEqual(result["recovery"]["contentReads"]["full"], 0)
+            for i, suffix in enumerate([" -Tail 9", " -First 4", " | Select-Object -First 5", ""]):
+                result = self.post_listing(repo, src + suffix, "one\ntwo\nthree\nfour\n", f"all{i}")
+                reads = result["recovery"]["contentReads"]
+                self.assertEqual(reads["lastOperation"]["status"], "full")
+                self.assertEqual((reads["partial"], reads["full"]), (0, 1))
+            after = self.post_listing(repo, tail, "three\nfour\n", "late")
+            self.assertEqual(after["recovery"]["contentReads"]["full"], 1)
+            self.assertEqual(after["recovery"]["contentReads"]["lastOperation"]["firstLine"], 3)
+        self.check(after, [1, 0, 7, 0, 14])
+
+    @unittest.skipIf(os.name == "nt", "POSIX line selectors")
+    def test_ranges_posix_sed_and_tail(self):
+        repo = self.prepare_listing()
+        path = self.paths[2]
+        (repo / path).write_bytes(b"a\nb\nc\nd")
+        for i, (cmd, text, first, last) in enumerate([
+            ("tail -n 2 --", "c\nd", 3, 4), ("tail -n +2", "b\nc\nd", 2, 4),
+            ("sed -n '2,3p'", "b\nc\n", 2, 3), ("sed -n '2p'", "b\n", 2, 2),
+        ]):
+            result = self.post_listing(repo, f"{cmd} {path}", text, f"posix{i}")
+            self.assertEqual(result["recovery"]["contentReads"]["lastOperation"],
+                             dict(status="partial", ref=f"posix{i}", files=1, firstLine=first, lastLine=last))
+
+    def test_ranges_scalar_and_encoding_and_denied_commands(self):
+        from unittest.mock import patch
+        import shell_writes
+        repo = self.prepare_listing()
+        path = self.paths[9]
+        (repo / path).write_bytes(b"abc\r\n")
+        src = f"Get-Content -LiteralPath '{path}'"
+        single = self.post_listing(repo, f"({src})[0]", "a\n", "char")
+        self.assertEqual(single["recovery"]["contentReads"]["unknown"], 22)
+        indexed = self.post_listing(repo, f"@({src})[0]", "abc\n", "array")
+        self.assertEqual(indexed["recovery"]["contentReads"]["full"], 1)
+        for cmd in [src + " -Tail 0", src + " -Tail -2", src + " -Tail 1; echo ok",
+                    src + " -Tail 1 -TotalCount 2", src + " -Raw | Select-Object -Last 1",
+                    src + " | Select-Object -Skip $n -First 1", src + " | Select-Object -Index (2..0)",
+                    f"({src})[3..1]", f"({src})[-1..1]", f"({src} -Raw)[1..2]",
+                    src + " | Select-Object -First 1 > other", src + " -Tail 1 -Wait",
+                    "Get-Content -Path '*.txt' -Tail 2", "Get-Content -Tail 2 -LiteralPath ../other"]:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(shell_writes.read_request(dict(cmd=cmd), str(repo)))
+        with patch("recovery.os.open", side_effect=AssertionError("unexpected read")):
+            self.post_listing(repo, "Get-Content -LiteralPath outside -Tail 2", "abc\n", "outside")
+            self.post_listing(repo, src + " -Tail 1", "abc\n", "child", agent_id="other")
+            self.post_listing(repo, src + " -Tail 1", dict(exit_code=1, stdout="abc\n"), "failed")
+        for i, cmd in enumerate([src + " -Encoding utf8 -Tail 2",
+                                 f"Get-Content -Encoding utf8 -LiteralPath {path} -Tail 2"]):
+            latest = self.post_listing(repo, cmd, "abc\n", f"enc{i}")
+            self.assertEqual(latest["recovery"]["contentReads"]["lastOperation"]["ref"], f"enc{i}")
+
+    def test_ranges_history_bounded_and_no_join_across_edits(self):
+        import recovery
+        row = {}
+        for i in range(1, 15):
+            recovery.record_part(row, dict(ref=f"r{i}", firstLine=i, lastLine=5 if i == 1 else i))
+        self.assertEqual(row["partialRead"], dict(ref="r1", firstLine=1, lastLine=5))
+        self.assertEqual(len(row["otherReads"]), 7)
+        self.assertEqual(row["otherReads"][-1]["lastLine"], 14)
+        repo = self.prepare_listing()
+        path = self.paths[9]
+        src = f"Get-Content {path}"
+        (repo / path).write_bytes(b"a\nb\n")
+        self.post_listing(repo, src + " -Tail 1", "b\n", "old")
+        (repo / path).write_bytes(b"c\nd\n")
+        new = self.post_listing(repo, src + " -First 1", "c\n", "new")
+        self.assertEqual(new["recovery"]["contentReads"]["partial"], 1)
+        self.assertEqual(new["recovery"]["contentReads"]["full"], 0)
+        stale = self.post_listing(repo, src + " -Tail 1", "b\n", "stale")
+        self.assertEqual(stale["recovery"]["contentReads"]["lastOperation"]["status"], "unknown")
+
     def test_read_scope_git_then_first_line_then_full(self):
         repo = self.prepare_listing()
         path = self.paths[9]
@@ -331,7 +457,8 @@ class LayerTests(unittest.TestCase):
         def check(result, status, ref, partial, full, count=1):
             layer = result["recovery"]
             reads = layer["contentReads"]
-            self.assertEqual(reads["lastOperation"], dict(status=status, ref=ref, files=count))
+            span = dict(firstLine=1, lastLine=1) if status == "partial" else {}
+            self.assertEqual(reads["lastOperation"], dict(status=status, ref=ref, files=count, **span))
             self.assertEqual((reads["partial"], reads["full"], reads["unknown"]),
                              (partial, full, 22 - partial - full))
             self.assertEqual(layer["firstReport"], git["recovery"]["firstReport"])
