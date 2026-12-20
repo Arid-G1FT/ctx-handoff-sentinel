@@ -25,7 +25,7 @@ def task_request(prompt):
     if re.fullmatch(r"(?:继续(?:开发|执行|工作)?|好的?|收到|确认|同意|可以|是|否|ok|yes|no|continue|go on)[。.!！]*", text, re.I):
         return ""
     if re.search(r"(?i)\bpin\s*[:=]?\s*\d{4,}|\S+@\S+\.\S+|(?:api[_ -]?key|password|passwd|secret|token|authorization|bearer|密码|口令|密钥|凭据|验证码)"
-                 r"""["']?\s*(?:[=:：是为]|\s+\S{8,})|(?:sk-|ghp_|github_pat_)[\w-]{8,}|BEGIN .*PRIVATE KEY""", text):
+                 r"""["']?\s*(?:[=:：是为]|\s+\S)|(?:sk-|ghp_|github_pat_)[\w-]{8,}|BEGIN .*PRIVATE KEY""", text):
         return ""
     return text
 
@@ -123,7 +123,7 @@ def prompt(session_id, reason, root, epoch, state_dir=None):
         "Report task health and file coverage separately. Include fileListStatus for an exhaustive file audit. "
         "If unassessed, say independent task evidence is missing. "
         "On red, identify the specific conflict or missing boundary. Do not infer context exhaustion. "
-        "Ask whether to write a handoff and wait for explicit confirmation before writing or invoking a handoff skill."
+        "Only on red, ask whether to write a handoff and wait for explicit confirmation before writing or invoking a handoff skill."
     )
 
 

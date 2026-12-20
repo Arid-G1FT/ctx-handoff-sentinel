@@ -63,9 +63,11 @@ def artifact(path):
             or bool(re.fullmatch(r"交接-主执行者-\d{4}-\d{2}-\d{2}(?:-\d+)?\.md", path)))
 
 
-def signature(path, byte_limit=8 * 1024 * 1024):
+def signature(path, byte_limit=8 * 1024 * 1024, *, root):
     path = Path(path)
     try:
+        if not path.resolve().is_relative_to(Path(root).resolve()):
+            return None
         if path.is_symlink():
             return "link:" + os.readlink(path)
         if not path.exists():
@@ -83,21 +85,21 @@ def signature(path, byte_limit=8 * 1024 * 1024):
                     return None
                 digest.update(chunk)
         return digest.hexdigest()
-    except OSError:
+    except (OSError, RuntimeError):
         return None
 
 
 def initial_state(session_id, root, source):
     code, head = run_git(root, ["rev-parse", "--verify", "HEAD"])
-    dirty = git_changed_files(root, baseline="")
+    dirty = git_changed_files(root, baseline="", workspace_only=True)
     _, top = run_git(root, ["rev-parse", "--show-toplevel"])
     initial = {}
     budget = 32 * 1024 * 1024
     for path in dirty or []:
-        if artifact(path):
+        if os.path.isabs(path) or artifact(path):
             continue
         full = Path(root) / path
-        initial[path] = signature(full, min(budget, 8 * 1024 * 1024))
+        initial[path] = signature(full, min(budget, 8 * 1024 * 1024), root=root)
         try:
             budget = max(0, budget - full.lstat().st_size)
         except OSError:
@@ -180,20 +182,22 @@ def refresh(state, direct_paths=(), *, agent_id=None, method="native", uncertain
     root = state["root"]
     before = (set(state["files"]), state["complete"])
     scan = not state.get("shared") and not agent_id
-    paths = git_changed_files(root, baseline=state["head"] or "") if scan else []
+    paths = git_changed_files(root, baseline=state["head"] or "", workspace_only=True) if scan else []
     observed = set(state["files"])
     budget = 32 * 1024 * 1024
     if paths is None:
         state["complete"] = False
     else:
         for path in set(paths) | (set(state["initial"]) if scan else set()):
-            if artifact(path):
+            # Old session baselines can contain absolute paths outside this workspace.
+            if os.path.isabs(path) or artifact(path):
                 continue
             if path in observed:
                 continue
             if path in state["initial"]:
                 full = Path(root) / path
-                current = signature(full, min(budget, 8 * 1024 * 1024)) if state["initial"][path] is not None else None
+                current = (signature(full, min(budget, 8 * 1024 * 1024), root=root)
+                           if state["initial"][path] is not None else None)
                 try:
                     budget = max(0, budget - full.lstat().st_size)
                 except OSError:

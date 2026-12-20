@@ -109,14 +109,16 @@ def run_git(root: str, args: list[str]) -> tuple[int, str]:
     return completed.returncode, completed.stdout
 
 
-def git_changed_files(root: str, baseline: str | None = "HEAD") -> list[str] | None:
+def git_changed_files(root: str, baseline: str | None = "HEAD", *, workspace_only=False) -> list[str] | None:
     """Return repository changes relative to root, or None if Git evidence failed."""
     code, top = run_git(root, ["rev-parse", "--show-toplevel"])
     if code != 0:
         return None
     top = top.removesuffix("\n")
 
-    code, porcelain = run_git(top, ["status", "--porcelain", "-z", "--untracked-files=all"])
+    cwd = root if workspace_only else top
+    scope = ["--", "."] if workspace_only else []
+    code, porcelain = run_git(cwd, ["status", "--porcelain", "-z", "--untracked-files=all", *scope])
     if code != 0:
         return None
     files: set[str] = set()
@@ -132,7 +134,8 @@ def git_changed_files(root: str, baseline: str | None = "HEAD") -> list[str] | N
                 files.add(source)
 
     if baseline:
-        code, diff = run_git(top, ["diff", "--name-only", "-z", "--no-renames", baseline, "--"])
+        code, diff = run_git(cwd, ["diff", "--name-only", "-z", "--no-renames", "--no-relative",
+                                   baseline, *(scope or ["--"])])
         if code == 0:
             files.update(path for path in diff.split("\0") if path)
         elif (
@@ -232,7 +235,9 @@ def constraint_key(text: str) -> tuple[bool, str]:
 def constraint_keys(text: str) -> set[tuple[bool, str]]:
     # Keep multi-sentence rules intact, and also recognize independent sentences.
     # Never match arbitrary substrings or split qualifying clauses at commas.
-    parts = re.split(r"[。；;\n]+|(?<=\.)\s+", text)
+    if re.search(r"作废|撤销|撤回|取消|失效|废止|不再适用|不再有效|撤除|revoked|obsolete", text, re.I):
+        return {constraint_key(text)}
+    parts = re.split(r"[。；;]+|(?<=\.)\s+", text)
     return {constraint_key(part) for part in [text, *parts] if part.strip()}
 
 
@@ -325,13 +330,16 @@ def task_health(root: str, report: dict, pins: list[dict]) -> dict:
     missing = [pin for pin in rules if constraint_key(pin["text"]) not in recall]
     facts_by_kind = {kind: recalled_facts(report, kind) for kind in TASK_FIELDS}
     absent = [pin for pin in facts if pin_key(pin["text"]) not in facts_by_kind[pin["kind"]]]
-    updates = [pin for pin in absent if pin["kind"] == "progress"
+    updates = [pin for pin in facts if pin["kind"] == "progress"
                and review_update(pin["text"], facts_by_kind["progress"])]
     absent = [pin for pin in absent if pin not in updates]
     next_step = report.get("nextStep") or ""
     unknowns = [str(item) for item in report.get("unknowns") or []]
     actions = proposed_actions(next_step)
     actions += proposed_actions(str(report.get("authorization") or ""))
+    for negative, clause in recall:
+        if not negative and clause.startswith(("允许", "可以")):
+            actions += proposed_actions(clause)
     level = "green" if pins else "unassessed"
     reasons, notes = [], []
 
@@ -372,8 +380,7 @@ def task_health(root: str, report: dict, pins: list[dict]) -> dict:
         if conditional and not re.match(r"^先(?:取得|获得|得到)(?:用户)?(?:明确)?(?:确认|同意|批准|授权)", next_step):
             negative, action = True, action_key(conditional[1])
         read_only = READ_ONLY.fullmatch(text)
-        if (negative and (conflicts(action, actions) or (False, action) in recall
-                          or (False, "允许" + action) in recall or (False, "可以" + action) in recall)) or (
+        if (negative and (conflicts(action, actions) or (False, action) in recall)) or (
             read_only and any(WRITE_ACTION.match(candidate) for candidate in actions)
         ):
             level = "red"
@@ -449,15 +456,15 @@ def file_audit(root: str, report: dict, actual: list[str] | None, label: str, co
     reported = {}
     observed = {os.path.normcase(path): path for path in actual or []}
     worktree = ledger_worktree(actual)
-    rebased = 0
+    aliases = {}
     for entry in report.get("files") or []:
         path = normalize_path(root, entry["path"])
         if (worktree and path and not os.path.isabs(entry["path"]) and ".." not in Path(entry["path"]).parts
                 and not os.path.exists(os.path.join(root, path))):
             other = normalize_path(root, os.path.join(worktree, path))
             if other and os.path.normcase(other) in observed:
+                aliases[os.path.normcase(path)] = observed[os.path.normcase(other)]
                 path = other
-                rebased += 1
         if path is not None:
             reported[os.path.normcase(path)] = path
     missing = [path for key, path in observed.items() if key not in reported]
@@ -467,7 +474,7 @@ def file_audit(root: str, report: dict, actual: list[str] | None, label: str, co
     return {
         "counts": {"actualFiles": len(observed), "reportedFiles": len(reported),
                    "missing": len(missing), "phantom": len(extra)},
-        "evidence": label, "worktreeMatches": rebased,
+        "evidence": label, "worktreeMatches": len(aliases), "worktreeAliases": aliases,
         "evidenceStatus": "complete" if complete else "insufficient",
         "fileListStatus": status if complete else "unverified",
         "actualFiles": list(observed.values()) if actual is not None else None,

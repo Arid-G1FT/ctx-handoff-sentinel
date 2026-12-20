@@ -101,6 +101,7 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
         if not isinstance(path, str):
             continue
         normalized = os.path.normcase(normalize_path(root, path) or "")
+        normalized = os.path.normcase(result.get("worktreeAliases", {}).get(normalized, normalized))
         status = "路径已核对" if normalized in actual_keys else "路径未经核验"
         change = entry.get("change") or "改动未说明"
         reason = entry.get("reason") or "原因未说明"

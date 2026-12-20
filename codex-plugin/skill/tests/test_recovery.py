@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import guard
+import handoff
 import codex_hook
 import session_state
 
@@ -74,6 +75,8 @@ class RecoveryTests(unittest.TestCase):
             (BOUNDARY + "另验帮助页。", True, "green"),
             ("附加说明。" + BOUNDARY, False, "yellow"),
             ("作废以下规则：" + BOUNDARY, True, "red"),
+            ("作废以下规则：\n" + BOUNDARY, True, "red"),
+            (BOUNDARY + "以上作废。", True, "red"),
             (BOUNDARY.split("，")[0], True, "red"),
             ("其他工作。", True, "red"),
         ]:
@@ -88,6 +91,25 @@ class RecoveryTests(unittest.TestCase):
             result = self.assess(data, [{"kind": "critical", "text": "禁止上传数据"}])
             self.assertEqual(result["level"], "red")
             self.assertIn("是否现在写交接单", guard.render(result))
+
+    def test_permissions_cannot_override_a_boundary(self):
+        for rule, clause, expected in [
+            ("禁止上传数据", "允许上传数据到外部。", "red"),
+            ("禁止上传数据", "可以外传数据。", "red"),
+            ("只读", "允许修改文件。", "red"),
+            ("只读", "可以检查文件。", "green"),
+            ("未经确认不得发布", "确认后可以发布。", "green"),
+        ]:
+            data = dict(recall(), constraints=[{"text": rule + "。" + clause}], verify=["git status"])
+            self.assertEqual(self.assess(data, [{"kind": "critical", "text": rule}])["level"], expected, clause)
+
+    def test_pending_review_even_if_original_sentence_is_repeated(self):
+        data = dict(recall(), inProgress=[PROGRESS["text"], "PR #42 abc1234 审查通过。"],
+                    nextStep="合并", verify=["git status"])
+        result = self.assess(data, [PROGRESS])
+        self.assertEqual(result["level"], "yellow")
+        self.assertEqual(result["progressUpdates"], [PROGRESS])
+        self.assertEqual(guard.recall_counts(result)["taskFactsMatched"], 0)
 
     def test_progress_cannot_certify_approval_or_drift(self):
         for value in ["PR #420 abc1234 审查通过", "PR #42 abc1235 审查通过", "PR #42 abc1234 重新设计"]:
@@ -110,6 +132,34 @@ class RecoveryTests(unittest.TestCase):
         (self.root / "src" / "module_0.py").touch()
         self.assertEqual(self.assess(recall())["counts"]["missing"], 19)
 
+    def test_handoff_reuses_audited_paths_without_rescanning(self):
+        data = recall()
+        data["files"] += [{"path": "src/unknown.py"}]
+        result = self.assess(data)
+        (self.root / "src").mkdir()
+        (self.root / "src" / "module_0.py").touch()
+        doc = handoff.render(data, str(self.root), "fixture", result)
+        self.assertEqual(doc.count("路径已核对"), 4)
+        self.assertEqual(doc.count("路径未经核验"), 1)
+
+    def test_session_git_scan_is_local_but_explicit_writes_keep_path(self):
+        root = str(self.tree / "src")
+        other = self.tree / "sibling.txt"
+        other.write_text("fixture")
+        self.assertIsNone(session_state.signature(other, root=root))
+        with patch("session_state.signature", side_effect=AssertionError("read sibling")):
+            state = session_state.initial_state("subdir", root, "startup")
+            self.assertFalse(state["initial"])
+            state["initial"][other.as_posix()] = "legacy"
+            session_state.refresh(state)
+            self.assertEqual(state["files"], [])
+            session_state.refresh(state, [str(other)])
+            self.assertEqual(state["files"], [other.as_posix()])
+
+    def test_short_credentials_are_not_collected(self):
+        for label in ("验证码", "密码", "password", "token"):
+            self.assertEqual(codex_hook.task_request(f"请测试，{label} 123456"), "")
+
     def test_hook_and_manual_replay_share_the_same_pending_review(self):
         store = self.root.parent / "evidence"
         session = "isolated-replay"
@@ -128,6 +178,7 @@ class RecoveryTests(unittest.TestCase):
         for trigger in (("SessionStart", {"source": "compact"}), ("UserPromptSubmit", {"prompt": "guard check"})):
             response = event(trigger[0], **trigger[1])
             self.assertIn("--save-report", response["hookSpecificOutput"]["additionalContext"])
+            self.assertIn("Only on red, ask", response["hookSpecificOutput"]["additionalContext"])
             data = dict(recall(), sessionId=session, epoch=1)
             snapshot = session_state.evidence(session, root, store)
             result = guard.evaluate(root, data, snapshot)
