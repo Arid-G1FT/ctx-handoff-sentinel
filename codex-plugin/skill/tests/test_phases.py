@@ -144,10 +144,11 @@ class PhaseTests(unittest.TestCase):
         state = sessions.load("test", self.root, self.store)
         last = sessions.status(state, self.store)["lastAssessment"]
         self.assertEqual(last["policyVersion"], 6)
-        self.assertEqual(last["recoveryCounts"], counts)
+        self.assertEqual(last["recoveryCounts"]["legacyMixed"], 2)
+        self.assertNotIn("retained", last["recoveryCounts"])
         self.assertIsNone(self.evidence()["constraintState"]["phase"])
         shown = sessions.display_status(state, state_dir=self.store)
-        for label in ("主动回忆 1", "上下文保留 2", "重新读取恢复 3", "不可核验 4"):
+        for label in ("主动回忆 1", "旧版来源未区分 2", "重新读取恢复 3", "不可核验 4"):
             self.assertIn(label, shown)
         self.assertNotIn("PRIVATE", shown + str(last))
         state["lastAssessment"]["policyVersion"] = 5

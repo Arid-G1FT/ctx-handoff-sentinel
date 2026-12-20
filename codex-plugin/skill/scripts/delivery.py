@@ -1,4 +1,4 @@
-"""Bounded local evidence for peer deliveries between compact and first report."""
+"""Separate readable compact references from subsequent peer deliveries."""
 import json
 import os
 from pathlib import Path
@@ -33,14 +33,37 @@ def identity(info):
     return [info.st_dev, info.st_ino]
 
 
-def begin(state, raw):
+def cursor(state, raw):
     try:
         path = checked_path(state["sessionId"], raw)
         info = path.stat()
-        state["deliveryWindow"] = {"file": str(path), "identity": identity(info),
-                                   "offset": info.st_size, "epoch": state["epoch"]}
+        return {"file": str(path), "identity": identity(info), "offset": info.st_size}
     except (OSError, RuntimeError, ValueError, TypeError):
-        pass  # Ephemeral sessions may have no rollout.
+        return None  # Ephemeral sessions may have no rollout.
+
+
+def compact_response(state, payload):
+    if payload.get("kind") != "foreground_compaction":
+        return
+    state.pop("compactCursor", None)
+    ref = payload.get("response_id")
+    if (payload.get("status") == "completed" and payload.get("thread_id") == state["sessionId"]
+            and isinstance(ref, str) and re.fullmatch(r"resp_[\w.-]{1,155}", ref)):
+        start = cursor(state, payload.get("transcript_path"))
+        if start:
+            state["compactCursor"] = {**start, "ref": ref}
+
+
+def begin(state, raw):
+    start = state.pop("compactCursor", None)
+    window = cursor(state, raw)
+    if not window:
+        return
+    # Bracket just this compact event. No search backwards through the session.
+    if (start and start["file"] == window["file"] and start["identity"] == window["identity"]
+            and 0 < window["offset"] - start["offset"] <= MAX_WINDOW):
+        window.update(compactOffset=start["offset"], compactRef=start["ref"])
+    state["deliveryWindow"] = {**window, "epoch": state["epoch"]}
 
 
 def cutoff(state):
@@ -50,7 +73,7 @@ def cutoff(state):
         return None
     try:
         info = checked_path(state["sessionId"], window["file"]).stat()
-        if identity(info) == window["identity"] and 0 < info.st_size - window["offset"] <= MAX_WINDOW:
+        if identity(info) == window["identity"] and 0 <= info.st_size - window["offset"] <= MAX_WINDOW:
             return window, info.st_size
     except (OSError, RuntimeError, ValueError):
         pass
@@ -84,16 +107,50 @@ def peer_text(item, session):
                 return notice["status"].get("completed")
 
 
+def citations(text):
+    for token in text.split("`")[1:-1:2]:
+        match = re.fullmatch(r"([^\r\n:]{1,512})(?::\d[\d,:–-]*)?", token)
+        if match:
+            path = Path(match[1])
+            if ".." not in path.parts and not path.anchor:
+                yield path.as_posix()
+
+
+def retained(stream, state, window):
+    """Use readable replacement messages, never encrypted summaries or archive-only fields."""
+    if "compactOffset" not in window:
+        return {}
+    stream.seek(window["compactOffset"])
+    ref = window["compactRef"]
+    for line in stream.read(window["offset"] - window["compactOffset"]).split(b"\n"):
+        if b'"compacted"' not in line or ref.encode() not in line:
+            continue
+        try:
+            event = json.loads(line)
+            payload = event["payload"]
+            if (event["type"] != "compacted" or payload["compaction_response_id"] != ref
+                    or payload["retained_context"]["message_retention"]["thread_id"] != state["sessionId"]):
+                continue
+            return {name: ("context", ref)
+                    for item in payload["replacement_history"]
+                    if item.get("type") == "message" and item.get("role") in ("user", "assistant")
+                    for part in item["content"] if part.get("type") in ("input_text", "output_text")
+                    for name in citations(part["text"])}
+        except (KeyError, AttributeError, TypeError, ValueError, RecursionError):
+            continue
+    return {}
+
+
 def references(state, window, end):
     path = checked_path(state["sessionId"], window["file"])
     with path.open("rb") as stream:
         if identity(os.fstat(stream.fileno())) != window["identity"]:
             return {}
+        refs = retained(stream, state, window)
         stream.seek(window["offset"])
         data = stream.read(end - window["offset"])
     if len(data) != end - window["offset"] or not data.endswith(b"\n"):
-        return {}
-    refs = {}
+        return refs
     for line in data.split(b"\n"):
         if (b"guard.py" in line and (b"--save-report" in line or b"--read-only" in line)
                 and (b'"custom_tool_call"' in line or b'"function_call"' in line)):
@@ -105,12 +162,8 @@ def references(state, window, end):
             text = peer_text(item, state["sessionId"])
             if not isinstance(text, str):
                 continue
-            for token in text.split("`")[1:-1:2]:
-                match = re.fullmatch(r"([^\r\n:]{1,512})(?::\d[\d,:–-]*)?", token)
-                if match:
-                    path = Path(match[1])
-                    if ".." not in path.parts and not path.anchor:
-                        refs.setdefault(path.as_posix(), item["payload"]["id"])
+            for name in citations(text):
+                refs.setdefault(name, ("delivery", item["payload"]["id"]))
         except (KeyError, IndexError, AttributeError, TypeError, ValueError, RecursionError):
             continue
     return refs
@@ -151,8 +204,8 @@ def attach(state, result, stop):
                     for key, path in matches.items():
                         if path in known and not os.path.lexists(Path(state["root"]) / key):
                             known[key] = known[path]
-        events = [{"kind": "delivery", "ref": ref, "paths": [known[name]]}
-                  for name, ref in refs.items() if name in known]
+        events = [{"kind": kind, "ref": ref, "paths": [known[name]]}
+                  for name, (kind, ref) in refs.items() if name in known]
         return recovery.reconcile(result, {**{k: result[k] for k in recovery.BINDING}, "events": events})
     except (OSError, ValueError, TypeError, RuntimeError, KeyError):
         return result

@@ -103,10 +103,11 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
     out.extend(["", "## 4. 已改文件清单", ""])
     if "taskFacts" in result:
         out.append("文件清单仅供独立审计，不参与健康判定。")
+    result = recovery.split_history(result)
     layers = {row["path"]: row for row in result.get("recovery", {}).get("files", [])}
     if layers:
         out.append("补核来源为当前会话。" if result.get("liveRecovery") else "仅显示保存时的历史快照。")
-        out.append(recovery.summary(result) + "。重新读取仅核对路径。")
+        out.append(recovery.summary(result) + "。只核对路径，未证实的内容是否保留仍未知。")
     actual_keys = {os.path.normcase(path) for path in actual or []}
     for entry in reported_files:
         path = entry.get("path")

@@ -34,7 +34,7 @@ class LayerTests(unittest.TestCase):
 
     def check(self, result, counts):
         self.assertEqual(result["recovery"]["counts"],
-                         dict(zip(("recalled", "retained", "reread", "unverifiable"), counts)))
+                         dict(zip(("recalled", "retained", "delivered", "reread", "unverifiable"), counts)))
         self.assertEqual(len(result["recovery"]["files"]), 22)
         self.assertEqual(guard.recall_counts(result)["filesMatched"], 4)
         self.assertEqual(result["fileListStatus"], "unverified")
@@ -43,24 +43,59 @@ class LayerTests(unittest.TestCase):
         from recovery import reconcile
         first = self.evaluate()
         original = copy.deepcopy(first)
-        self.check(first, [4, 0, 0, 18])
+        self.check(first, [4, 0, 0, 0, 18])
         binding = {k: first[k] for k in ("sessionId", "epoch", "reportDigest", "evidenceRevision")}
         review = {"kind": "delivery", "ref": "review-17", "paths": self.paths[1:8]}
         context = {"kind": "context", "ref": "window-1", "paths": [],
                    "constraints": ["只读，不得展示凭据。"]}
         early = reconcile(first, dict(binding, events=[context, review]))
-        self.check(early, [4, 4, 0, 14])
+        self.check(early, [4, 0, 4, 0, 14])
         self.assertEqual(early["recovery"]["constraints"][0]["layer"], "retained")
         self.assertEqual(guard.recall_counts(early)["pinsMatched"], 0)
         self.assertEqual(early["level"], first["level"])
         git = {"kind": "read", "ref": "git-27", "paths": self.paths, "success": True}
         later = reconcile(early, dict(binding, events=[git, git]))
-        self.check(later, [4, 4, 14, 0])
+        self.check(later, [4, 0, 4, 14, 0])
         self.assertEqual(first, original)
         self.assertEqual(later["reportDigest"], original["reportDigest"])
         self.assertIn("主动回忆 4", guard.render(later))
         self.assertIn("重新读取恢复 14", handoff.render(self.report, self.root, "now", later))
         self.assertEqual(later, reconcile(later, dict(binding, events=[git])))
+
+    def test_retention_and_later_delivery_have_distinct_sources_in_either_order(self):
+        import recovery
+        first = self.evaluate()
+        binding = {k: first[k] for k in recovery.BINDING}
+        compact = {"kind": "context", "ref": "window-1", "paths": self.paths[3:6]}
+        incoming = {"kind": "delivery", "ref": "peer-1", "paths": self.paths[4:8],
+                    "constraints": [first["pins"][0]["text"]]}
+        read = {"kind": "read", "ref": "git-1", "paths": self.paths[:10], "success": True}
+        for order in ([read, incoming, compact], [compact, incoming, read]):
+            result = first
+            for event in order:
+                result = recovery.reconcile(result, dict(binding, events=[event]))
+            self.check(result, [4, 2, 2, 2, 12])
+            self.assertEqual(result["recovery"]["files"][4]["ref"], "window-1")
+            self.assertEqual(result["recovery"]["constraints"][0]["layer"], "delivered")
+            self.assertIn("压缩后送达 2", guard.render(result))
+            self.assertIn("已证实压缩保留 2", handoff.render(self.report, self.root, "now", result))
+            self.assertEqual(result["level"], first["level"])
+
+    def test_old_mixed_rows_are_split_on_read_without_rewriting_history(self):
+        old = self.evaluate()
+        rows = old["recovery"]["files"]
+        rows[4].update(layer="retained", kind="delivery", ref="peer-1")
+        rows[5].update(layer="retained", kind="context", ref="win-1")
+        old["recovery"]["constraints"][0].update(layer="retained", kind="delivery", ref="peer-1")
+        old["recovery"]["counts"] = dict(recalled=4, retained=2, reread=0, unverifiable=16)
+        sidecar = Path(self.root) / "old.json"
+        sidecar.write_text(json.dumps(old), encoding="utf8")
+        raw = sidecar.read_bytes()
+        result = guard.read_assessment(sidecar, self.root, self.report)
+        self.check(result, [4, 1, 1, 0, 16])
+        self.assertEqual(result["recovery"]["constraints"][0]["layer"], "delivered")
+        self.assertIn("压缩后送达（delivery · peer-1）", handoff.render(self.report, self.root, "now", result))
+        self.assertEqual(sidecar.read_bytes(), raw)
 
     def test_wrong_scope_and_fabricated_layers_do_not_count(self):
         from recovery import reconcile
@@ -74,7 +109,7 @@ class LayerTests(unittest.TestCase):
                 reconcile(result, {**binding, key: value, "events": [event]})
         for bad in (dict(event, success=False), dict(event, success=1),
                     dict(event, paths=["module_5.py", "a/../src/module_5.py", "other/src/module_6.py"])):
-            self.check(reconcile(result, dict(binding, events=[bad])), [4, 0, 0, 18])
+            self.check(reconcile(result, dict(binding, events=[bad])), [4, 0, 0, 0, 18])
         for bad in (dict(event, ref=""), dict(event, kind="recalled")):
             with self.assertRaises(ValueError):
                 reconcile(result, dict(binding, events=[bad]))
@@ -100,10 +135,10 @@ class LayerTests(unittest.TestCase):
         before = sidecar.read_bytes()
         packet = {k: first[k] for k in ("sessionId", "epoch", "reportDigest", "evidenceRevision")}
         packet["events"] = [{"kind": "delivery", "paths": self.paths[:8], "ref": "review-1"}]
-        self.check(cli(packet, "--reconcile", "-", "--report", path), [4, 4, 0, 14])
-        self.check(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"], [4, 0, 0, 18])
-        self.check(cli(packet, "--reconcile", "-"), [4, 4, 0, 14])
-        self.check(cli(self.report, "--save-report"), [4, 4, 0, 14])
+        self.check(cli(packet, "--reconcile", "-", "--report", path), [4, 0, 4, 0, 14])
+        self.check(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"], [4, 0, 0, 0, 18])
+        self.check(cli(packet, "--reconcile", "-"), [4, 0, 4, 0, 14])
+        self.check(cli(self.report, "--save-report"), [4, 0, 4, 0, 14])
         backfill = dict(self.report, files=[{"path": p} for p in self.paths])
         self.assertIn("already", cli(backfill, "--save-report", expected=1))
         dest = Path(self.root) / "note.md"
@@ -111,8 +146,8 @@ class LayerTests(unittest.TestCase):
                               "--session", "demo", "--state-dir", self.store, "--out", dest, "--confirmed"],
                              capture_output=True)
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn("上下文保留 4", dest.read_text(encoding="utf-8"))
-        self.check(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"], [4, 4, 0, 14])
+        self.assertIn("压缩后送达 4", dest.read_text(encoding="utf-8"))
+        self.check(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"], [4, 0, 4, 0, 14])
         self.assertEqual(sidecar.read_bytes(), before)
         self.event("UserPromptSubmit", prompt="新任务：检查界面", turn_id="next")
         cli(packet, "--reconcile", "-", expected=1)
@@ -204,7 +239,7 @@ class LayerTests(unittest.TestCase):
         from recovery import BINDING, update
         packet = {k: first[k] for k in BINDING}
         packet["events"] = [{"kind": "delivery", "paths": files[1:8], "ref": "review"}]
-        self.check(sessions.mutate("demo", self.root, lambda s: update(s, packet), self.store), [4, 4, 0, 14])
+        self.check(sessions.mutate("demo", self.root, lambda s: update(s, packet), self.store), [4, 0, 4, 0, 14])
         return repo
 
     def post_listing(self, cwd, command, output, ref="call_1", **extra):
@@ -219,11 +254,11 @@ class LayerTests(unittest.TestCase):
         out = self.git(repo, "diff", "--name-only")
         for i, bad in enumerate([out[:-7], out + "extra.txt\n", "Exit code: 1\nOutput:\n" + out,
                                  {"exit_code": 1, "output": out}, {"truncated": True, "output": out, "exit_code": 0}]):
-            self.check(self.post_listing(repo, command, bad, f"bad{i}"), [4, 4, 0, 14])
-        self.check(self.post_listing(repo, command, out, "child", agent_id="other"), [4, 4, 0, 14])
-        self.check(self.post_listing(repo, "echo git diff --name-only", out, "fake"), [4, 4, 0, 14])
+            self.check(self.post_listing(repo, command, bad, f"bad{i}"), [4, 0, 4, 0, 14])
+        self.check(self.post_listing(repo, command, out, "child", agent_id="other"), [4, 0, 4, 0, 14])
+        self.check(self.post_listing(repo, "echo git diff --name-only", out, "fake"), [4, 0, 4, 0, 14])
         result = self.post_listing(repo, command, out)
-        self.check(result, [4, 4, 14, 0])
+        self.check(result, [4, 0, 4, 14, 0])
         self.assertEqual({row["ref"] for row in result["recovery"]["files"] if row["layer"] == "reread"},
                          {"git-check:call_1"})
 
@@ -234,7 +269,7 @@ class LayerTests(unittest.TestCase):
         long_id = "a" * 160
         result = self.post_listing(repo, "git diff --name-only", self.git(repo, "diff", "--name-only"), long_id)
         self.assertIn(long_id, sessions.load("demo", self.root, self.store)["seenTools"])
-        self.check(result, [4, 4, 14, 0])
+        self.check(result, [4, 0, 4, 14, 0])
         self.assertLessEqual(len(result["recovery"]["files"][-1]["ref"]), 160)
 
     def test_auto_check_cannot_launch_configured_filters(self):
@@ -245,7 +280,7 @@ class LayerTests(unittest.TestCase):
         (repo / ".git/info/attributes").write_text("*.py filter=fixture\n")
         result = self.post_listing(repo, "git diff --name-only", out)
         self.assertFalse(marker.exists())
-        self.check(result, [4, 4, 14, 0])
+        self.check(result, [4, 0, 4, 14, 0])
 
     def test_auto_check_does_not_launch_nested_worktree_filters(self):
         repo = self.prepare_listing()
@@ -263,7 +298,7 @@ class LayerTests(unittest.TestCase):
         (sub / "file").write_text("edit\n")
         result = self.post_listing(repo, "git diff --name-only", out)
         self.assertFalse((sub / "filter-ran").exists())
-        self.check(result, [4, 4, 14, 0])
+        self.check(result, [4, 0, 4, 14, 0])
 
     def test_mixed_output_bound_to_git_commit_and_recorded_tree(self):
         self.paths[-1] = "src/文件.py"
@@ -273,10 +308,10 @@ class LayerTests(unittest.TestCase):
         log = self.git(repo, "log", "-1", "--oneline")
         paths = self.git(repo, "diff", "HEAD^", "--name-only")
         out = self.git(repo, "status", "--short", "--branch") + log + paths + "git version 2\n"
-        self.check(self.post_listing(self.root, command, out, "wrong"), [4, 4, 0, 14])
-        self.check(self.post_listing(repo, command, out.replace(log, "0000000 stale\n"), "stale"), [4, 4, 0, 14])
-        self.check(self.post_listing(repo, command, out.replace(paths, paths[:-8]), "short"), [4, 4, 0, 14])
-        self.check(self.post_listing(repo, command, out), [4, 4, 14, 0])
+        self.check(self.post_listing(self.root, command, out, "wrong"), [4, 0, 4, 0, 14])
+        self.check(self.post_listing(repo, command, out.replace(log, "0000000 stale\n"), "stale"), [4, 0, 4, 0, 14])
+        self.check(self.post_listing(repo, command, out.replace(paths, paths[:-8]), "short"), [4, 0, 4, 0, 14])
+        self.check(self.post_listing(repo, command, out), [4, 0, 4, 14, 0])
 
     def test_live_hook_blind_then_git_then_new_epoch(self):
         self.event("SessionStart", source="startup")
@@ -290,14 +325,14 @@ class LayerTests(unittest.TestCase):
             self.event("PostToolUse", tool_name="exec_command", tool_use_id=tool_id, tool_input={"cmd": cmd},
                        tool_response={"exit_code": exit_code, "output": "\n".join(self.paths)}, **extra)
             return sessions.load("demo", self.root, self.store)["lastAssessment"]["result"]
-        self.check(read("child", "git diff --name-only", agent_id="a"), [4, 0, 0, 18])
-        self.check(read("err", "git diff --name-only", 1), [4, 0, 0, 18])
-        self.check(read("junk", "echo git diff --name-only"), [4, 0, 0, 18])
+        self.check(read("child", "git diff --name-only", agent_id="a"), [4, 0, 0, 0, 18])
+        self.check(read("err", "git diff --name-only", 1), [4, 0, 0, 0, 18])
+        self.check(read("junk", "echo git diff --name-only"), [4, 0, 0, 0, 18])
         self.event("PostToolUse", tool_name="exec_command", tool_use_id="str",
                    tool_input=json.dumps({"cmd": "git diff --name-only"}),
                    tool_response="Process exited with code 0\nOutput:\n" + self.paths[4])
-        self.check(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"], [4, 0, 1, 17])
-        self.check(read("ok", "git diff HEAD^ --name-only"), [4, 0, 18, 0])
+        self.check(sessions.load("demo", self.root, self.store)["lastAssessment"]["result"], [4, 0, 0, 1, 17])
+        self.check(read("ok", "git diff HEAD^ --name-only"), [4, 0, 0, 18, 0])
         self.assertIn("重新读取恢复 18", str(self.event("UserPromptSubmit", prompt="guard show")))
         self.event("SessionStart", source="compact")
-        self.check(read("late", "git diff HEAD^ --name-only"), [4, 0, 18, 0])
+        self.check(read("late", "git diff HEAD^ --name-only"), [4, 0, 0, 18, 0])

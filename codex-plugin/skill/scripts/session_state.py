@@ -12,6 +12,7 @@ import re
 import sqlite3
 import time
 
+import recovery
 import runtime_status
 from guard import FILE_LIST_LABEL, git_changed_files, normalize_path, recall_counts, run_git
 
@@ -295,7 +296,7 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
                 and last["result"].get("reportDigest")):
             if result.get("reportDigest") != last["result"]["reportDigest"]:
                 raise ValueError("recall already saved; use --reconcile for new evidence or request guard check")
-            return last["result"]
+            return recovery.split_history(last["result"])
         if evidence_revision is not None and evidence_revision != revision:
             checked_recall = result.get("recallRevision")
             checked_epoch = result.get("epoch")
@@ -321,6 +322,7 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
 
 def begin_task(state):
     state.pop("deliveryWindow", None)
+    state.pop("compactCursor", None)
     # A switch must also work when the new objective is too sensitive to store.
     state.pop("phaseSource", None)
     for key in ("pins", "replacedPins"):
@@ -452,9 +454,9 @@ def status(state, state_dir=None, *, live=False):
         saved = last["result"]
         summary = {"level": saved["level"], "current": current, "policyVersion": last.get("policyVersion"),
                    **{k: last[k] for k in ("revision", "epoch", "at")}}
-        recovery = saved.get("recovery")
-        if recovery and "counts" in recovery:
-            summary["recoveryCounts"] = recovery["counts"]
+        layers = recovery.split_history(saved).get("recovery")
+        if layers and "counts" in layers:
+            summary["recoveryCounts"] = layers["counts"]
         if "fileListStatus" in saved:
             summary.update(recall_counts(saved), fileListStatus=saved["fileListStatus"],
                            evidenceStatus=saved["evidenceStatus"],
@@ -521,8 +523,8 @@ def display_status(state, detailed=False, state_dir=None, *, live=False):
     scope = info["constraintState"]
     lines.append(f"阶段 · {scope['phase'] or '未确认'} · 现行约束 {scope['active']} · 不生效 {scope['inactive']}")
     if last and "recoveryCounts" in last:
-        lines.append("上次核对 · 主动回忆 {recalled} · 上下文保留 {retained} · 重新读取恢复 {reread} · "
-                     "不可核验 {unverifiable}".format(**last["recoveryCounts"]))
+        lines.append("上次核对 · " + recovery.describe(last["recoveryCounts"]))
+        lines.append("压缩保留只计可核实引用。未证实的内容是否保留仍未知。")
     if detailed:
         runtime = info["runtime"]
         def stamp(key):
