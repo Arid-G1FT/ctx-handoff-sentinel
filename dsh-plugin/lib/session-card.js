@@ -1,4 +1,4 @@
-import { textOfContent } from './core.js'
+import { resumesTask, textOfContent } from './core.js'
 
 export const success = (text) => ({ kind: 'success', text })
 export const failure = (text) => ({ kind: 'error', text })
@@ -42,8 +42,6 @@ export function explicitCommand(session, { commandId, rawInput }) {
       (event.data.args !== undefined && event.data.args !== rawInput)) return null
   return { session: session.id, command: commandId, seq: event.seq }
 }
-
-export const resumesTask = (text) => /^(?:继续|请继续|继续执行|继续推进|下一步|continue|proceed)[。.!！]?$/iu.test(text.trim())
 
 export function taskBoundary(text) {
   if (resumesTask(text)) return { kind: 'same' }

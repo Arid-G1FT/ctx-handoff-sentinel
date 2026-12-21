@@ -20,7 +20,7 @@ import { isAbsolute, resolve } from 'node:path'
 import { reconcileTaskCard } from './lib/card-host.js'
 import { projectScope } from './lib/project-scope.js'
 import { defaultMemoryDir, executeMemory } from './lib/project-memory.js'
-import { explicitCommand, failure, lookupSession, readSessionCard, resumesTask, success, taskBoundary, userText } from './lib/session-card.js'
+import { explicitCommand, failure, lookupSession, readSessionCard, success, taskBoundary, userText } from './lib/session-card.js'
 import { recoveryStatus, recoveryText, latestCompaction, noticeReport, renderPanel } from './lib/session-recovery.js'
 import {
   ADVICE_MARKER,
@@ -28,6 +28,7 @@ import {
   PROBE_SOURCE,
   RECOVERY_SOURCE,
   REPORT_FIELD,
+  resumesTask,
   STATE_VERSION,
   adviceFor,
   applyGuardEvent,
@@ -169,9 +170,8 @@ function cacheView(state) {
  * Project one just-finished background verdict into a state snapshot that
  * `buildStatusText` can render.
  *
- * The durable projection only folds the injected verdict message on the next
- * step, so the command would otherwise report the previous state. This snapshot
- * lets `/guard check` return the full status immediately.
+ * Older hosts fold the notice only on the next model step. This snapshot
+ * makes the command response independent of the host's inbox support.
  */
 function withFreshReport(state, outcome) {
   const now = Date.now()
@@ -316,10 +316,10 @@ export function apply(ctx, config) {
 
   const auditScope = (session) => {
     const task = currentTask(session)
-    return { task, changed: task?.changed, project: projectScope(session) }
+    return { task, changed: task?.changed, project: projectScope(session), revision: readState(session).auditRevision }
   }
   const matchesScope = (session, scope) => {
-    if (!scope || guestTurns.has(session)) return false
+    if (!scope || guestTurns.has(session) || scope.revision !== readState(session).auditRevision) return false
     const task = currentTask(session)
     return scope.task === task && scope.changed === task?.changed && scope.project === projectScope(session)
   }
@@ -492,7 +492,7 @@ export function apply(ctx, config) {
    * human account only.
    */
   const deliverVerdict = (agent, outcome, target) => {
-    if (agent === undefined) return false
+    if (agent === undefined || !matchesScope(agent.session, outcome.scope)) return false
     const notice = buildVerdictNotice(outcome.report, outcome.assessment)
     const message = createInboxMessage({
       content: [{ type: 'text', text: notice.text }],
@@ -505,11 +505,13 @@ export function apply(ctx, config) {
         ...target,
       },
     })
-    // `inject()` only adds model-facing context: it is committed when the next
-    // step runs. A manual `/guard check` usually ends the turn, so an injected
-    // red verdict would sit in the inbox — the projection (and the popup that
-    // reads it) would stay empty. Wake the idle agent for red so the message is
-    // committed immediately; green/yellow stay zero-cost injections.
+    // Bind the notice to this insertion, not to a future model turn. Older
+    // hosts without a durable inbox keep the user/message delivery path.
+    const session = agent.session
+    if (agent.inbox && session.header?.id === session.id && Number.isSafeInteger(session.seq)) {
+      message.source.guardInbox = { session: session.id, seq: session.seq, id: message.id }
+    }
+    // Preserve the existing red wake-up policy. Quiet reports cost no extra turn.
     const red = outcome.assessment !== null && outcome.assessment !== undefined && outcome.assessment.level === 'red'
     const running = agent.status === 'running'
     pendingAudits.set(agent.session, { scope: outcome.scope, id: message.id, wake: red && !running })
@@ -649,8 +651,8 @@ export function apply(ctx, config) {
           const target = auditTarget(session)
           const compaction = latestCompaction(session)
           const outcome = await runBackgroundProbe(session, agent, reason)
-          if (outcome !== null && matchesAuditCompaction(target, readState(session).lastCompaction)) {
-            deliverVerdict(agent, outcome, target)
+          if (outcome !== null && matchesAuditCompaction(target, readState(session).lastCompaction) &&
+              deliverVerdict(agent, outcome, target)) {
             finishRecovery(session, compaction)
             logger.info(`dsh-context-guard: background verdict delivered for ${session.id} (${reason})`)
             return
@@ -773,7 +775,7 @@ export function apply(ctx, config) {
     key: 'contextGuard',
     stateSchema,
     stateVersion: STATE_VERSION,
-    init: (header) => initialGuardState(header),
+    init: initialGuardState,
     apply: applyGuardEvent,
     wire: {
       viewSchema,
@@ -790,11 +792,17 @@ export function apply(ctx, config) {
   // compact. All three only decide *when* to test — never how to grade.
   ctx.on('session/event', (session, event) => {
     const type = event?.type
+    if (type === 'agent/inbox/spliced') {
+      const pending = pendingAudits.get(session)
+      if (pending && event.data?.inserted?.[0]?.id === pending.id && readState(session).report?.seq === event.seq) {
+        reportedAudits.set(session, { scope: pending.scope, seq: event.seq })
+      }
+    }
     if (type === 'user/message' && isMainSession(session)) {
       observeTask(session, event)
       const pending = pendingAudits.get(session)
       if (pending && pending.id === event.data?.id) {
-        reportedAudits.set(session, { scope: pending.scope, seq: event.seq })
+        if (!event.data.source?.guardInbox) reportedAudits.set(session, { scope: pending.scope, seq: event.seq })
         pendingAudits.delete(session)
       }
       const captured = compactTasks.get(session)
@@ -934,7 +942,7 @@ export function apply(ctx, config) {
           visible = { ...state, report: null, probe: { ...state.probe, status: '历史自检，当前任务待核验' } }
         }
         if (pending || (captured?.waiting && options.autoProbe)) {
-          const label = pending ? '已返回，待入会话' : '本地核对，等待压缩后回合结束再复核'
+          const label = pending ? '已返回，待送达模型' : '本地核对，等待压缩后回合结束再复核'
           visible = { ...visible, probe: { ...state.probe, status: label } }
         }
         return success(renderPanel(session, visible, card, status))
@@ -995,7 +1003,7 @@ export function apply(ctx, config) {
               }
             }
             if (!matchesAuditCompaction(target, readState(session).lastCompaction)) return failure('自检期间发生了新压缩，旧回执未写入。')
-            deliverVerdict(agent, outcome, target)
+            if (!deliverVerdict(agent, outcome, target)) return failure('自检作用域已变更或无法送达，请重新核对。')
             finishRecovery(session, compaction)
             // `/guard check` returns the full state of record: a separate
             // `/guard status` run is no longer needed to see the verdict.
