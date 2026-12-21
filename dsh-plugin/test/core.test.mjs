@@ -505,6 +505,10 @@ test('handoff instruction demands the full session content', () => {
   const state = compact(baseState())
   state.pins.push({ text: 'do not touch the public API', at: 1, seq: 1 })
   const prompt = buildHandoffInstruction(state, { draftPath: '.dsh-handoff/HANDOFF-x.md' })
+  const outline = prompt.split('\n').filter(line => /^[12]\. \*\*/u.test(line))
+  assert.match(outline[0], /未固定.*直接禁令.*写入依据/)
+  assert.doesNotMatch(outline[0], /用户的大目标/)
+  assert.match(outline[1], /目标.*资料范围.*非目标.*授权/)
   for (const section of [
     '任务来源与授权边界',
     '目标与完成标准',
