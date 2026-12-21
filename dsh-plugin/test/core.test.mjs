@@ -5,6 +5,8 @@ import {
   PROBE_MARKER,
   PROBE_SOURCE,
   REPORT_FIELD,
+  adviceFor,
+  buildAdviceMessage,
   applyGuardEvent,
   assessReport,
   buildHandoffInstruction,
@@ -342,10 +344,7 @@ test('major omissions and evidence-free reports still demote', () => {
   assert.match(result.reasons.join('\n'), /漏报/)
 })
 
-// The real-world case that motivated the critical tier: a long kimi session
-// wrote 64 files, the self-check listed 5 (92% omitted) and still called itself
-// green. The user saw obvious degradation while the sentinel said yellow.
-test('losing almost all file memory is red, not yellow', () => {
+test('sparse coverage requires verification without inferring memory loss', () => {
   const state = compact(baseState())
   state.files = Array.from({ length: 64 }, (_, i) => ({
     path: `outputs/Kimi_DeepSeek_20261101/F${i}.md`,
@@ -370,14 +369,20 @@ test('losing almost all file memory is red, not yellow', () => {
     unknowns: ['a', 'b', 'c', 'd', 'e'],
     at: 10,
   })
-  assert.equal(result.level, 'red')
-  assert.equal(result.checks.files, 'fail')
+  assert.equal(result.level, 'yellow')
+  assert.equal(result.checks.files, 'warn')
   assert.equal(result.counts.missing, 59)
-  assert.match(result.reasons.join('\n'), /文件记忆/)
+  assert.doesNotMatch(result.reasons.join('\n'), /记忆.*失效|交接/)
   assert.match(result.reasons.join('\n'), /模型自评 green/)
 })
 
-test('a report that lists no files at all is red once >=10 files were written', () => {
+test('advice never expands permissions or prescribes switching on one alert', () => {
+  assert.doesNotMatch(adviceFor('green'), /扩范围/)
+  assert.doesNotMatch(buildAdviceMessage('red'), /立即交接|新开对话/)
+  assert.match(adviceFor('red'), /核对/)
+})
+
+test('a report with no file names is a local coverage warning', () => {
   const state = compact(baseState())
   state.files = Array.from({ length: 12 }, (_, i) => ({
     path: `src/f${i}.js`,
@@ -396,8 +401,8 @@ test('a report that lists no files at all is red once >=10 files were written', 
     unknowns: [],
     at: 10,
   })
-  assert.equal(result.level, 'red')
-  assert.match(result.reasons.join('\n'), /文件记忆已失效/)
+  assert.equal(result.level, 'yellow')
+  assert.match(result.reasons.join('\n'), /待核验/)
 })
 
 test('/guard show bumps the dock epoch so a hidden dock can return', () => {
