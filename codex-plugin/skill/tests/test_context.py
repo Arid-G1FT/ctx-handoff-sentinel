@@ -119,6 +119,7 @@ class ContextTests(unittest.TestCase):
         sessions.save_assessment("one", self.root, {}, {"level": "yellow", "reportDigest": "r1"},
                                  state_dir=self.store)
         self.assertNotIn("BAN-184", self.event("PostToolUse", agent_id="child", tool_name="noop", tool_use_id="2"))
+        self.assertNotIn("BAN-184", self.event("PostToolUse", tool_name="noop", tool_use_id="1"))
         auto = self.event("PostToolUse", tool_name="noop", tool_use_id="3")
         self.assertIn("BAN-184", auto)
         self.assertIn("VERIFY-672", auto)
@@ -126,6 +127,13 @@ class ContextTests(unittest.TestCase):
         self.assertNotIn("BAN-184", self.event("PostToolUse", tool_name="noop", tool_use_id="4"))
         self.assertNotIn("BAN-184", str(self.state()["lastAssessment"]))
         self.assertIn("VERIFY-672", self.event("SessionStart", source="resume"))
+
+    def test_closed_session_cannot_receive_recovery(self):
+        self.ask("禁止发布 CLOSED-1")
+        self.event("SessionStart", source="compact")
+        sessions.save_assessment("one", self.root, {}, {"level": "yellow"}, state_dir=self.store)
+        self.event("SessionEnd")
+        self.assertNotIn("CLOSED-1", self.event("PostToolUse", tool_name="noop", tool_use_id="late"))
 
     def test_automatic_recovery_not_after_switch_or_manual_check(self):
         self.ask("禁止发布 BAN-184")

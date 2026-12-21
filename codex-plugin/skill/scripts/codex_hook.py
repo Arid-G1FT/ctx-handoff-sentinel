@@ -266,11 +266,12 @@ def handle(payload, state_dir=None):
                         recovery.observe_shell(state, arguments, response, tool_cwd, tool_id)
                 if tool_id:
                     state["seenTools"] = (state["seenTools"] + [tool_id])[-512:]
-            if (not agent and not state["pending"] and state.get("restoreAfterReport") == state["epoch"]
-                    and context_card.same_scope(state, tool_cwd)):
-                state.pop("restoreAfterReport")
-                return context(event, "[ctx-guard] 首报后补回的任务参考，未经人工抽验。不得回填首报。\n"
-                               + context_card.pack(state))
+                if (not agent and not state.get("closed") and not state["pending"]
+                        and state.get("restoreAfterReport") == state["epoch"]
+                        and context_card.same_scope(state, tool_cwd)):
+                    state.pop("restoreAfterReport")
+                    return context(event, "[ctx-guard] 首报后补回的任务参考，未经人工抽验。不得回填首报。\n"
+                                   + context_card.pack(state))
         elif event == "PostModelRequest":
             delivery.compact_response(state, payload)
             usage = payload.get("token_usage")
