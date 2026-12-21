@@ -2,6 +2,8 @@
 
 [English](README.en.md) · [中文](README.zh-CN.md)
 
+[本地公测候选 · Codex 0.2.0 / DSH 0.4.0 · Quick start](docs/ctx-guard-beta.md)
+
 > **Listed in the DSH plugin market** ([market page](https://awesome-dsh-plugin.com/p/Arid-G1FT/ctx-handoff-sentinel--dsh-plugin/), category `session`):
 >
 > ```sh
@@ -136,7 +138,9 @@ The skill deliberately keeps the A/B/C answer **out of the user's conversation**
 the model writes it to a temp file, the script grades it, and only the verdict
 block is printed.
 
-## Verdict policy (short version)
+## Standalone skill verdict policy
+
+This table applies to `skill/scripts/guard.py`. In the new Codex and DSH plugins a sparse file list alone never triggers handoff.
 
 | Hard contradiction | Verdict |
 | --- | --- |
@@ -173,6 +177,7 @@ docs/upgrading-dsh.md  how to keep the plugin working across DSH releases
 node dsh-plugin/test/core.test.mjs
 node dsh-plugin/test/host.test.mjs
 node dsh-plugin/test/client.test.mjs
+node dsh-plugin/test/beta.test.mjs
 
 # skill
 python -m unittest discover -s skill/tests -p "test_*.py"

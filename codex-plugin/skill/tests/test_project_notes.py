@@ -113,7 +113,9 @@ class ProjectNotesTests(unittest.TestCase):
         self.assertIn("无法确定", self.run_note("read format"))
         self.assertIn("无法确定", self.run_note("save format Incorrect fallback."))
         (self.root / ".git").unlink()
-        with patch.dict(os.environ, {"GIT_DIR": str(self.base / "missing-metadata")}):
+        # patch.dict clears the process environment on exit, dropping empty
+        # inherited Git settings on Windows. Swap only Python's mapping.
+        with patch.object(os, "environ", {**os.environ, "GIT_DIR": str(self.base / "missing-metadata")}):
             self.assertIn("Reports use CSV", self.run_note("read format"))
 
     def test_invalid_and_sensitive_input_never_written_or_echoed(self):

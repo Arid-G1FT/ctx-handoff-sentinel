@@ -5,6 +5,13 @@ until they diverge.
 
 ## Unreleased
 
+### Local beta candidates · Codex 0.2.0 and DSH 0.4.0
+
+- Native task cards, scoped lookup, compact summaries, recovery after initial assessment and explicit project notes.
+- Single-recipient sharing where Codex provides matching identities. DSH rejects non-owner access and stale probe receipts.
+- A status panel distinguishes missing evidence from repeated conflicts. A sparse file list alone cannot request handoff.
+- [Usage and host boundaries](docs/ctx-guard-beta.md). These versions have no dependency on other memory plugins.
+
 - **Local task cards.** The standalone skill and DSH plugin can compare a
   scoped checklist against structured handoff observations. Each step reports
   its missing prerequisites. Test, acceptance and release receipts are evaluated

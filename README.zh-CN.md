@@ -2,6 +2,8 @@
 
 [English](README.en.md) · [中文](README.zh-CN.md)
 
+[本地公测候选 · Codex 0.2.0 / DSH 0.4.0 · Quick start](docs/ctx-guard-beta.md)
+
 > **已在 DSH 插件市场上架**（[市场页面](https://awesome-dsh-plugin.com/p/Arid-G1FT/ctx-handoff-sentinel--dsh-plugin/)，分类 `session`）：
 >
 > ```sh
@@ -108,7 +110,9 @@ python3 skill/scripts/handoff.py --root . --report .ctx-guard/report.json
 
 skill 刻意让 A/B/C 答案**不进用户的对话**：模型写到临时文件，脚本判分，只打印判定块。
 
-## 判定规则（速查）
+## 独立旧版技能的判定规则
+
+下表仅适用于独立的 `skill/scripts/guard.py`。Codex 与 DSH 新版插件单列文件证据，清单稀疏不会单独触发交接。
 
 | 硬矛盾 | 判定 |
 | --- | --- |
@@ -142,6 +146,7 @@ docs/upgrading-dsh.md  DSH 升级维护清单
 node dsh-plugin/test/core.test.mjs
 node dsh-plugin/test/host.test.mjs
 node dsh-plugin/test/client.test.mjs
+node dsh-plugin/test/beta.test.mjs
 
 # skill
 python -m unittest discover -s skill/tests -p "test_*.py"
