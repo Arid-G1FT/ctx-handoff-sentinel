@@ -29,6 +29,9 @@ def plain_request(prompt):
 
 
 def task_request(text):
+    from project_notes import SENSITIVE
+    if SENSITIVE.search(text):
+        return ""
     if "```" in text or "~~~" in text:
         return ""
     if re.fullmatch(r"(?:继续(?:开发|执行|工作)?|好的?|收到|确认|同意|可以|是|否|ok|yes|no|continue|go on)[。.!！]*", text, re.I):

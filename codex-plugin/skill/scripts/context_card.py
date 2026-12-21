@@ -54,7 +54,7 @@ def collect(state, text, turn, cwd):
         part = part.strip()
         if not part or len(part) > 160:
             continue
-        if re.match(r"^(?:禁止|不得|不要|不准|严禁|撤销|取消许可|只允许|仅允许|never |do not )", part, re.I):
+        if re.match(r"^(?:禁止|不得|不要|不准|严禁|不允许|切勿|请勿|撤销|取消许可|只允许|仅允许|never |do not )", part, re.I):
             kind = "limit"
         elif re.match(r"^(?:下一步|接下来|next step\b)", part, re.I):
             kind = "next"
@@ -75,6 +75,27 @@ def collect(state, text, turn, cwd):
                 hints.append(entry)
             else:
                 state["hintOverflow"] = True
+
+
+def review_material(state, pins):
+    """Check unpinned prohibitions as candidates, separately from confirmed rules."""
+    if not state.get("cardBranch"):
+        return pins, []
+    pins = [p for p in pins if not (p.get("kind") == "decision"
+            and p.get("source") == "UserPromptSubmit"
+            and re.match(r"^(?:允许|批准|授权|同意|allow |grant |approve )", p["text"], re.I))]
+    from guard import DENIAL, pin_key as normalized
+    registered = {x["text"] for x in pins if x.get("kind") not in sessions.TASK_FACT_KINDS}
+    limits = set()
+    for item in state.get("contextHints", []):
+        if item["kind"] != "limit":
+            continue
+        text = item["text"]
+        if DENIAL.fullmatch(normalized(text)):
+            limits.add(text)
+        elif match := re.fullmatch(r"撤销(.+?)(?:许可|授权)", text):
+            limits.add("禁止" + match[1])
+    return pins, sorted(limits - registered)
 
 
 def entries(state):
