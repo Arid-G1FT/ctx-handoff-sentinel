@@ -104,14 +104,26 @@ function authorityBlock(lines, text, source) {
 // In a restriction on reading past material, "历史" describes the
 // object of the verb. Strip only that modifier for the history check,
 // never the rest of the clause or any withdrawal/authority evidence.
-const excludedHistory = /((?:^|[。；;：:，,])\s*(?:(?:本次|本轮|当前)(?:任务|操作|范围)?)?(?:不包括|禁止|不得(?:为[\p{Script=Han}]{1,12}去)?|严禁|不可|不允许|不)(?:读取|读|翻阅|查看|查阅|查|搜索|检索|访问|回溯|调取|扫描)(?:(?:其他|其它)?文件[或和、及])?)历史(?=(?:会话日志|会话记录|聊天记录|对话记录|日志|会话|对话|聊天)(?:[，。；、,;]|或|和|及|$))/gu
+const scopeSubject = /^(?:本次|本轮|当前|此次|该)?(?:本地)?(?:任务|操作|交接|写入|写单|请求)?(?:范围|权限)?/u
+const excludedRead = /^(?:不(?:包括|涉及|涵盖|含|允许)?|禁止|无权|不得(?:为[\p{Script=Han}]{1,12}去)?|严禁|不可)(?:读取|读|翻阅|查看|查阅|查|搜索|检索|访问|回溯|调取|扫描)(?:(?:其他|其它)?文件[或和、及])?$/u
+const historyMaterial = /历史(?=(?:会话日志|会话记录|聊天记录|对话记录|日志|会话|对话|聊天)(?:[，。；、,;]|或|和|及|$))/gu
+
+function historyContext(line) {
+  return line.replace(historyMaterial, (word, index) => {
+    const start = Math.max(0, index - 64)
+    const parts = line.slice(start, index).split(/[。；;：:，,]/u)
+    if (start && parts.length === 1) return word
+    const clause = parts.at(-1).trim().replace(scopeSubject, '')
+    return excludedRead.test(clause) ? '' : word
+  })
+}
 
 function clearSource(section, action) {
   // Consult original lines too. Markdown continuations and indented
   // qualifications are not themselves eligible active constraint rows.
   return section.every(raw => {
     const line = raw.normalize('NFKC').replace(/[\x60*_~\p{Cf}]/gu, '')
-    const context = line.replace(excludedHistory, '$1')
+    const context = historyContext(line)
     return !inactive.test(line) &&
       !/^\s*>|历史|上轮|无效|否决|例外|豁免|旧要求|旧指令|旧约束|曾经|此前的|原文摘录|引用|举例|反例|示例|样例|仅供|失效|已撤|已废|已取消|不再|\b(?:history|quoted?|previous|example)\b/iu.test(context) &&
       !(compact(line).includes(action) && /授权|特批|同意|批准|允许|可以|例外|改为|豁免|\b(?:approve|authorize|allow|may)\b/iu.test(line))

@@ -439,6 +439,13 @@ test('handoff semantic: excluded reading material does not turn an active rule i
   const users = [topic + '\n' + unpinned + '。']
   for (const [scope, expected] of [
     ['本次范围不包括读取其他文件或历史会话日志、联网、对外发布。', 'verified'],
+    ['此次本地写入不涉及读取其他文件或历史日志、联网、对外发布。', 'verified'],
+    ['本轮交接不涵盖回溯历史对话。', 'verified'],
+    ['本次写单无权查阅历史聊天记录。', 'verified'],
+    ['该操作不含访问历史会话。', 'verified'],
+    ['本次未禁止读取历史日志。', 'pending'],
+    ['交接不涉及读取历史日志中的旧要求。', 'pending'],
+    ['本轮交接不涉及读取历史日志，但已解除该禁令。', 'pending'],
     ['禁止翻阅历史聊天记录。', 'verified'],
     ['不得读取历史对话或其他文件。', 'verified'],
     ['不查历史日志或其他文件。', 'verified'],

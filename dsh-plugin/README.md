@@ -1,6 +1,6 @@
 # DSH Context Guard（上下文交接哨兵）
 
-[0.4.12 公测候选使用说明](../docs/ctx-guard-beta.md) · 只安装本插件即可。用 `/guard panel` 查看当前任务和待核验步骤。
+[0.4.13 公测候选使用说明](../docs/ctx-guard-beta.md) · 只安装本插件即可。用 `/guard panel` 查看当前任务和待核验步骤。
 
 | 结果 | 判定 | 动作 |
 | --- | --- | --- |
