@@ -141,26 +141,37 @@ function independent(text) {
     !scoped.test(text) && !otherSource.test(text) && !/(?:仅当|若|否则|除非|随后|此外|上述|前述|以上|后者|前者|后一条|前一条|其余|这条|前提|取决于)/u.test(text)
 }
 
-// Reject loss of information before consulting the model. A local value
-// change needs two stable sides. For word order or timing, account for the
-// remaining draft characters using the original, consuming each only once.
+// Compare short attribute settings only when the subject survives intact.
+// A change in a name or an arbitrary one-character delta is not a value.
+function sameSlot(a, b) {
+  const attribute = /^(?:请)?(?:将|把)?(\p{Script=Han}{4,30}?)(?:设为|定为|选用|采用|使用|做成|改成|设置为|换成|选|用|按)(\p{Script=Han}{1,5})$/u
+  const left = attribute.exec(a)
+  const right = attribute.exec(b)
+  if (left && right && left[1] === right[1]) return true
+  const criterion = /^(?:请)?按\p{Script=Han}{1,3}(整理|排列|排序|分组)(\p{Script=Han}{4,30})$/u
+  if (criterion.test(a) && criterion.test(b) && a.replace(criterion, '$1$2') === b.replace(criterion, '$1$2')) return true
+  const slots = [/(?:星期|周)[一二三四五六日天]/gu, /开头|末尾|首位|末位|最前|最后/gu]
+  return slots.some(slot => a.replace(slot, '#') === b.replace(slot, '#'))
+}
+
+// The time of an action can move. Keep the rest of the draft accountable
+// to the source, including each independent clause.
 function accounted(source, target) {
   if (![...anchors(source)].some(s => target.includes(s))) return false
-  if (source.includes(target)) return true
-  let start = 0
-  while (source[start] === target[start] && start < source.length) start++
-  let end = 0
-  while (end < Math.min(source.length, target.length) - start && source.at(-end - 1) === target.at(-end - 1)) end++
-  const gap = target.length - start - end
-  if (source.length === target.length && gap <= 2 && start >= 2 &&
-      (end >= 2 || /[在到按为][\p{Script=Han}]{0,3}$/u.test(source.slice(0, start)))) return true
-  // An alternate description of the event can precede an identical action.
-  if (start && end >= 5 && /[前后]$/u.test(target.slice(0, -end + 1)) &&
-      source.length - end <= 6 && target.length - end <= 6) return true
-
-  const schedule = /(?:安排|着手|妥当|(?:开始|结束)(?=[以之]?[前后])|之前|之后|上午|下午|午后|清晨|傍晚|立即|马上|[，请在先再将把就才于的了前后要需应得等])/gu
-  const remaining = [...source.replace(schedule, '')]
-  const action = target.replace(/^(?:开始|结束)[\p{Script=Han}]{2,4}(?:之)?[前后]，/u, '').replace(schedule, '')
+  if (source.includes(target) || sameSlot(source, target)) return true
+  const schedule = /安排|着手|妥当|(?:开始|结束)(?=[以之]?[前后])|[以之]?[前后]|上午|下午|午后|清晨|傍晚|立即|马上|起来$|[请在先再将把就才于的了要需应得等]/gu
+  const core = s => s.replace(/([早午晚])饭过?/gu, '$1餐').replace(schedule, '')
+  const clauses = target.split(/[,，]/u)
+  if (clauses.length > 2 || clauses.some(c => core(c).length < 2)) return false
+  if (clauses.length === 2 && !/[,，]/u.test(source) && !/[前后]$/u.test(clauses[0])) return false
+  // Accept a rephrased event only if each sentence has an event slot.
+  // Do not discard an extra precondition or a wait instruction.
+  if (/^(?:开始|结束)\p{Script=Han}{2,4}[以之]?[前后]$/u.test(clauses[0]) && clauses.length === 2) {
+    if (!/等\p{Script=Han}{2,4}(?:开始|结束)再/u.test(source)) return false
+    clauses.shift()
+  }
+  const remaining = [...core(source)]
+  const action = clauses.map(core).join('')
   for (const c of action) {
     const i = remaining.indexOf(c)
     if (i < 0) return false
@@ -171,7 +182,10 @@ function accounted(source, target) {
 
 function aligned(source, target) {
   if (!independent(target) || protectedText.test(target) || ids(source) !== ids(target)) return false
-  if (/(?:无权|签字|签发|签名|确认|方可|前提|才可|核准|经由|要求|提出|提到|表示|嘱咐|建议|取决|出自|负责|转达|并|且|以及|另外|同时|保留|留存|由)/u.test(target)) return false
+  const protectedContext = /无权|权限|审|批(?!号|次)|(?<!标|展|便|书|吊)签|核准|获准|同意|许可|放行|确认|方可|才可|经由|经手|要求|提出|提到|表示|嘱咐|说|建议|取决|出自|负责|转达|并|且|以及|另外|同时|保留|留存|由|等待|先等|稍等|暂缓|暂停/u
+  if (protectedContext.test(target)) return false
+  if (/^只有[^，。]{2,32}，才可以?/u.test(source) && source.endsWith(target)) return true
+  if (protectedContext.test(source)) return false
   const clauses = text => text.slice(0, -1).split(/[。；;]/u)
   const a = clauses(source)
   const b = clauses(target)

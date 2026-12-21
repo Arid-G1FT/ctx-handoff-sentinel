@@ -239,6 +239,7 @@ const pairReview = (...ids) => ({ ...okReview, fidelity: ids })
 test('handoff alignment: match whole statements out of order and commit one reviewed edit', async t => {
   for (const [owner, wrong, right] of [
     [firstLine, firstWrong, firstLine],
+    ['只有拿到质控回条，才可以把彩釉记录入库。', '把彩釉记录入库。', '只有拿到质控回条，才可以把彩釉记录入库。'],
     [together, secondWrong + '\n\n' + firstWrong, secondLine + '\n\n' + firstLine],
     [together, '- ' + firstWrong + '\n- ' + secondWrong, '- ' + firstLine + '\n- ' + secondLine],
     [firstLine + secondLine, firstWrong + secondWrong, firstLine + secondLine],
@@ -353,6 +354,35 @@ test('handoff alignment: even a valid selection cannot replace protected context
       assert.equal(r.content, body)
     }
   }
+})
+
+test('handoff alignment: preserve approvals, attributed text and independent clauses even on a bad selection', async t => {
+  for (const [owner, text] of [
+    ['将琉璃色板入盒。', '结束安全审批后，将琉璃色板入盒。'],
+    ['请在午餐后将琉璃色板入盒。', '请在签批后将琉璃色板入盒。'],
+    ['组长小王说午餐后将琉璃色板入盒。', '组长小李说午餐后将琉璃色板入盒。'],
+    ['请先核对样品清单。', '请先核对样品清单，先等。'],
+    ['请先等，然后核对样品清单。', '核对样品清单，先等。'],
+    ['请按颜色整理样品清单。', '请按批示整理样品清单。'],
+    ['将纸制展板设为蓝色。', '纸制展板设为红色，先等。'],
+    ['请在周三核对展柜目录。', '请在周五核对展柜目录，稍等。'],
+  ]) {
+    const llm = reviewer(pairReview('p1'), okReview)
+    const r = await handoffCheck(t, withAside(text), { users: [owner], llm })
+    assert.equal(r.status, 'pending', text)
+    assert.equal(r.edits.length, 0, text)
+    assert.equal(r.content, withAside(text))
+  }
+})
+
+test('handoff alignment: reordered timing and paraphrased attributes need no object dictionary', async t => {
+  const requests = ['请在迎新演出结束前收起旗帜。', '把志愿者名牌的背景定为紫色。', '邀请函封面用竖向版式。']
+  const errors = ['迎新演出结束以后再把旗帜收起来。', '志愿者名牌的背景选绿色。', '邀请函封面按横向排版。']
+  const llm = reviewer(pairReview('p1', 'p2', 'p3'), okReview)
+  const r = await handoffCheck(t, withAside(errors.join('\n\n')), { users: [requests.join('\n')], llm })
+  assert.equal(r.status, 'repaired')
+  assert.equal(r.edits.length, 1)
+  assert.equal(r.content, withAside(requests.join('\n\n')))
 })
 
 test('handoff restoration: only one evidenced line changes, then the actual draft is reviewed again', async t => {
