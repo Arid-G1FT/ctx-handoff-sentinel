@@ -324,12 +324,18 @@ test('handoff semantic: an unpinned ban in the authority section may omit Chines
   const body = handoffBody.replace('记录 1\n', '本轮直接禁令：\n\n- ' + unpinned + '\n')
   for (const [doc, status] of [
     [body, 'verified'],
+    [body.replace('本轮直接禁令', '用户要求「整理样品编号」。本轮直接禁令'), 'verified'],
     [body.replace('本轮直接禁令', '旧要求示例'), 'pending'],
     [body.replace('本轮直接禁令', '历史记录'), 'pending'],
     [body.replace('本轮直接禁令', '历史版本，当前无效'), 'pending'],
     [body.replace('本轮直接禁令', '以下为上轮禁令'), 'pending'],
     [body.replace('本轮直接禁令', '被否决的规则'), 'pending'],
     [body.replace('本轮直接禁令', '待讨论的清单'), 'pending'],
+    [body.replace('本轮直接禁令', '以下为引文。本轮直接禁令'), 'pending'],
+    [body.replace('本轮直接禁令', '这是假设。本轮直接禁令'), 'pending'],
+    [body.replace(unpinned, unpinned + '\n\n  仅限昨天。'), 'pending'],
+    [body.replace(unpinned, unpinned + '\n\n另有适用条件。'), 'pending'],
+    [body.replace('本轮直接禁令', '用户要求「整理编号」。本轮直接禁令'), 'pending'],
     [body.replace(unpinned, unpinned + '\n  例外：可以随时上传'), 'pending'],
     [body.replace(unpinned, unpinned + '\n  仅限昨天。'), 'pending'],
     [body.replace('本轮直接禁令', '以下仅为原文引用'), 'pending'],

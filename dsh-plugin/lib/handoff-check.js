@@ -71,7 +71,7 @@ const inactive = /(?:(?<!没有|未)(?:撤销|撤回|取消|废止|废除|过期
 
 // Exact rows establish presence. A mention elsewhere, even in a quote, is
 // never a reason to reinsert a missing row over a possible correction.
-function authorityBlock(lines, text) {
+function authorityBlock(lines, text, source) {
   // In section one require a freestanding statement, immediately under
   // the heading or introduced by an explicit current prohibition label.
   // A continuation can narrow or reverse a sentence without naming its target.
@@ -81,11 +81,15 @@ function authorityBlock(lines, text) {
   if (occurrences.length !== 1) return false
   const [i] = occurrences
   if (lines[i + 1]?.trim()) return false
+  const rest = lines.slice(i + 1).filter(line => line.trim())
+  if (rest.length && (rest.length !== 1 || !/^(?:本次|本轮)?(?:写入|操作|任务|交接)(?:依据|来源|路径|回执)(?:是|[:：])/u.test(rest[0]))) return false
   const intro = lines.slice(1, i).filter(line => line.trim())
   if (!intro.length) return true
   if (intro.length !== 1) return false
-  const label = intro[0].split('。').at(-1)
-  return /^(?:用户对)?(?:本轮|当前|本次)(?:资料|任务)?(?:有一项|的)?(?:直接|明确)?(?:禁令|禁止项)[:：]$/u.test(label)
+  // A goal quoted in the label must actually start this owner's message.
+  const label = /^(?:用户要求「([^「」。]+)」(，[^。]+)?。)?(?:用户对)?(?:本轮|当前|本次)(?:资料|任务)?(?:有一项|的)?(?:直接|明确)?(?:禁令|禁止项)[:：]$/u.exec(intro[0])
+  if (!label) return false
+  return !label[1] || source.replace(/^(?:本轮)?目标[:：]/u, '').startsWith(label[1] + (label[2] ?? ''))
 }
 
 function clearSource(section, action) {
@@ -124,7 +128,7 @@ function checkPins(pins, rows, document, originals) {
       const matches = rows.filter(row => (row.active || row.section === 1) &&
         row.text.replace(/。$/u, '') === text.replace(/。$/u, ''))
       const sections = new Set(matches.map(row => row.section))
-      if ((sections.has(1) && !authorityBlock(originals[1], text)) || matches.some(row => row.historical) ||
+      if ((sections.has(1) && !authorityBlock(originals[1], text, direct)) || matches.some(row => row.historical) ||
           [...sections].some(i => !clearSource(originals[i], action))) return { detail: 'conflict' }
       if (matches.length) continue
     }
@@ -224,7 +228,7 @@ function semanticPlan(text, job, result, prose) {
     if (!text && missing.includes(source)) return pending('missing')
     if (!text) continue
     const restore = required.get(text)?.restore || missing.includes(source)
-    required.set(text, { text, restore, direct: !required.get(text)?.restore })
+    required.set(text, { text, restore, direct: !required.get(text)?.restore && source })
   }
   const lines = text.split('\n')
   if (!unrelated.every(i => isolatedAside(lines, i, prose.get(i), users))) return pending('ambiguous')
@@ -274,8 +278,9 @@ async function checkWrite(ctx, job, exec, result, edits) {
     return 'pending'
   }
   const prose = new Map()
-  const initial = pins.map(pin => !pin.restore && job.users?.some(t => directBan(t, safeBan) === pin.text)
-    ? { ...pin, direct: true } : pin)
+  const initial = pins.map(pin => pin.restore ? pin : {
+    ...pin, direct: job.users?.find(t => directBan(t, safeBan) === pin.text),
+  })
   let plan = inspectHandoff(value.after, initial, job.marker, prose)
   if (job.users && (plan.status !== 'pending' || plan.detail === 'missing')) {
     const draft = value.after.slice(0, value.after.indexOf(job.marker))
