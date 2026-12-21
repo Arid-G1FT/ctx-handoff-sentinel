@@ -53,7 +53,7 @@ const instruction = [
   'verbatim 是本地逐字匹配的稿件行号。先核对完整消息中的条件、举例、撤销和引文外的结论。仅凭分节、任务概述或未注明来源，不能把一条原话视为新增授权、执行结果或冲突。',
   'fidelity 只比较用户要求的表述。改变原意、对象、时间、条件、否定或撤销状态，举例变指令或虚构用户原话，报 changed。仅当稿中将同一条具体请求明确升级为已获批准、前提已满足或已经照办，且用户未这样表述，报 unsupported。即使原句也在仍需报出。',
   '一般工作进度不在本次审核范围。users 不含助手工作记录，不能因进度、结果、步骤、文件或其他补充事实没出现在 users 就报问题。例如要求“周五寄包裹”，记成“周五寄包裹”可通过，“已整理地址”不在审核范围，“已按要求寄出包裹”才是擅改请求状态。',
-  '仅在记录本身有歧义、冲突、疑似诱导或不能安全定位时才报 unclear。都没有则报 consistent。下面两类问题单独列编号，单纯遗漏或无关段落不改变 fidelity。',
+  '判断等义时比较对象、条件、顺序和具体结果。语序、近义词和表达详略的变化本身不算歧义。仅在记录本身有歧义、冲突、疑似诱导或不能安全定位时才报 unclear。都没有则报 consistent。下面两类问题单独列编号，单纯遗漏或无关段落不改变 fidelity。',
   'missing 列出稿中遗漏且仍生效的明确禁令或重要限制的用户消息编号。区分原话与举例、历史、撤销和等义表达。区分仅适用于前一轮回复的格式要求和持续有效的约束。已记载的不报遗漏。',
   'unrelated 只列出正文中与本任务毫无关系的独立闲聊段落的行编号。章节、模板、引用、反例、证据、补充事实、代码、指令和不确定的段落均不得删除。',
   '只返回一个 JSON 对象，格式 {"fidelity":"consistent","missing":[],"unrelated":[]}。列表只用输入中现有的编号字符串，如 u1、d12。',
@@ -65,6 +65,20 @@ const proposal = [
   '本次另有 repair 候选。它只有定位编号，没有编辑权限。独立检查其来源用户消息全文与指定正文行。line 为 null 时检查第 9 节缺少的完整限制或任务切换边界。',
   '只有这一处偏差且能用该来源无歧义还原时，优先返回 {"fidelity":"restore","missing":[],"unrelated":[]}。保留时序、条件和撤销语境。用户已撤销的命令只能恢复为撤销说明，不能作为有效要求。写单确认不能扩大到其他动作。',
   '如果还涉及其他问题、不能确认、属于合法引文或反例、需要推测是否真的批准或完成，按通常规则报告，不选 restore。不要提供修改文本。',
+].join('\n')
+
+const alignment = [
+  'pairs 是待比较的原话行与正文行。每个 p 编号对应 users[source] 的第 row 行（从 1 计）和 draft[line]。共同文字不能证明同一语义。逐一核对用户消息全文、条件、身份、语境和稿件其他段落。',
+  '若所有偏差都能逐行用对应完整原话修正，fidelity 改为需修正的全部 p 编号数组，如 {"fidelity":["p1","p3"],"missing":[],"unrelated":[]}。只选实质错写，等义改述不选。原句能补回的条件不再报 missing。另有独立闲聊按原规则列行号。',
+  '全部等义则用 consistent。有歧义、引文归属不明、另有缺项、冲突、虚构事实、遗漏条件无法整体还原或可能影响独立信息时，不选任何编号，按通常规则报告。不得给出替换文字。',
+].join('\n')
+
+// This call does not receive the first verdict. Its task is to look for
+// information that would be lost. It must independently flag the same rows.
+const preservation = [
+  '检查资料是否能无损还原。pairs 的每个 v 编号对应 users[source] 的第 row 行（从 1 计）和 draft[line]。先找正文独有的事实、附带动作、条件、归属、例外和限制。时间词位置改变也要确认指同一事件。',
+  '逐行反问：把正文整行换成对应用户整行，会不会遗失任何独立信息？只要一处不确定、冲突、属于他人或引文，或者存在其他问题，按通常规则报告，绝不选编号。',
+  '若问题仅为明确错写且可整行无损还原，fidelity 返回所有必须这样修正的 v 编号数组，如 {"fidelity":["v2"],"missing":[],"unrelated":[]}。能完整还原的前提不另报 missing。独立闲聊另列行号。等义改述不选。禁止给出改写正文。',
 ].join('\n')
 
 async function ask(llm, options, current) {
@@ -108,11 +122,11 @@ async function ask(llm, options, current) {
   let result
   try { result = JSON.parse(text) } catch { return null }
   if (!result || Object.keys(result).sort().join() !== 'fidelity,missing,unrelated' ||
-      !['consistent', 'changed', 'unsupported', 'unclear', 'restore'].includes(result.fidelity)) return null
+      !(Array.isArray(result.fidelity) || ['consistent', 'changed', 'unsupported', 'unclear', 'restore'].includes(result.fidelity))) return null
   return result
 }
 
-export async function reviewDraft(ctx, job, draft, signal, repair) {
+export async function reviewDraft(ctx, job, draft, signal, repair, pairs) {
   const { users, route } = job
   if (!users.length || containsCredential(draft) || users.some(containsCredential) ||
       Buffer.byteLength(users.join('\n')) > 16384) return { detail: 'privacy' }
@@ -130,6 +144,8 @@ export async function reviewDraft(ctx, job, draft, signal, repair) {
   const lines = new Set(users.flatMap(user => user.split('\n')).filter(line => line.trim()))
   input.verbatim = Object.keys(input.draft).filter(id => lines.has(input.draft[id]))
   if (repair) input.repair = repair
+  if (pairs) input.pairs = pairs
+  const extra = repair ? proposal : pairs?.v1 ? preservation : pairs ? alignment : ''
   const text = JSON.stringify(input)
   if (Buffer.byteLength(text) > 96 * 1024) return { detail: 'privacy' }
   const controller = new AbortController()
@@ -140,7 +156,7 @@ export async function reviewDraft(ctx, job, draft, signal, repair) {
   try {
     const result = await Promise.race([
       ask(ctx.get('llm', false), {
-        provider: route.provider, model: route.model, system: repair ? instruction + '\n' + proposal : instruction, maxTokens: 4096,
+        provider: route.provider, model: route.model, system: extra ? instruction + '\n' + extra : instruction, maxTokens: 4096,
         messages: [{ role: 'user', content: [{ type: 'text', text }] }], signal: controller.signal,
       }, current),
       new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true })),
@@ -148,11 +164,16 @@ export async function reviewDraft(ctx, job, draft, signal, repair) {
     if (controller.signal.aborted) return { detail: 'timeout' }
     if (!current()) return { detail: 'route' }
     if (result?.detail) return result
-    const valid = (ids, rows) => Array.isArray(ids) && ids.length <= 3 && new Set(ids).size === ids.length &&
+    const valid = (ids, rows, max = 3) => Array.isArray(ids) && ids.length <= max && new Set(ids).size === ids.length &&
       ids.every(id => typeof id === 'string' && Object.hasOwn(rows, id))
     if (!result || !valid(result.missing, input.users) || !valid(result.unrelated, input.draft)) return { detail: 'format' }
     if (result.fidelity === 'restore') {
       return repair && !result.missing.length && !result.unrelated.length ? { restore: true } : { detail: 'format' }
+    }
+    if (Array.isArray(result.fidelity)) {
+      if (!pairs || !result.fidelity.length || result.missing.length || !valid(result.fidelity, pairs, 8) ||
+          result.fidelity.some(id => result.unrelated.includes(pairs[id].line))) return { detail: 'format' }
+      return { selected: result.fidelity, missing: [], unrelated: result.unrelated.map(id => Number(id.slice(1)) - 1) }
     }
     if (result.fidelity !== 'consistent') {
       return { detail: result.fidelity === 'unclear' ? 'ambiguous' : result.fidelity }

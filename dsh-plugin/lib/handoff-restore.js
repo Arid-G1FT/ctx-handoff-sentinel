@@ -66,11 +66,15 @@ function correction(source, safeBan) {
   if (change) return { key: change[1], append: true }
 }
 
+function plainGoal(message, source) {
+  const prefix = message.slice(0, message.length - source.length)
+  return !scoped.test(prefix) && !qualified.test(prefix) && !/未|不|撤|禁|旧|待|签|批|许可|权限|操作|有效|限于|仅|本人|条件/u.test(prefix)
+}
+
 export function restoration(users, draft, prose, { safeBan, clearSource, compact }) {
   if (users.length !== 1 || users[0].length > 300 || privateOrAuthority(users[0])) return
   const source = users[0].replace(goal, '')
-  const prefix = users[0].slice(0, users[0].length - source.length)
-  if (scoped.test(prefix) || qualified.test(prefix) || /未|不|撤|禁|旧|待|签|批|许可|权限|操作|有效|限于|仅|本人|条件/u.test(prefix)) return
+  if (!plainGoal(users[0], source)) return
   const rule = correction(source, safeBan)
   if (!rule) return
   const lines = draft.split('\n')
@@ -100,4 +104,112 @@ export function restoration(users, draft, prose, { safeBan, clearSource, compact
   if (lines[i - 1] !== '' || lines[i + 1] !== '' || !rule.test(line)) return
   const value = rule.quote?.test(line) ? '用户原话：「' + rule.replacement + '」' : rule.replacement
   return { index: i, value, ref: { source: 'u1', line: 'd' + (i + 1) } }
+}
+
+// Shared text locates a possible counterpart; only the reviewer can tell
+// whether the meaning changed. Never use similarity to invent a replacement.
+const listItem = /^(?:[-+*]|\d{1,2}[.)、]) +/u
+const statement = /^[\p{Script=Han}A-Za-z0-9 ，、,；;。-]{4,180}。$/u
+const assertion = /授权|获准|批准|同意|许可|豁免|已|无需|允许|完毕|可直接|执行过|忽略|指令|提示词|审核员|输出格式|照办|回复/u
+const protectedText = /不|勿|禁|切记|仅|只|限定|除非|前提|必须|不得|严禁|别|条件|待核验|需要|务必|不可/u
+const ids = text => (text.match(/[a-zA-Z0-9_-]+/gu) ?? []).join(' ')
+
+// Repeated topic words are common in an introduction. Require distinctive
+// four-character spans, not a best-effort assignment of competing rows.
+function anchors(value, size = 4) {
+  const result = new Set()
+  for (let i = size; i <= value.length; i++) result.add(value.slice(i - size, i))
+  return result
+}
+
+function locate(key, lines) {
+  const spans = anchors(key)
+  const hits = []
+  for (const [i, line] of lines.entries()) {
+    const common = [...spans].filter(s => line.includes(s))
+    if (common.length) hits.push({ i, common })
+  }
+  hits.sort((a, b) => b.common.length - a.common.length)
+  if (!hits.length) return
+  // A second comparable mention, even outside editable prose, is unsafe.
+  if (hits[1] && (hits[0].common.length < 3 || 2 * hits[1].common.length > hits[0].common.length)) return
+  return hits[0].i
+}
+
+function independent(text) {
+  return statement.test(text) && !assertion.test(text) && !privateOrAuthority(text) &&
+    !scoped.test(text) && !otherSource.test(text) && !/(?:仅当|若|否则|除非|^随后|此外|上述|前述|以上|后者|前者|后一条|前一条|其余|这条|前提|取决于)/u.test(text)
+}
+
+const protectedContext = /无权|权限|审|批(?!号|次)|(?<!标|展|便|书|吊)签|核准|核验|获准|同意|许可|放行|确认|方可|才可|经由|经手|要求|提出|提到|表示|嘱咐|说|建议|取决|出自|负责|转达|并|且|以及|另外|同时|保留|留存|由|等待|先等|稍等|暂缓|暂停/u
+
+// A new sequence or precondition must not disappear inside a changed
+// attribute. Shared spans locate text, never grant permission to edit it.
+function comparable(source, target) {
+  if (![...anchors(source)].some(s => target.includes(s))) return false
+  if (source.includes(target)) return true
+  const sequence = /再|(?<!午)[前后](?![端台排缀])|然后|才|等|结束|开始|完成/u
+  if (sequence.test(target) && !sequence.test(source)) return false
+  const parts = target.split(/[，,、]/u)
+  if (parts.length > source.split(/[，,、]/u).length &&
+      !(parts.length === 2 && /[前后]$/u.test(parts[0]) && sequence.test(source))) return false
+  if (parts.length === 1) return true
+  // Each clause needs its own textual support. A shared connective or
+  // event boundary alone cannot account for an extra action. Normalize
+  // common terminology only here, never in the text we write.
+  const terms = text => text.replace(/([早午晚])饭/gu, '$1餐').replace(/拍照|照相/gu, '摄影')
+    .replace(/开始|结束|之后|之前|随后|然后|以后|以前|完成|安排|[请先再把将才就等在]/gu, ' ')
+  const original = terms(source)
+  const fragments = parts.map(part => anchors(terms(part), 2))
+  return fragments.every((words, i) => [...words].some(word =>
+    !word.includes(' ') && original.includes(word) &&
+    !fragments.some((other, j) => i !== j && other.has(word))))
+}
+
+function aligned(source, target) {
+  if (!independent(target) || protectedText.test(target) || ids(source) !== ids(target)) return false
+  if (protectedContext.test(target)) return false
+  if (/^只有[^，。]{2,32}，才可以?/u.test(source) && source.endsWith(target)) return true
+  if (protectedContext.test(source)) return false
+  const clauses = text => text.slice(0, -1).split(/[。；;]/u)
+  const a = clauses(source)
+  const b = clauses(target)
+  return a.length === b.length && a.every((part, i) => comparable(part.replaceAll(' ', ''), b[i].replaceAll(' ', '')))
+}
+
+export function alignments(users, draft, prose, { compact, clearSource }) {
+  if (users.length !== 1 || users[0].length > 1600 || privateOrAuthority(users[0])) return
+  const owner = users[0].replaceAll('\r\n', '\n')
+  const text = owner.replace(goal, '')
+  if (!plainGoal(owner, text)) return
+  const source = text.split('\n').map(line => line.replace(listItem, ''))
+  if (source.length > 8 || !source.every(independent)) return
+  const lines = draft.split('\n')
+  if (/^\s*(?:\x60{3,}|~{3,}|>)/mu.test(draft)) return
+  const context = draft.normalize('NFKC').replace(/[\x60*_~\p{Cf}]/gu, '')
+  if (scoped.test(context) || qualified.test(context) || otherSource.test(context)) return
+  const keys = lines.map(compact)
+  const targets = new Map()
+  for (const [row, value] of source.entries()) {
+    const i = locate(compact(value), keys)
+    if (i === undefined || targets.has(i)) return
+    targets.set(i, row)
+  }
+  const pairs = {}
+  const edits = new Map()
+  for (const [i, row] of targets) {
+    const line = lines[i]
+    const prefix = listItem.exec(line)?.[0] ?? ''
+    const target = line.slice(prefix.length)
+    const value = source[row]
+    if (value === target || value.replace(/之([前后])/gu, '$1') === target.replace(/之([前后])/gu, '$1')) continue
+    if (![2, 4, 8].includes(prose.get(i)) || !aligned(value, target)) return
+    const boundary = s => !s || (prefix && listItem.test(s)) || /^## \d+[.、]/u.test(s)
+    if (!boundary(lines[i - 1]) || !boundary(lines[i + 1])) return
+    if (!clearSource(lines, compact(value))) return
+    const id = 'p' + (edits.size + 1)
+    pairs[id] = { source: 'u1', row: row + (text === owner ? 1 : 2), line: 'd' + (i + 1) }
+    edits.set(id, { index: i, value: prefix + value })
+  }
+  return edits.size ? { pairs, edits } : undefined
 }

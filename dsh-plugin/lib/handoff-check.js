@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { localAbsolute } from './card-host.js'
 import { directBan, isolatedAside, reviewDraft } from './handoff-review.js'
-import { restoration } from './handoff-restore.js'
+import { alignments, restoration } from './handoff-restore.js'
 import { privateOrAuthority } from './session-card.js'
 import { PROBE_SOURCE, parseGuardCommand, handoffLabel } from './core.js'
 
@@ -323,10 +323,31 @@ async function checkWrite(ctx, job, exec, result, edits) {
   let plan = inspectHandoff(value.after, initial, job.marker, prose)
   if (job.users && (plan.status !== 'pending' || plan.detail === 'missing')) {
     const draft = value.after.slice(0, value.after.indexOf(job.marker))
-    const candidate = plan.status === 'verified' && restoration(job.users, draft, prose, { safeBan, clearSource, compact })
-    const result = await reviewDraft(ctx, job, draft, signal, candidate?.ref)
+    const rules = { safeBan, clearSource, compact }
+    const candidate = plan.status === 'verified' && restoration(job.users, draft, prose, rules)
+    const batch = plan.status === 'verified' && !candidate && alignments(job.users, draft, prose, rules)
+    const result = await reviewDraft(ctx, job, draft, signal, candidate?.ref, batch?.pairs)
     if (job.cancelled || !job.current() || !await readBack(fs, original, path, raw, signal)) return 'pending'
-    if (candidate && result.restore) {
+    if (batch && result.selected) {
+      const refs = Object.fromEntries(Object.values(batch.pairs).map((ref, i) => ['v' + (i + 1), ref]))
+      const check = await reviewDraft(ctx, job, draft, signal, undefined, refs)
+      if (job.cancelled || !job.current() || !await readBack(fs, original, path, raw, signal)) return 'pending'
+      const same = (a, b) => a.length === b.length && a.every(id => b.includes(id))
+      if (!check.selected || !same(result.selected.map(id => 'v' + id.slice(1)), check.selected) ||
+          !same(result.unrelated, check.unrelated)) {
+        job.detail = check.detail ?? 'ambiguous'
+        return 'pending'
+      }
+      const lines = value.after.split('\n')
+      for (const id of result.selected) {
+        const { index, value } = batch.edits.get(id)
+        lines[index] = value
+      }
+      plan = semanticPlan(lines.join('\n'), job, result, prose)
+      if (plan.status !== 'pending') {
+        plan = { ...plan, status: 'repair', detail: result.unrelated.length ? 'pairedAside' : 'verbatim', clean: plan.clean ?? lines.join('\n') }
+      }
+    } else if (candidate && result.restore) {
       const lines = value.after.split('\n')
       lines[candidate.index] = candidate.value
       plan = { status: 'repair', detail: 'verbatim', clean: lines.join('\n'), all: initial }
