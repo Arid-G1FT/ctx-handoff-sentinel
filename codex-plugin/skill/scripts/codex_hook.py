@@ -14,6 +14,7 @@ import runtime_status
 import shell_writes
 import recovery
 import delivery
+import context_card
 
 
 def plain_request(prompt):
@@ -161,7 +162,9 @@ def handle(payload, state_dir=None):
     shell = event == "PostToolUse" and payload.get("tool_name") in ("Bash", "exec_command", "shell", "shell_command")
     read = shell_writes.read_request(payload.get("tool_input"), tool_cwd) if shell else None
     command = None
+    query = None
     if event == "UserPromptSubmit" and isinstance(payload.get("prompt"), str):
+        query = re.fullmatch(r"(?:/?guard|\$ctx-guard) (card)", payload["prompt"].strip(), re.I)
         match = re.fullmatch(r"(?:/?guard|\$ctx-guard)(?:\s+(status|状态|show|check))?",
                              payload["prompt"].strip(), re.IGNORECASE)
         if match:
@@ -266,7 +269,11 @@ def handle(payload, state_dir=None):
                 state["tokenUsage"] = {key: value for key, value in usage.items()
                                        if type(value) is int and value >= 0}
         elif event == "UserPromptSubmit":
+            duplicate = (payload.get("turn_id") in state.get("taskSwitches", []) or
+                         any(r.get("turn") == payload.get("turn_id") for r in state.get("taskRequests", [])))
             record_request(state, request, payload.get("turn_id"), switch)
+            if request and (not payload.get("turn_id") or not duplicate):
+                context_card.collect(state, request, payload.get("turn_id"), tool_cwd)
             state["promptSeq"] = state.get("promptSeq", 0) + 1
             state["deferUntilPrompt"] = False
             if command == "check":
@@ -291,10 +298,16 @@ def handle(payload, state_dir=None):
             state = None
             if agent or read:
                 return {}
-            if event == "UserPromptSubmit" and command is None:
+            if event == "UserPromptSubmit" and command is None and not query:
                 if not request:
                     return {}
                 source = "prompt"
+        if query:
+            if state and state["pending"]:
+                return context(event, "先完成首报，再查看当前任务材料。")
+            if not state or not context_card.same_scope(state, tool_cwd):
+                return context(event, "任务或分支范围未确认。请在原范围核对，切换任务用 新任务：目标。")
+            return context(event, context_card.show(state, query[1]))
         if command in ("status", "状态", "show"):
             summary = (sessions.display_status(state, detailed=command == "show", state_dir=state_dir, live=True)
                        if state else sessions.unavailable_status("本会话尚未初始化", live=True))
@@ -308,7 +321,7 @@ def handle(payload, state_dir=None):
         if command in ("status", "状态", "show"):
             return context(event, "Reply with this status. Storage unavailable, skip retries and permission requests.\n"
                            + sessions.unavailable_status("账本不可用", live=True))
-        if command or (event == "SessionStart" and source in ("startup", "resume", "fork", "compact")):
+        if command or query or (event == "SessionStart" and source in ("startup", "resume", "fork", "compact")):
             return context(event, "ctx-guard: session evidence is unavailable. Skip the check and continue authorized work. "
                                   "Treat earlier assessments as historical. Do not retry or request permissions.")
         return {}
