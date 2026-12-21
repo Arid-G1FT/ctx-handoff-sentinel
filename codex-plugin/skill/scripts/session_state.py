@@ -264,7 +264,12 @@ def effective_pins(state):
 def evidence(session_id, root, state_dir=None, *, read_only=False):
     def snapshot(state):
         pins, scope = effective_pins(state)
+        from context_card import review_material, same_scope
+        changed = bool(state.get("cardBranch")) and not same_scope(state, root)
+        pins, candidates = review_material(state, pins)
         return {
+            "candidateLimits": [] if changed else candidates,
+            "contextUncertain": changed or state.get("hintOverflow", False),
             "sessionId": session_id, "root": state["root"], "actualFiles": state["files"],
             "candidateFiles": candidate_files(state),
             "pins": pins, "constraintState": scope, "complete": state["complete"],

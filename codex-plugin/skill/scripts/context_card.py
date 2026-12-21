@@ -77,6 +77,20 @@ def collect(state, text, turn, cwd):
                 state["hintOverflow"] = True
 
 
+def review_material(state, pins):
+    """Check unpinned prohibitions as candidates, separately from confirmed rules."""
+    if not state.get("cardBranch"):
+        return pins, []
+    pins = [p for p in pins if not (p.get("kind") == "decision"
+            and p.get("source") == "UserPromptSubmit"
+            and re.match(r"^(?:允许|批准|授权|同意|allow |grant |approve )", p["text"], re.I))]
+    inactive = sessions.effective_pins(state)[1]["inactive"]
+    registered = {x["text"] for x in [*pins, *inactive]}
+    limits = {x["text"] for x in state.get("contextHints", [])
+              if x["kind"] == "limit" and re.match(r"^(?:禁止|不得|不要|不准|严禁|never |do not )", x["text"], re.I)}
+    return pins, sorted(limits - registered)
+
+
 def entries(state):
     active, _ = sessions.effective_pins(state)
     for item in active:

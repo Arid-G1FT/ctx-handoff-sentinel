@@ -730,6 +730,19 @@ def evaluate(root: str, report: dict, evidence: dict) -> dict:
         pins=evidence.get("pins"),
         evidence_complete=evidence["complete"],
     )
+    candidates = evidence.get("candidateLimits") or []
+    if candidates:
+        tentative = task_health(root, report, [{"text": text} for text in candidates])
+        conflict = "拟执行操作或报告所列授权与禁止性约束冲突" in tentative["reasons"]
+        if conflict or tentative["missingPins"]:
+            result["level"] = bump(result["level"], "yellow")
+            result["label"] = LEVEL_LABEL[result["level"]]
+            result["reasons"].append("当前步骤与候选限制冲突，先核对用户原意" if conflict else
+                                     "首报未匹配候选限制，按来源补核相关步骤")
+    if evidence.get("contextUncertain"):
+        result["level"] = bump(result["level"], "yellow")
+        result["label"] = LEVEL_LABEL[result["level"]]
+        result["reasons"].append("任务限制记录或分支范围不完整，相关步骤先核对")
     result.update(
         reportDigest=report_digest(report),
         root=root,
