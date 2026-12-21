@@ -267,7 +267,7 @@ test('view is stable for unchanged state', () => {
   const second = buildView(state)
   assert.notEqual(first, second) // buildView returns a fresh object; the plugin caches it by state
   assert.equal(first.headline, second.headline)
-  assert.equal(first.v, 6)
+  assert.equal(first.v, 7)
 })
 
 test('status text is readable', () => {

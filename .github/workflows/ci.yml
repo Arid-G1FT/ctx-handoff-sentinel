@@ -20,6 +20,8 @@ jobs:
         run: node dsh-plugin/test/host.test.mjs
       - name: client
         run: node dsh-plugin/test/client.test.mjs
+      - name: scoped context
+        run: node dsh-plugin/test/beta.test.mjs
 
   skill:
     name: skill tests

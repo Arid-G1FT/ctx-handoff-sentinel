@@ -29,6 +29,9 @@
     "lib/client.js",
     "lib/card-host.js",
     "lib/task-card.js",
+    "lib/session-card.js",
+    "lib/session-recovery.js",
+    "lib/project-scope.js",
     "cordis.patch.yml",
     "icon.svg",
     "README.md"
