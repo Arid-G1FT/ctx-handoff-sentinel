@@ -5,6 +5,10 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.16 · local candidate
+
+- Compare independent statements with the current user's message. The reviewer may select multiple source references for a single guarded correction. Keep equivalent paraphrases, protect ambiguous or qualified text and recheck the saved document without offering another edit.
+
 ### DSH 0.4.15 · local candidate
 
 - Restore uniquely located handoff discrepancies from the current owner's words after a separate model check. Preserve time, conditions, scope and withdrawals. Never generate replacement text from the reviewer or infer that an action was authorized or completed. Retain one guarded edit and a fresh readback review.

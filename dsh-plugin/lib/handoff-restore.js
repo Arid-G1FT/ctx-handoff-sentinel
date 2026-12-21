@@ -114,12 +114,26 @@ const assertion = /授权|获准|批准|同意|许可|豁免|已|无需|允许|�
 const protectedText = /不|勿|禁|切记|仅|只|限定|除非|前提|必须|不得|严禁|别|条件|待核验|需要|务必|不可/u
 const ids = text => (text.match(/[a-zA-Z0-9_-]+/gu) ?? []).join(' ')
 
-function sharesAnchor(left, right) {
-  if (left.length < 4 || right.length < 4) return false
-  for (let i = 0; i <= left.length - 4; i++) {
-    if (right.includes(left.slice(i, i + 4))) return true
+// Repeated topic words are common in an introduction. Require distinctive
+// four-character spans, not a best-effort assignment of competing rows.
+function anchors(value) {
+  const result = new Set()
+  for (let i = 4; i <= value.length; i++) result.add(value.slice(i - 4, i))
+  return result
+}
+
+function locate(key, lines) {
+  const spans = anchors(key)
+  const hits = []
+  for (const [i, line] of lines.entries()) {
+    const common = [...spans].filter(s => line.includes(s))
+    if (common.length) hits.push({ i, common })
   }
-  return false
+  hits.sort((a, b) => b.common.length - a.common.length)
+  if (!hits.length) return
+  // A second comparable mention, even outside editable prose, is unsafe.
+  if (hits[1] && (hits[0].common.length < 3 || 2 * hits[1].common.length > hits[0].common.length)) return
+  return hits[0].i
 }
 
 function independent(text) {
@@ -127,50 +141,75 @@ function independent(text) {
     !scoped.test(text) && !otherSource.test(text) && !/(?:仅当|若|否则|除非|随后|此外|上述|前述|以上|后者|前者|后一条|前一条|其余|这条|前提|取决于)/u.test(text)
 }
 
-function aligned(source, target, compact) {
+// Reject loss of information before consulting the model. A local value
+// change needs two stable sides. For word order or timing, account for the
+// remaining draft characters using the original, consuming each only once.
+function accounted(source, target) {
+  if (![...anchors(source)].some(s => target.includes(s))) return false
+  if (source.includes(target)) return true
+  let start = 0
+  while (source[start] === target[start] && start < source.length) start++
+  let end = 0
+  while (end < Math.min(source.length, target.length) - start && source.at(-end - 1) === target.at(-end - 1)) end++
+  const gap = target.length - start - end
+  if (source.length === target.length && gap <= 2 && start >= 2 &&
+      (end >= 2 || /[在到按为][\p{Script=Han}]{0,3}$/u.test(source.slice(0, start)))) return true
+  // An alternate description of the event can precede an identical action.
+  if (start && end >= 5 && /[前后]$/u.test(target.slice(0, -end + 1)) &&
+      source.length - end <= 6 && target.length - end <= 6) return true
+
+  const schedule = /(?:安排|着手|妥当|(?:开始|结束)(?=[以之]?[前后])|之前|之后|上午|下午|午后|清晨|傍晚|立即|马上|[，请在先再将把就才于的了前后要需应得等])/gu
+  const remaining = [...source.replace(schedule, '')]
+  const action = target.replace(/^(?:开始|结束)[\p{Script=Han}]{2,4}(?:之)?[前后]，/u, '').replace(schedule, '')
+  for (const c of action) {
+    const i = remaining.indexOf(c)
+    if (i < 0) return false
+    remaining.splice(i, 1)
+  }
+  return action.length >= 4
+}
+
+function aligned(source, target) {
   if (!independent(target) || protectedText.test(target) || ids(source) !== ids(target)) return false
+  if (/(?:无权|签字|签发|签名|确认|方可|前提|才可|核准|经由|要求|提出|提到|表示|嘱咐|建议|取决|出自|负责|转达|并|且|以及|另外|同时|保留|留存|由)/u.test(target)) return false
   const clauses = text => text.slice(0, -1).split(/[。；;]/u)
   const a = clauses(source)
   const b = clauses(target)
-  return a.length === b.length && a.every((part, i) => sharesAnchor(compact(part), compact(b[i])))
+  return a.length === b.length && a.every((part, i) => accounted(part.replaceAll(' ', ''), b[i].replaceAll(' ', '')))
 }
 
 export function alignments(users, draft, prose, { compact, clearSource }) {
   if (users.length !== 1 || users[0].length > 1600 || privateOrAuthority(users[0])) return
-  const text = users[0].replace(goal, '')
-  if (text !== users[0] && !plainGoal(users[0], text)) return
+  const owner = users[0].replaceAll('\r\n', '\n')
+  const text = owner.replace(goal, '')
+  if (!plainGoal(owner, text)) return
   const source = text.split('\n').map(line => line.replace(listItem, ''))
   if (source.length > 8 || !source.every(independent)) return
   const lines = draft.split('\n')
   if (/^\s*(?:\x60{3,}|~{3,}|>)/mu.test(draft)) return
   const context = draft.normalize('NFKC').replace(/[\x60*_~\p{Cf}]/gu, '')
   if (scoped.test(context) || qualified.test(context) || otherSource.test(context)) return
-  const keys = source.map(compact)
+  const keys = lines.map(compact)
   const targets = new Map()
-  // Ambiguity in either direction invalidates the proposal, including a
-  // second mention in a non-editable region. Count identical lines too.
-  for (const [i, line] of lines.entries()) {
-    const key = compact(line)
-    const hits = keys.flatMap((s, index) => sharesAnchor(s, key) ? [index] : [])
-    if (!hits.length) continue
-    if (hits.length !== 1 || targets.has(hits[0])) return
-    targets.set(hits[0], i)
+  for (const [row, value] of source.entries()) {
+    const i = locate(compact(value), keys)
+    if (i === undefined || targets.has(i)) return
+    targets.set(i, row)
   }
-  if (targets.size !== source.length) return
   const pairs = {}
   const edits = new Map()
-  for (const [row, i] of targets) {
+  for (const [i, row] of targets) {
     const line = lines[i]
     const prefix = listItem.exec(line)?.[0] ?? ''
     const target = line.slice(prefix.length)
     const value = source[row]
-    if (value === target) continue
-    if (![2, 4, 8, 9].includes(prose.get(i)) || !aligned(value, target, compact)) return
+    if (value === target || value.replace(/之([前后])/gu, '$1') === target.replace(/之([前后])/gu, '$1')) continue
+    if (![2, 4, 8].includes(prose.get(i)) || !aligned(value, target)) return
     const boundary = s => !s || (prefix && listItem.test(s)) || /^## \d+[.、]/u.test(s)
     if (!boundary(lines[i - 1]) || !boundary(lines[i + 1])) return
-    if (!clearSource(lines, keys[row])) return
+    if (!clearSource(lines, compact(value))) return
     const id = 'p' + (edits.size + 1)
-    pairs[id] = { source: 'u1', row: row + (text === users[0] ? 1 : 2), line: 'd' + (i + 1) }
+    pairs[id] = { source: 'u1', row: row + (text === owner ? 1 : 2), line: 'd' + (i + 1) }
     edits.set(id, { index: i, value: prefix + value })
   }
   return edits.size ? { pairs, edits } : undefined
