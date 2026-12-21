@@ -269,6 +269,8 @@ def evidence(session_id, root, state_dir=None, *, read_only=False):
         pins, candidates = review_material(state, pins)
         return {
             "candidateLimits": [] if changed else candidates,
+            "exclusiveLimits": not changed and any(x["kind"] == "limit" and
+                x["text"].startswith(("只允许", "仅允许", "撤销", "取消许可")) for x in state.get("contextHints", [])),
             "contextUncertain": changed or state.get("hintOverflow", False),
             "sessionId": session_id, "root": state["root"], "actualFiles": state["files"],
             "candidateFiles": candidate_files(state),
@@ -453,6 +455,9 @@ def add_pin(state, text, source, *, kind="constraint", new_task=False, phase=Non
     if state.get("root"):
         from context_card import bind_pin
         bind_pin(state, value)
+    if kind not in TASK_FACT_KINDS and state.get("contextHints"):
+        state["contextHints"] = [h for h in state["contextHints"]
+                                 if h["kind"] != "limit" or h["text"] != value["text"]]
     state["pins"].append(value)
     advance_revision(state)
 

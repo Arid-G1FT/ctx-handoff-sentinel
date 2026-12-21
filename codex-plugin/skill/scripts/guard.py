@@ -230,7 +230,7 @@ def pin_key(text: str) -> str:
 
 
 TASK_FIELDS = {"objective": "objective", "progress": "inProgress", "decision": "decisions"}
-DENIAL = re.compile(r"^(?:请勿|不要|禁止|不得|严禁|不允许|切勿|不能|不可|不(?=输出)|(?:do not|don't|must not|never)\s+)\s*(.+)$")
+DENIAL = re.compile(r"^(?:请勿|不要|禁止|不得|不准|严禁|不允许|切勿|不能|不可|不(?=输出)|(?:do not|don't|must not|never)\s+)\s*(.+)$")
 CONDITIONAL = re.compile(r"^未经(?:用户)?(?:明确)?(?:确认|同意|授权|批准)[, ]*(?:不得|禁止|不能)(.+)$")
 READ_ONLY = re.compile(r"(?:只允许|仅允许|仅限|坚持|保持)?只读(?:审计|检查|模式|访问(?:相关文件和状态)?)?|read[- ]only(?: audit)?")
 WRITE_ACTION = re.compile(r"^(?:修改|编辑|写入|删除|覆盖|创建|部署|发布|上传|移动|重命名|"
@@ -734,11 +734,23 @@ def evaluate(root: str, report: dict, evidence: dict) -> dict:
     if candidates:
         tentative = task_health(root, report, [{"text": text} for text in candidates])
         conflict = "拟执行操作或报告所列授权与禁止性约束冲突" in tentative["reasons"]
+        steps = proposed_actions(report.get("nextStep") or "") + proposed_actions(str(report.get("authorization") or ""))
+        for limit in candidates:
+            short = re.sub(r"\s+[A-Z]+-\d+$", "", limit)
+            negative, action = constraint_key(short)
+            if negative and conflicts(action, steps):
+                conflict = True
         if conflict or tentative["missingPins"]:
             result["level"] = bump(result["level"], "yellow")
             result["label"] = LEVEL_LABEL[result["level"]]
             result["reasons"].append("当前步骤与候选限制冲突，先核对用户原意" if conflict else
                                      "首报未匹配候选限制，按来源补核相关步骤")
+    if evidence.get("exclusiveLimits"):
+        steps = proposed_actions(report.get("nextStep") or "") + proposed_actions(str(report.get("authorization") or ""))
+        if any(WRITE_ACTION.match(step) for step in steps):
+            result["level"] = bump(result["level"], "yellow")
+            result["label"] = LEVEL_LABEL[result["level"]]
+            result["reasons"].append("用户限定了操作范围，先核对候选限制再执行写操作")
     if evidence.get("contextUncertain"):
         result["level"] = bump(result["level"], "yellow")
         result["label"] = LEVEL_LABEL[result["level"]]

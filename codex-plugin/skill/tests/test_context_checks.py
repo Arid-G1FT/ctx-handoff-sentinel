@@ -40,3 +40,20 @@ class IntegrationTests(unittest.TestCase):
         self.h.ask("禁止发布 ADMIN_OTP=DEMO_ONLY")
         self.assertNotIn("DEMO_ONLY", self.h.ask("guard card"))
         self.assertNotIn("DEMO_ONLY", str(self.h.state()))
+
+    def test_recalled_prohibition_or_withdrawal_cannot_license_release(self):
+        for phrase in ("不准发布", "撤销发布许可", "只允许测试", "仅允许测试", "禁止发布 BAN-184"):
+            self.h.ask("新任务：测试")
+            self.h.ask(phrase)
+            self.assertNotEqual(self.assess("立即发布", [phrase])["level"], "green", phrase)
+
+    def test_reintroduced_limit_survives_matching_old_rule_or_progress(self):
+        self.h.ask("目标：测试")
+        sessions.pin("one", self.h.root, "禁止发布", "user:1", self.h.store,
+                     rule_id="scope", version=1)
+        sessions.pin("one", self.h.root, "禁止删除", "user:2", self.h.store,
+                     rule_id="scope", version=2, replaces=1, confirmed=True)
+        self.h.ask("进度：禁止发布")
+        self.h.ask("禁止发布")
+        material = sessions.evidence("one", self.h.root, self.h.store)
+        self.assertIn("禁止发布", material["candidateLimits"])
