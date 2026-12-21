@@ -5,6 +5,11 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.9 · local candidate
+
+- Review confirmed handoffs using the current DSH model, with only live task user text and the new document as data. Keep the deterministic draft offline.
+- Check returned references locally. Combine narrowly eligible missing prohibitions, unrelated paragraphs and existing structural fixes into one guarded edit. Read back and review again or flag for inspection. Automated results are not human-verified.
+
 ### DSH 0.4.8 · local candidate
 
 - Check short sequences of drafting asides even when concatenated on one line. Preserve the entire suffix if any part is ambiguous. Accept closed single-line text-only HTML progress grids without rewriting them.

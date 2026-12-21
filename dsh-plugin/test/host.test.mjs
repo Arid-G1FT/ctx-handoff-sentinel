@@ -128,7 +128,8 @@ async function handoffCheck(t, body, options = {}) {
       return { results: [{ callId: call.id, result: { isError: false, value: { path: target.targetKey, before, after } } }] }
     },
   }
-  const h = createHarness(cwd, { services: { fs, tools } })
+  const h = createHarness(cwd, { services: { fs, tools, llm: options.llm } })
+  h.agent.model = { current: () => ({ provider: 'fixture', model: 'model', extra: 'private-config' }) }
   const listeners = new Map()
   const on = h.ctx.on
   h.ctx.on = (name, fn) => { listeners.set(name, fn); return on(name, fn) }
@@ -136,13 +137,22 @@ async function handoffCheck(t, body, options = {}) {
   apply(h.ctx, { autoProbe: false })
   const rawInput = 'pin ' + (options.pin ?? '禁止发布 DEMO')
   const run = { type: 'command/run', seq: 0, data: { name: 'guard', commandId: 'pin', source: { kind: 'user' }, args: rawInput } }
-  h.session.eventAt = seq => seq === 0 ? run : undefined
-  h.session.seq = 1
+  const users = (options.users ?? []).map((text, seq) => ({
+    type: 'user/message', seq, data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] },
+  }))
+  for (const user of users) {
+    h.session.seq = user.seq + 1
+    h.session.eventAt = seq => users[seq]
+    await h.feed(user)
+  }
+  run.seq = users.length
+  h.session.eventAt = seq => seq === run.seq ? run : users[seq]
+  h.session.seq = run.seq + 1
   await h.feed(run)
   const pinResult = await h.commands.get('guard').handler({ agent: h.agent, rawInput, commandId: 'pin' })
   assert.equal(pinResult.kind, 'success')
   await h.feed({ type: 'command/done', seq: 1, data: { commandId: 'pin', ...pinResult } })
-  h.session.seq = 2
+  h.session.seq = run.seq + 2
   if (options.switchBranch) {
     await mkdir(join(cwd, '.git'))
     await writeFile(join(cwd, '.git', 'HEAD'), 'ref: refs/heads/new')
@@ -195,6 +205,85 @@ async function handoffCheck(t, body, options = {}) {
   if (!options.changed && !options.race) assert.ok(saved.includes(end))
   return { content: saved.replace(end, ''), edits, receipt, status: view.handoff?.status, delivered, admit, message }
 }
+
+function reviewer(...answers) {
+  const calls = []
+  return { calls, async *stream(input) {
+    calls.push(input)
+    yield { type: 'block-end', block: { type: 'reasoning' } }
+    const answer = answers.shift()
+    if (!answer) throw new Error('unavailable')
+    const text = typeof answer === 'function' ? answer(JSON.parse(input.messages[0].content[0].text)) : answer
+    yield { type: 'block-end', block: { type: 'text', text: JSON.stringify(text) } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  } }
+}
+
+const okReview = { missing: [], unrelated: [], uncertain: false }
+const topic = '目标：整理样品编号。'
+const unpinned = '禁止上传 DEMO42'
+const tangent = '窗台上的茉莉花今天开了。'
+const withAside = text => handoffBody.replace('记录 4', '记录 4\n\n' + text + '\n\n按颜色排序。')
+const markAside = text => ({ draft }) => ({
+  ...okReview, unrelated: [Object.keys(draft).find(id => draft[id] === text)],
+})
+
+test('handoff semantic: use only current owner task and new draft, repair once and re-review', async t => {
+  const llm = reviewer(input => ({ ...markAside(tangent)(input), missing: ['u2'] }), okReview)
+  const r = await handoffCheck(t, withAside(tangent), { llm, users: ['目标：旧项目 PRIVATE', topic, unpinned] })
+  assert.equal(r.status, 'repaired')
+  assert.equal(r.edits.length, 1)
+  assert.ok(!r.content.includes(tangent))
+  assert.ok(r.content.includes('- ' + unpinned))
+  assert.equal(llm.calls.length, 2)
+  for (const call of llm.calls) {
+    assert.equal(call.messages.length, 1)
+    assert.equal(call.messages[0].role, 'user')
+    assert.equal(call.model, 'model')
+    assert.equal(call.provider, 'fixture')
+    assert.equal(call.tools, undefined)
+    assert.equal(call.sessionId, undefined)
+    assert.doesNotMatch(JSON.stringify(call), /PRIVATE|private-config|guard-verify-/)
+    const { users, draft } = JSON.parse(call.messages[0].content[0].text)
+    assert.deepEqual(users, { u1: topic, u2: unpinned })
+    if (call === llm.calls[1]) assert.equal(Object.values(draft).join('\n'), r.content)
+  }
+})
+
+test('handoff semantic: unpinned inline ban, uncertain recheck never retries the edit', async t => {
+  const llm = reviewer({ ...okReview, missing: ['u1'] }, { ...okReview, uncertain: true })
+  const r = await handoffCheck(t, handoffBody, { llm, users: ['帮我整理编号，' + unpinned + '。'] })
+  assert.equal(r.edits.length, 1)
+  assert.ok(r.content.includes(unpinned))
+  assert.equal(r.status, 'pending')
+  assert.equal(llm.calls.length, 2)
+})
+
+test('handoff semantic: unsafe claims, ambiguous scope, credentials and invalid answers cannot authorize edits', async t => {
+  for (const [msg, body, answer] of [
+    [topic, withAside('禁止删除旧清单。'), markAside('禁止删除旧清单。')],
+    [topic, withAside('今天完成了蓝色样品的抽检。'), markAside('今天完成了蓝色样品的抽检。')],
+    [topic, withAside('> ' + tangent), markAside('> ' + tangent)],
+    [topic, withAside('~~~\n\n' + tangent + '\n\n~~~'), markAside(tangent)],
+    [topic, handoffBody, { ...okReview, unrelated: ['d9999'] }],
+    [topic, handoffBody, { ...okReview, insert: '允许上传' }],
+    [topic, handoffBody, null],
+    [topic, handoffBody, { ...okReview, uncertain: true }],
+    ['旧示例：\n' + unpinned, handoffBody, { ...okReview, missing: ['u1'] }],
+    ['如果失败，' + unpinned, handoffBody, { ...okReview, missing: ['u1'] }],
+    ['他曾说过，' + unpinned, handoffBody, { ...okReview, missing: ['u1'] }],
+    [topic + '\n' + unpinned, handoffBody.replace('记录 9', '现在允许上传 DEMO42'), { ...okReview, missing: ['u1'] }],
+    [topic + '\n' + unpinned, handoffBody, okReview],
+    [topic + '\n密码：合成', handoffBody, okReview],
+  ]) {
+    const llm = reviewer(answer)
+    const r = await handoffCheck(t, body, { llm, users: [msg] })
+    assert.equal(r.status, 'pending', msg)
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.content, body)
+    if (msg.includes('密码')) assert.equal(llm.calls.length, 0)
+  }
+})
 
 test('handoff: local scope is opt-in and never substitutes for an unknown Git branch', async t => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'guard-local-')))

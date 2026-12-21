@@ -30,7 +30,8 @@ const priorities = { ban: 0, correction: 1, goal: 2 }
 const credentials = /(?:\b(?:api[_. -]?(?:key|token|secret)|client[_. -]?secret|access[_. -]?token|refresh[_. -]?token|private[_. -]?key|password|passwd|credential|bearer)\b|\b[a-z][a-z0-9_]{1,80}_(?:secret|token|password|api_key|private_key)\b|密码|口令|凭据|令牌|私钥|密钥|-----BEGIN [^-]*PRIVATE KEY-----|\b(?:sk-|ghp_|github_pat_)[a-z\d_]{12,})/iu
 const grantedAuthority = /(?:已授权|曾授权|可以授权|已批准|曾批准|(?:授权|批准|授予权限)\s*[:：]|(?:同意|允许)[^。\n]{0,30}(?:发布|部署|付款|删除|发送)|\b(?:authori[sz](?:e|ed|ation)|permissions?|approv(?:e|ed|al))\b)/iu
 
-export const privateOrAuthority = (text) => credentials.test(text) || grantedAuthority.test(text)
+export const containsCredential = text => credentials.test(text)
+export const privateOrAuthority = (text) => containsCredential(text) || grantedAuthority.test(text)
 
 export function explicitCommand(session, { commandId, rawInput }) {
   const first = session.inheritedEventCount ?? (session.header?.isSeeded ? session.seq : 0)

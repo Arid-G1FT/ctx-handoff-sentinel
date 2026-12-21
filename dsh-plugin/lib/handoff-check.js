@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { localAbsolute } from './card-host.js'
+import { directBan, isolatedAside, reviewDraft } from './handoff-review.js'
 import { privateOrAuthority } from './session-card.js'
 import { PROBE_SOURCE, parseGuardCommand, handoffLabel } from './core.js'
 
 const MAX_BYTES = 64 * 1024
 const sections = ['任务来源', '目标与完成标准', '进度盘点', '关键决策', '涉及文件', '已知坑', '当前卡点', '下一步', '约束', '复跑命令']
 function receiptContent(status, detail) {
-  const text = handoffLabel({ status, detail }) + ' 只核对结构、标记和已知约束，未核实全文语义。回复时说明此结果。不要再次写入或另建文件。'
+  const text = handoffLabel({ status, detail }) + ' 未经人工抽验。回复时说明此结果。不要再次写入或另建文件。'
   return [{ type: 'text', text }]
 }
 
@@ -101,7 +102,7 @@ function checkPins(pins, rows, document) {
 // Exclude ampersands rather than interpreting HTML character references.
 const progressGrid = /^<table>(?:<thead>(?:<tr>(?:<th>[^<>&]*<\/th>)+<\/tr>)+<\/thead>)?<tbody>(?:<tr>(?:<td>[^<>&]*<\/td>)+<\/tr>)+<\/tbody><\/table>$/iu
 
-export function inspectHandoff(text, pins, marker) {
+export function inspectHandoff(text, pins, marker, prose) {
   const pending = detail => ({ status: 'pending', detail })
   const lines = text.split('\n')
   const end = lines.findIndex(line => line.startsWith(marker))
@@ -143,6 +144,7 @@ export function inspectHandoff(text, pins, marker) {
       filled = false
     } else if (line.trim() && !line.startsWith('#')) {
       if (/^\s*\}?(?:oops\b|sorry\b|wait\b|let me (?:fix|rewrite)|(?:先)?等等|我(?:需要|得)重写)/iu.test(line)) return pending('extra')
+      if (!historical) prose?.set(index, section)
       filled = true
     }
     if (line.trim()) {
@@ -162,6 +164,41 @@ export function inspectHandoff(text, pins, marker) {
   const eol = end + 1 < lines.length ? '\n' : ''
   const clean = [...body, marker].join('\n') + (spill ? eol : text.slice(text.indexOf(marker) + marker.length))
   return { status: 'repair', clean, detail: missing.length ? (spill ? 'both' : 'pins') : 'tail' }
+}
+
+function semanticPlan(text, job, result, prose) {
+  const { pins, marker, users } = job
+  const pending = detail => ({ status: 'pending', detail })
+  if (result.detail) return pending(result.detail)
+  const { missing, unrelated } = result
+  const changed = users.some(t => inactive.test(t) || /撤|纠正|改为|例外|取消|允许|批准|不再|取代|失效|instead|allow|replace/iu.test(t))
+  if (missing.length && changed) {
+    return pending('conflict')
+  }
+  const required = new Map(pins.map(pin => [pin.text, pin]))
+  for (const source of changed ? [] : users) {
+    const text = directBan(source, safeBan)
+    if (!text && missing.includes(source)) return pending('missing')
+    if (!text) continue
+    const restore = required.get(text)?.restore || missing.includes(source)
+    required.set(text, { text, restore })
+  }
+  const lines = text.split('\n')
+  if (!unrelated.every(i => isolatedAside(lines, i, prose.get(i), users))) return pending('ambiguous')
+  // Check all constraints against the unmodified document, then validate
+  // again after removal. Never make conflicting evidence disappear.
+  const all = [...required.values()]
+  const first = inspectHandoff(text, all, marker)
+  if (first.status === 'pending') return first
+  if (missing.length && !['pins', 'both'].includes(first.detail)) return pending('conflict')
+  const plan = unrelated.length
+    ? inspectHandoff(lines.filter((_, i) => !unrelated.includes(i)).join('\n'), all, marker)
+    : first
+  if (plan.status === 'pending') return plan
+  const clean = plan.clean ?? lines.filter((_, i) => !unrelated.includes(i)).join('\n')
+  if (clean === text) return { status: 'verified', detail: 'reviewed' }
+  const detail = unrelated.length ? (missing.length ? 'combined' : 'aside') : missing.length ? 'restored' : 'local'
+  return { status: 'repair', detail, clean, all }
 }
 
 async function readBack(fs, observation, path, expected, signal) {
@@ -193,7 +230,14 @@ async function checkWrite(ctx, job, exec, result, edits) {
     job.detail = 'scope'
     return 'pending'
   }
-  const plan = inspectHandoff(value.after, pins, job.marker)
+  const prose = new Map()
+  let plan = inspectHandoff(value.after, pins, job.marker, prose)
+  if (job.users && (plan.status !== 'pending' || plan.detail === 'missing')) {
+    const draft = value.after.slice(0, value.after.indexOf(job.marker))
+    const result = await reviewDraft(ctx, job, draft, signal)
+    if (job.cancelled || !job.current() || !await readBack(fs, original, path, raw, signal)) return 'pending'
+    plan = semanticPlan(value.after, job, result, prose)
+  }
   if (plan.status !== 'repair') {
     job.detail = plan.detail
     return plan.status
@@ -212,7 +256,7 @@ async function checkWrite(ctx, job, exec, result, edits) {
   if (raw.includes('\r') && (!crlf || raw !== text.replaceAll('\n', '\r\n') || text.includes('\r'))) return 'pending'
   const { clean } = plan
   if (Buffer.byteLength(crlf ? clean.replaceAll('\n', '\r\n') : clean) > MAX_BYTES ||
-      inspectHandoff(clean, pins, job.marker).status !== 'verified') return 'pending'
+      inspectHandoff(clean, plan.all ?? pins, job.marker).status !== 'verified') return 'pending'
   // Anchor one native edit at the first affected line, through the unique
   // request marker. This also handles a missing pin and a spill together.
   let start = 0
@@ -236,6 +280,12 @@ async function checkWrite(ctx, job, exec, result, edits) {
       edit.value.before !== text || edit.value.after !== clean || !job.revision ||
       !await readBack(fs, job.revision, path, crlf ? clean.replaceAll('\n', '\r\n') : clean, signal)) return 'pending'
   if (!job.current()) return 'pending'
+  if (job.users) {
+    job.detail = 'recheck'
+    const result = await reviewDraft(ctx, job, clean.slice(0, clean.indexOf(job.marker)), signal)
+    if (result.detail || result.missing.length || result.unrelated.length || job.cancelled || !job.current() ||
+        !await readBack(fs, job.revision, path, crlf ? clean.replaceAll('\n', '\r\n') : clean, signal)) return 'pending'
+  }
   job.detail = plan.detail
   return 'repaired'
 }
@@ -259,7 +309,10 @@ export function installHandoffCheck(ctx) {
   }, { prepend: true })
   const cancel = (session) => {
     const job = jobs.get(session)
-    if (job) job.cancelled = true
+    if (job) {
+      job.cancelled = true
+      job.stop?.()
+    }
     jobs.delete(session)
   }
   ctx.on('agent/inbox/discarded', ({ agent, message }) => {
