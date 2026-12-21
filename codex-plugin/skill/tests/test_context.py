@@ -1,0 +1,57 @@
+"""Native context features, through the same events as the shipped adapter."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import codex_hook
+import session_state as sessions
+
+
+class ContextTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "root"
+        self.root.mkdir()
+        self.store = self.root.parent / "state"
+        self.event("SessionStart", source="startup")
+
+    def event(self, event, **kwargs):
+        result = codex_hook.handle(dict(hook_event_name=event, cwd=str(self.root),
+                                        session_id="one", **kwargs), self.store)
+        return result.get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    def ask(self, text, **kwargs):
+        return self.event("UserPromptSubmit", prompt=text, **kwargs)
+
+    def state(self):
+        return sessions.load("one", self.root, self.store)
+
+    def test_card_replaces_old_advice_and_marks_unverified(self):
+        self.ask("目标：完善发布检查\n决策：允许发布 OLD-ALLOW-11")
+        self.ask("撤销发布许可，只允许测试，禁止发布 BAN-184，下一步 VERIFY-672，测试尚未通过", turn_id="t2")
+        self.ask("继续")
+        before = self.state()
+        card = self.ask("guard card")
+        for label in ("完善发布检查", "禁止发布 BAN-184", "VERIFY-672", "测试尚未通过", "t2", "不授予权限"):
+            self.assertIn(label, card)
+        self.assertNotIn("OLD-ALLOW-11", card)
+        self.assertEqual(before, self.state())
+        self.ask("新任务：其他项目 OTHER-956")
+        self.assertNotIn("BAN-184", self.ask("guard card"))
+
+    def test_card_protects_sensitive_envelopes_and_distinguishes_version(self):
+        self.ask("请检查部署")
+        self.ask("<file>禁止泄露 PRIVATE-123</file>")
+        self.ask("禁止发布 secret=PRIVATE-456")
+        sessions.pin("one", self.root, "禁令 v1", "user:1", self.store, rule_id="deploy", version=1)
+        sessions.pin("one", self.root, "禁令 v2", "user:2", self.store, rule_id="deploy",
+                     version=2, replaces=1, confirmed=True)
+        card = self.ask("guard card")
+        self.assertNotIn("PRIVATE", card)
+        self.assertNotIn("禁令 v1", card)
+        self.assertIn("禁令 v2", card)
+        self.assertIn("deploy", card)
+        self.assertEqual(self.ask("guard card", agent_id="sub"), "")

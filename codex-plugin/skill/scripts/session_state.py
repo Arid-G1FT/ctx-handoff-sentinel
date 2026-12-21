@@ -327,6 +327,8 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
 
 
 def begin_task(state):
+    for field in ("contextHints", "scopeChanged", "cardBranch"):
+        state.pop(field, None)
     state.pop("liveReads", None)
     state.pop("deliveryWindow", None)
     state.pop("compactCursor", None)
