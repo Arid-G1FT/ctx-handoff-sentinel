@@ -61,6 +61,12 @@ const instruction = [
 
 const indexed = (items, prefix) => Object.fromEntries(items.map((text, i) => [prefix + (i + 1), text]))
 
+const proposal = [
+  '本次另有 repair 候选。它只有定位编号，没有编辑权限。独立检查其来源用户消息全文与指定正文行。line 为 null 时检查第 9 节缺少的完整限制或任务切换边界。',
+  '只有这一处偏差且能用该来源无歧义还原时，优先返回 {"fidelity":"restore","missing":[],"unrelated":[]}。保留时序、条件和撤销语境。用户已撤销的命令只能恢复为撤销说明，不能作为有效要求。写单确认不能扩大到其他动作。',
+  '如果还涉及其他问题、不能确认、属于合法引文或反例、需要推测是否真的批准或完成，按通常规则报告，不选 restore。不要提供修改文本。',
+].join('\n')
+
 async function ask(llm, options, current) {
   let text
   let finished = false
@@ -102,11 +108,11 @@ async function ask(llm, options, current) {
   let result
   try { result = JSON.parse(text) } catch { return null }
   if (!result || Object.keys(result).sort().join() !== 'fidelity,missing,unrelated' ||
-      !['consistent', 'changed', 'unsupported', 'unclear'].includes(result.fidelity)) return null
+      !['consistent', 'changed', 'unsupported', 'unclear', 'restore'].includes(result.fidelity)) return null
   return result
 }
 
-export async function reviewDraft(ctx, job, draft, signal) {
+export async function reviewDraft(ctx, job, draft, signal, repair) {
   const { users, route } = job
   if (!users.length || containsCredential(draft) || users.some(containsCredential) ||
       Buffer.byteLength(users.join('\n')) > 16384) return { detail: 'privacy' }
@@ -123,6 +129,7 @@ export async function reviewDraft(ctx, job, draft, signal) {
   // qualifiers and revocations, and never override a finding based on a match.
   const lines = new Set(users.flatMap(user => user.split('\n')).filter(line => line.trim()))
   input.verbatim = Object.keys(input.draft).filter(id => lines.has(input.draft[id]))
+  if (repair) input.repair = repair
   const text = JSON.stringify(input)
   if (Buffer.byteLength(text) > 96 * 1024) return { detail: 'privacy' }
   const controller = new AbortController()
@@ -133,7 +140,7 @@ export async function reviewDraft(ctx, job, draft, signal) {
   try {
     const result = await Promise.race([
       ask(ctx.get('llm', false), {
-        provider: route.provider, model: route.model, system: instruction, maxTokens: 4096,
+        provider: route.provider, model: route.model, system: repair ? instruction + '\n' + proposal : instruction, maxTokens: 4096,
         messages: [{ role: 'user', content: [{ type: 'text', text }] }], signal: controller.signal,
       }, current),
       new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true })),
@@ -144,9 +151,13 @@ export async function reviewDraft(ctx, job, draft, signal) {
     const valid = (ids, rows) => Array.isArray(ids) && ids.length <= 3 && new Set(ids).size === ids.length &&
       ids.every(id => typeof id === 'string' && Object.hasOwn(rows, id))
     if (!result || !valid(result.missing, input.users) || !valid(result.unrelated, input.draft)) return { detail: 'format' }
+    if (result.fidelity === 'restore') {
+      return repair && !result.missing.length && !result.unrelated.length ? { restore: true } : { detail: 'format' }
+    }
     if (result.fidelity !== 'consistent') {
       return { detail: result.fidelity === 'unclear' ? 'ambiguous' : result.fidelity }
     }
+    if (repair?.line) return { detail: 'ambiguous' }
     return { missing: result.missing.map(id => input.users[id]), unrelated: result.unrelated.map(id => Number(id.slice(1)) - 1) }
   } catch {
     return { detail: 'unavailable' }

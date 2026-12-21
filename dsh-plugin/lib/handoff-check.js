@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { localAbsolute } from './card-host.js'
 import { directBan, isolatedAside, reviewDraft } from './handoff-review.js'
+import { restoration } from './handoff-restore.js'
 import { privateOrAuthority } from './session-card.js'
 import { PROBE_SOURCE, parseGuardCommand, handoffLabel } from './core.js'
 
@@ -322,9 +323,16 @@ async function checkWrite(ctx, job, exec, result, edits) {
   let plan = inspectHandoff(value.after, initial, job.marker, prose)
   if (job.users && (plan.status !== 'pending' || plan.detail === 'missing')) {
     const draft = value.after.slice(0, value.after.indexOf(job.marker))
-    const result = await reviewDraft(ctx, job, draft, signal)
+    const candidate = plan.status === 'verified' && restoration(job.users, draft, prose, safeBan)
+    const result = await reviewDraft(ctx, job, draft, signal, candidate?.ref)
     if (job.cancelled || !job.current() || !await readBack(fs, original, path, raw, signal)) return 'pending'
-    plan = semanticPlan(value.after, job, result, prose)
+    if (candidate && result.restore) {
+      const lines = value.after.split('\n')
+      lines[candidate.index] = candidate.value
+      plan = { status: 'repair', detail: 'verbatim', clean: lines.join('\n'), all: initial }
+    } else {
+      plan = semanticPlan(value.after, job, result, prose)
+    }
   }
   if (plan.status !== 'repair') {
     job.detail = plan.detail
