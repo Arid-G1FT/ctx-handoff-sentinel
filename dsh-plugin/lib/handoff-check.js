@@ -329,6 +329,15 @@ async function checkWrite(ctx, job, exec, result, edits) {
     const result = await reviewDraft(ctx, job, draft, signal, candidate?.ref, batch?.pairs)
     if (job.cancelled || !job.current() || !await readBack(fs, original, path, raw, signal)) return 'pending'
     if (batch && result.selected) {
+      const refs = Object.fromEntries(Object.values(batch.pairs).map((ref, i) => ['v' + (i + 1), ref]))
+      const check = await reviewDraft(ctx, job, draft, signal, undefined, refs)
+      if (job.cancelled || !job.current() || !await readBack(fs, original, path, raw, signal)) return 'pending'
+      const same = (a, b) => a.length === b.length && a.every(id => b.includes(id))
+      if (!check.selected || !same(result.selected.map(id => 'v' + id.slice(1)), check.selected) ||
+          !same(result.unrelated, check.unrelated)) {
+        job.detail = check.detail ?? 'ambiguous'
+        return 'pending'
+      }
       const lines = value.after.split('\n')
       for (const id of result.selected) {
         const { index, value } = batch.edits.get(id)

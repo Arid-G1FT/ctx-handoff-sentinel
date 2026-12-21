@@ -245,13 +245,19 @@ test('handoff alignment: match whole statements out of order and commit one revi
     [firstLine + secondLine, firstWrong + secondWrong, firstLine + secondLine],
     ['拿到质控回条之后才能封存彩釉记录。', '封存彩釉记录。', '拿到质控回条之后才能封存彩釉记录。'],
   ]) {
-    const llm = reviewer(input => pairReview(...Object.keys(input.pairs ?? {})), okReview)
+    const selectAll = input => pairReview(...Object.keys(input.pairs ?? {}))
+    const llm = reviewer(selectAll, selectAll, okReview)
     const r = await handoffCheck(t, withAside(wrong), { users: [owner], llm })
     assert.equal(r.status, 'repaired', wrong)
     assert.equal(r.content, withAside(right))
     assert.equal(r.edits.length, 1)
-    assert.equal(llm.calls.length, 2)
-    const [initial, after] = llm.calls.map(call => JSON.parse(call.messages[0].content[0].text))
+    assert.equal(llm.calls.length, 3)
+    const [initial, check, after] = llm.calls.map(call => JSON.parse(call.messages[0].content[0].text))
+    assert.deepEqual(initial.users, check.users)
+    assert.deepEqual(initial.draft, check.draft)
+    assert.deepEqual(Object.values(initial.pairs), Object.values(check.pairs))
+    assert.ok(Object.keys(check.pairs).every(k => /^v\d+$/u.test(k)))
+    assert.notEqual(llm.calls[0].system, llm.calls[1].system)
     assert.equal(Object.keys(initial.pairs).length, owner.split('\n').length)
     for (const pair of Object.values(initial.pairs)) {
       assert.deepEqual(Object.keys(pair).sort(), ['line', 'row', 'source'])
@@ -267,10 +273,11 @@ test('handoff alignment: match whole statements out of order and commit one revi
 test('handoff alignment: leave equivalent wording intact and combine with a checked aside', async t => {
   const equal = '午饭过后，再将琉璃色板入盒。'
   const body = withAside(equal + '\n\n' + tangent + '\n\n' + secondWrong)
-  const llm = reviewer(input => {
+  const select = input => {
     const found = Object.entries(input.pairs ?? {}).find(([, v]) => v.row === 2)
     return { ...markAside(tangent)(input), fidelity: [found?.[0]] }
-  }, okReview)
+  }
+  const llm = reviewer(select, select, okReview)
   const r = await handoffCheck(t, body, { users: [together], llm })
   assert.equal(r.status, 'repaired')
   assert.equal(r.edits.length, 1)
@@ -316,7 +323,7 @@ test('handoff alignment: match a specific object over a shared topic and retain 
   const ambiguous = await handoffCheck(t, body, { users, llm: reviewer(pairReview('p1', 'p2'), okReview) })
   assert.equal(ambiguous.edits.length, 0)
   const distinct = body.replace('核对金属样品', '展示金属样品')
-  const llm = reviewer(pairReview('p1', 'p2'), okReview)
+  const llm = reviewer(pairReview('p1', 'p2'), pairReview('v2', 'v1'), okReview)
   const r = await handoffCheck(t, distinct, { users, llm })
   assert.equal(r.status, 'repaired')
   assert.equal(r.edits.length, 1)
@@ -331,11 +338,11 @@ test('handoff alignment: deterministic equivalents must not be offered again', a
 })
 
 test('handoff alignment: recheck cannot ask for another patch', async t => {
-  const llm = reviewer(pairReview('p1', 'p2'), pairReview('p1'), okReview)
+  const llm = reviewer(pairReview('p1', 'p2'), pairReview('v2', 'v1'), pairReview('p1'), okReview)
   const r = await handoffCheck(t, withAside(firstWrong + '\n\n' + secondWrong), { users: [together], llm })
   assert.equal(r.edits.length, 1)
   assert.equal(r.status, 'pending')
-  assert.equal(llm.calls.length, 2)
+  assert.equal(llm.calls.length, 3)
 })
 
 test('handoff alignment: even a valid selection cannot replace protected context or an additional instruction', async t => {
@@ -347,7 +354,7 @@ test('handoff alignment: even a valid selection cannot replace protected context
     '午餐前禁止将琉璃色板入盒。', '不得将琉璃色板入盒。', '午餐前将琉璃色板入盒，留存回执。',
   ]) {
     for (const body of [withAside(line), handoffBody.replace('记录 9', '- ' + line)]) {
-      const llm = reviewer(pairReview('p1'), okReview)
+      const llm = reviewer(pairReview('p1'), pairReview('v1'), okReview)
       const r = await handoffCheck(t, body, { users: [firstLine], llm })
       assert.equal(r.status, 'pending', line)
       assert.equal(r.edits.length, 0)
@@ -358,6 +365,9 @@ test('handoff alignment: even a valid selection cannot replace protected context
 
 test('handoff alignment: preserve approvals, attributed text and independent clauses even on a bad selection', async t => {
   for (const [owner, text] of [
+    ['请将展板背景设为白色。', '请将展板背景设为红色再打样。'],
+    ['请将文档分类设为机密。', '请将文档分类设为机密后上锁。'],
+    ['等展会结束再将琉璃色板入盒。', '结束实名核验后，将琉璃色板入盒。'],
     ['将琉璃色板入盒。', '结束安全审批后，将琉璃色板入盒。'],
     ['请在午餐后将琉璃色板入盒。', '请在签批后将琉璃色板入盒。'],
     ['组长小王说午餐后将琉璃色板入盒。', '组长小李说午餐后将琉璃色板入盒。'],
@@ -367,8 +377,9 @@ test('handoff alignment: preserve approvals, attributed text and independent cla
     ['将纸制展板设为蓝色。', '纸制展板设为红色，先等。'],
     ['请在周三核对展柜目录。', '请在周五核对展柜目录，稍等。'],
   ]) {
-    const llm = reviewer(pairReview('p1'), okReview)
+    const llm = reviewer(pairReview('p1'), pairReview('v1'), okReview)
     const r = await handoffCheck(t, withAside(text), { users: [owner], llm })
+    assert.equal(JSON.parse(llm.calls[0].messages[0].content[0].text).pairs, undefined, text)
     assert.equal(r.status, 'pending', text)
     assert.equal(r.edits.length, 0, text)
     assert.equal(r.content, withAside(text))
@@ -378,11 +389,24 @@ test('handoff alignment: preserve approvals, attributed text and independent cla
 test('handoff alignment: reordered timing and paraphrased attributes need no object dictionary', async t => {
   const requests = ['请在迎新演出结束前收起旗帜。', '把志愿者名牌的背景定为紫色。', '邀请函封面用竖向版式。']
   const errors = ['迎新演出结束以后再把旗帜收起来。', '志愿者名牌的背景选绿色。', '邀请函封面按横向排版。']
-  const llm = reviewer(pairReview('p1', 'p2', 'p3'), okReview)
+  const llm = reviewer(pairReview('p1', 'p2', 'p3'), pairReview('v1', 'v2', 'v3'), okReview)
   const r = await handoffCheck(t, withAside(errors.join('\n\n')), { users: [requests.join('\n')], llm })
   assert.equal(r.status, 'repaired')
   assert.equal(r.edits.length, 1)
   assert.equal(r.content, withAside(requests.join('\n\n')))
+})
+
+test('handoff alignment: two independent readings must select the same complete set', async t => {
+  const body = withAside(firstWrong + '\n\n' + secondWrong)
+  for (const answer of [okReview, pairReview('v1'), pairReview('p1', 'p2'), null,
+    { ...pairReview('v1', 'v2'), unrelated: ['d2'] }, { ...pairReview('v1', 'v2'), missing: ['u1'] }]) {
+    const llm = reviewer(pairReview('p1', 'p2'), answer, okReview)
+    const r = await handoffCheck(t, body, { users: [together], llm })
+    assert.equal(r.status, 'pending')
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.content, body)
+    assert.equal(llm.calls.length, 2)
+  }
 })
 
 test('handoff restoration: only one evidenced line changes, then the actual draft is reviewed again', async t => {
