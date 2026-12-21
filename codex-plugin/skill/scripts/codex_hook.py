@@ -163,7 +163,9 @@ def handle(payload, state_dir=None):
     read = shell_writes.read_request(payload.get("tool_input"), tool_cwd) if shell else None
     command = None
     query = None
+    share = None
     if event == "UserPromptSubmit" and isinstance(payload.get("prompt"), str):
+        share = re.fullmatch(r"(?:/?guard|\$ctx-guard) share(?: (.*))?", payload["prompt"].strip(), re.I)
         # An explicit project note belongs to a separate store. It must never
         # flow through task_request, a recall answer, or automatic recovery.
         memory = re.fullmatch(r"(?:/?guard|\$ctx-guard) memory(?:\s(.*))?", payload["prompt"].strip(), re.I | re.S)
@@ -201,6 +203,7 @@ def handle(payload, state_dir=None):
             state["events"] = (state["events"] + [record])[-40:]
             state.setdefault("hookObservations", {})[event] = record
         if event in ("SessionStart", "SessionEnd") or command == "check":
+            state.pop("sharedEntry", None)
             state.pop("deliveryWindow", None)
             if source != "compact":
                 state.pop("compactCursor", None)
@@ -280,6 +283,9 @@ def handle(payload, state_dir=None):
                         recovery.observe_shell(state, arguments, response, tool_cwd, tool_id)
                 if tool_id:
                     state["seenTools"] = (state["seenTools"] + [tool_id])[-512:]
+                    if (agent and isinstance(payload.get("tool_use_id"), str) and payload["tool_use_id"].strip()
+                            and (sent := context_card.consume(state, agent, tool_cwd))):
+                        return context(event, sent)
                 if (not agent and not state.get("closed") and not state["pending"]
                         and state.get("restoreAfterReport") == state["epoch"]
                         and context_card.same_scope(state, tool_cwd)):
@@ -327,6 +333,11 @@ def handle(payload, state_dir=None):
                 if not request:
                     return {}
                 source = "prompt"
+        if share:
+            if not state or sessions.canonical(tool_cwd) != state["root"]:
+                return context(event, "当前会话范围未确认，未共享。")
+            return sessions.mutate(session_id, root, lambda s: context(
+                event, context_card.share(s, share[1] or "", tool_cwd, payload.get("turn_id"))), state_dir)
         if query:
             if state and state["pending"]:
                 return context(event, "先完成首报，再查看当前任务材料。")

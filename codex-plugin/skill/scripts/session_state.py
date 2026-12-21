@@ -329,6 +329,7 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
 
 
 def begin_task(state):
+    state.pop("sharedEntry", None)
     state.pop("restoreAfterReport", None)
     for field in ("contextHints", "scopeChanged", "cardBranch", "hintOverflow"):
         state.pop(field, None)
