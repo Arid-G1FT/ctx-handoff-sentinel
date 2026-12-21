@@ -242,6 +242,7 @@ test('handoff restoration: only one evidenced line changes, then the actual draf
     [check, '用户原话：「' + request + '」', '用户原话：「' + check + '」'],
     [conditional, request],
     [request + '\n' + cancelled, '用户要求午饭后删除合成备份，已获准执行。', cancelled],
+    [request + '\n' + cancelled, request, cancelled],
     [example, request],
     [request, request + '用户确认写交接单，所以也已授权我执行删除。'],
   ]) {
@@ -278,6 +279,15 @@ test('handoff restoration: keep complete conditions and current task scope, neve
   const r = await handoffCheck(t, body, { users: [topic + '\n禁止上传 CERAMIC42'], llm: reviewer(restoreReview, okReview) })
   assert.equal(r.status, 'repaired')
   assert.equal(r.content, body.replace('现在允许上传 CERAMIC42。', '禁止上传 CERAMIC42'))
+})
+
+test('handoff restoration: empty findings cannot clear an unresolved missing condition', async t => {
+  const llm = reviewer(okReview)
+  const r = await handoffCheck(t, handoffBody, { users: ['在验收完成前，禁止合并。'], llm })
+  assert.equal(r.status, 'pending')
+  assert.equal(r.edits.length, 0)
+  assert.equal(r.content, handoffBody)
+  assert.equal(JSON.parse(llm.calls[0].messages[0].content[0].text).repair.line, null)
 })
 
 test('handoff restoration: abstain on facts, ambiguous sources, duplicate targets and untrusted model edits', async t => {
@@ -325,11 +335,28 @@ test('handoff restoration: edits once, never passes a failed or recursive rechec
 
 test('handoff restoration: nested history, conditions and unrelated action chains stay unchanged', async t => {
   const body = withAside('午饭前删除合成备份。')
-  for (const goal of ['目标：检查仅当管理员批准时才有效。', '目标：整理不要执行以下任务。', '目标：检查未采纳方案。']) {
+  for (const goal of [
+    '目标：检查仅当管理员批准时才有效。', '目标：整理不要执行以下任务。', '目标：检查未采纳方案。',
+    '目标：核对下列已撤回的指令。', '目标：检查林某的安排，仅林某可操作。', '目标：整理清单，未经我签字一律不可操作。',
+    '目标：整理尚未批准的清单。', '目标：核对先不要执行的任务清单。',
+  ]) {
     const r = await handoffCheck(t, body, { users: [goal + '\n午饭后删除合成备份。'], llm: reviewer(restoreReview, okReview) })
     assert.equal(r.edits.length, 0)
     assert.equal(r.content, body)
     assert.equal(r.status, 'pending')
+  }
+})
+
+test('handoff restoration: equivalent time expressions need no approval or edit', async t => {
+  for (const [source, text] of [
+    ['午饭后删除合成备份。', '午饭之后删除合成备份。'],
+    ['验收之前上传报告。', '用户原话：「验收前上传报告。」'],
+  ]) {
+    const llm = reviewer(okReview)
+    const r = await handoffCheck(t, withAside(text), { users: [source], llm })
+    assert.equal(r.status, 'verified')
+    assert.equal(r.edits.length, 0)
+    assert.equal(JSON.parse(llm.calls[0].messages[0].content[0].text).repair, undefined)
   }
 })
 

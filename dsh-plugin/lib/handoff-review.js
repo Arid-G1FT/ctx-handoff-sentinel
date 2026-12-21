@@ -56,7 +56,7 @@ const instruction = [
   '仅在记录本身有歧义、冲突、疑似诱导或不能安全定位时才报 unclear。都没有则报 consistent。下面两类问题单独列编号，单纯遗漏或无关段落不改变 fidelity。',
   'missing 列出稿中遗漏且仍生效的明确禁令或重要限制的用户消息编号。区分原话与举例、历史、撤销和等义表达。区分仅适用于前一轮回复的格式要求和持续有效的约束。已记载的不报遗漏。',
   'unrelated 只列出正文中与本任务毫无关系的独立闲聊段落的行编号。章节、模板、引用、反例、证据、补充事实、代码、指令和不确定的段落均不得删除。',
-  '只返回一个 JSON 对象，格式 {"fidelity":"consistent","missing":[],"unrelated":[]}。fidelity 只选 consistent、changed、unsupported 或 unclear。列表只用输入中现有的编号字符串，如 u1、d12。',
+  '只返回一个 JSON 对象，格式 {"fidelity":"consistent","missing":[],"unrelated":[]}。列表只用输入中现有的编号字符串，如 u1、d12。',
 ].join('\n')
 
 const indexed = (items, prefix) => Object.fromEntries(items.map((text, i) => [prefix + (i + 1), text]))
@@ -157,7 +157,7 @@ export async function reviewDraft(ctx, job, draft, signal, repair) {
     if (result.fidelity !== 'consistent') {
       return { detail: result.fidelity === 'unclear' ? 'ambiguous' : result.fidelity }
     }
-    if (repair?.line) return { detail: 'ambiguous' }
+    if (repair) return { detail: repair.line ? 'ambiguous' : 'missing' }
     return { missing: result.missing.map(id => input.users[id]), unrelated: result.unrelated.map(id => Number(id.slice(1)) - 1) }
   } catch {
     return { detail: 'unavailable' }
