@@ -56,7 +56,7 @@ const instruction = [
 
 const indexed = (items, prefix) => Object.fromEntries(items.map((text, i) => [prefix + (i + 1), text]))
 
-async function ask(llm, options) {
+async function ask(llm, options, current) {
   let text
   let finished = false
   const { provider, model, maxTokens, signal } = options
@@ -71,6 +71,8 @@ async function ask(llm, options) {
     if (call.config.reasoningEffort) options.reasoningEffort = call.config.reasoningEffort
     llm = call
   }
+  // Preparing the provider can yield to a model, owner or task change.
+  if (signal.aborted || !current()) return { detail: 'route' }
   for await (const chunk of llm.stream(options)) {
     if (chunk.type === 'usage') continue
     if (options.signal.aborted || finished || chunk.type === 'error' || chunk.type === 'tool-call-delta') return { detail: 'incomplete' }
@@ -100,10 +102,14 @@ export async function reviewDraft(ctx, job, draft, signal) {
   const { users, route } = job
   if (!users.length || containsCredential(draft) || users.some(containsCredential) ||
       Buffer.byteLength(users.join('\n')) > 16384) return { detail: 'privacy' }
-  let current
-  try { current = job.agent.model?.current?.() } catch { return { detail: 'route' } }
-  if (!route?.provider || !route.model || route.provider !== current?.provider || route.model !== current?.model ||
-      signal.aborted || job.cancelled || !job.current()) return { detail: 'route' }
+  const current = () => {
+    try {
+      const live = job.agent.model?.current?.()
+      return route?.provider && route.model && route.provider === live?.provider && route.model === live?.model &&
+        !signal.aborted && !job.cancelled && job.current()
+    } catch { return false }
+  }
+  if (!current()) return { detail: 'route' }
   const input = { protocol: 'CTX_GUARD_SEMANTIC_V1', users: indexed(users, 'u'), draft: indexed(draft.split('\n'), 'd') }
   const text = JSON.stringify(input)
   if (Buffer.byteLength(text) > 96 * 1024) return { detail: 'privacy' }
@@ -117,10 +123,11 @@ export async function reviewDraft(ctx, job, draft, signal) {
       ask(ctx.get('llm', false), {
         provider: route.provider, model: route.model, system: instruction, maxTokens: 4096,
         messages: [{ role: 'user', content: [{ type: 'text', text }] }], signal: controller.signal,
-      }),
+      }, current),
       new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true })),
     ])
     if (controller.signal.aborted) return { detail: 'timeout' }
+    if (!current()) return { detail: 'route' }
     if (result?.detail) return result
     const valid = (ids, rows) => Array.isArray(ids) && ids.length <= 3 && new Set(ids).size === ids.length &&
       ids.every(id => typeof id === 'string' && Object.hasOwn(rows, id))

@@ -129,7 +129,7 @@ async function handoffCheck(t, body, options = {}) {
     },
   }
   const h = createHarness(cwd, { services: { fs, tools, llm: options.llm } })
-  h.agent.model = { current: () => ({ provider: 'fixture', model: 'model', extra: 'private-config' }) }
+  h.agent.model = { current: options.selection ?? (() => ({ provider: 'fixture', model: 'model', extra: 'private-config' })) }
   const listeners = new Map()
   const on = h.ctx.on
   h.ctx.on = (name, fn) => { listeners.set(name, fn); return on(name, fn) }
@@ -413,6 +413,25 @@ test('handoff semantic: bind a supported reasoning effort without importing tool
     assert.equal(request.reasoningEffort, efforts[1])
     assert.equal(request.sessionId, undefined)
     assert.equal(request.tools, undefined)
+  }
+})
+
+test('handoff semantic: switching models during preparation stops delivery before stream', async t => {
+  for (const next of ['other', 'throw']) {
+    let provider = 'fixture'
+    const selection = () => {
+      if (provider === 'throw') throw new Error('route unavailable')
+      return { provider, model: 'model' }
+    }
+    const llm = reviewer(okReview)
+    llm.prepareCall = async config => {
+      provider = next
+      return { config, stream: llm.stream }
+    }
+    const r = await handoffCheck(t, handoffBody, { llm, users: [topic], selection })
+    assert.equal(llm.calls.length, 0)
+    assert.equal(r.status, 'pending')
+    assert.equal(r.receipt.source.guardHandoff.detail, 'route')
   }
 })
 
