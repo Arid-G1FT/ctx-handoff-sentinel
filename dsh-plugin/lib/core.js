@@ -1287,6 +1287,7 @@ function reviewLabel({ reason, source, line }) {
     const issue = reason === 'changed' ? '模型认为原意或条件可能有偏差' : '模型认为授权或完成状态可能缺少依据'
     return issue + (line ? '，请对照用户消息 ' + source + ' 和文稿第 ' + line + ' 行' : '，未定位到具体行，请对照原话')
   }
+  if (reason === 'privacy') return '编辑前已送审。因来源范围、敏感信息或长度限制，未发送修后复核请求'
   if (reason === 'missing') return '模型提示仍有遗漏，请对照本轮限制'
   if (reason === 'unrelated') return '模型提示仍有无关段落，请核对文稿'
   if (reason === 'ambiguous') return '模型无法确定原意或定位偏差，请对照原话'

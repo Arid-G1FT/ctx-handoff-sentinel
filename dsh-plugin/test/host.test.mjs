@@ -162,7 +162,7 @@ async function handoffCheck(t, body, options = {}) {
   const marker = message.content[0].text.match(/<!-- ctx-guard-end:[a-f0-9]+ -->/)?.[0]
   assert.ok(marker)
   const eol = body.includes('\r\n') ? '\r\n' : '\n'
-  const prefix = handoffBody.replaceAll('\n', eol)
+  const prefix = (options.prefix ?? handoffBody).replaceAll('\n', eol)
   // Place drafting debris outside the requested boundary. Keep quoted examples inside.
   const split = body.startsWith(prefix) && !body.slice(prefix.length).startsWith('~~~') &&
     !body.slice(prefix.length).startsWith('> ') ? prefix.length : body.length
@@ -418,6 +418,18 @@ test('handoff readback: a changed verdict is distinct from a failed edit on the 
     assert.match(r.delivered.content[0].text, message)
     assert.doesNotMatch(r.delivered.content[0].text, /d99999|extra|陶瓷/)
   }
+})
+
+test('handoff readback: a length limit on the second request does not hide the initial disclosure', async t => {
+  const prefix = handoffBody.replace('记录 1\n', 'Match.\n'.repeat(1900))
+  const llm = reviewer(okReview, okReview)
+  const r = await handoffCheck(t, prefix + stray, { prefix, users: ['Match.'], llm })
+  assert.equal(r.status, 'pending')
+  assert.equal(llm.calls.length, 1)
+  assert.equal(r.edits.length, 1)
+  assert.equal(r.content, prefix)
+  assert.equal(r.delivered.source.guardHandoff.review.reason, 'privacy')
+  assert.match(r.delivered.content[0].text, /编辑前已送审.*长度限制.*未发送修后复核/)
 })
 
 test('handoff readback: late writes and pin changes invalidate even a located complaint', async t => {
