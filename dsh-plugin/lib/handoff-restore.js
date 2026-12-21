@@ -7,7 +7,7 @@ import { privateOrAuthority } from './session-card.js'
 const goal = /^(?:本轮)?目标[:：](?:整理|核对|汇总|检查|编写|制作)(?:本地|合成|测试|演示)?(?:[\p{Script=Han}]{0,4}(?:样品|产品|商品|项目|资料|文件|数据)的?)?(?:颜色|批次|版本)?(?:编号|清单|色号|报告|资料|文件|记录|数据|文档)(?:，(?:做|生成|整理|制作)一份(?:核对|检查|验收)?(?:清单|报告))?。\n/u
 const scoped = /历史|引用|反例|示例|样例|举例|假设|例如|测试用例|翻译|改写|模拟|撤销|取消|失效|如[果下]|以下|仅供|除非|例外|不再|仅用于|不能执行|不要执行|上轮|旧版|否决|忽略|待确认|曾经|附加条件|补充条件|仅适用|^\s*>|\b(?:example|quote|history|unless|revoked)\b/imu
 const qualified = /仅当|只有|须经|前提|示范|待批|未采纳|未采用|已否决|备选|候选|草案|弃用|未生效|不适用|演示用|禁止执行|不得执行|勿执行|尚未确认|被取消|忽略|旧方案|假如|^.{0,120}[：:] *$/mu
-const compact = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+const otherSource = /原用户|旧指令|旧记录|原样留存|他人|他方|对方|同事|他(?:的|说)|她(?:的|说)|转述|(?:来自|另一|上一|其[他它]|不同)(?:个|名|位|一位)?(?:用户|会话|项目|任务|成员|负责人|人员|团队|同事|客户|操作者)|别人|前任|上个|上次|原负责人|原作者|前一位|原要求|当时|撤回|作废|已撤|属于|归档|存档|留档|第三方|旧任务/u
 const timed = /^(午饭|午餐|晚饭|晚餐|早餐|验收|审核|审批|测试|检查|复核|会议|开会|交接|备份|上线|发布|部署|下班|上班|交付|签字|确认)(之前|之后|前|后)(删除|移除|检查|核对|发送|上传|下载|备份|整理|归档|提交|发布|更新|清理)([\p{Script=Han}a-zA-Z0-9_-]{2,40})。$/u
 
 function correction(source, safeBan) {
@@ -66,7 +66,7 @@ function correction(source, safeBan) {
   if (change) return { key: change[1], append: true }
 }
 
-export function restoration(users, draft, prose, safeBan) {
+export function restoration(users, draft, prose, { safeBan, clearSource, compact }) {
   if (users.length !== 1 || users[0].length > 300 || privateOrAuthority(users[0])) return
   const source = users[0].replace(goal, '')
   const prefix = users[0].slice(0, users[0].length - source.length)
@@ -83,19 +83,21 @@ export function restoration(users, draft, prose, safeBan) {
   for (const [i, line] of lines.entries()) {
     if (compact(line).includes(key)) matches.push(i)
   }
-  if (rule.append) {
-    if (matches.length || scoped.test(draft) || qualified.test(draft)) return
-    const i = lines.findIndex(line => /^## 9[.、] *约束\s*$/u.test(line))
-    if (i < 0 || ![...prose.values()].includes(9)) return
-    return { index: i, value: lines[i] + '\n- ' + source, ref: { source: 'u1', line: null } }
-  }
-  if (matches.length !== 1) return
+  // Check the surrounding document, including material after the proposed
+  // line. Its owner or withdrawal can be stated in a separate paragraph.
+  if (matches.length !== (rule.append ? 0 : 1)) return
   const [i] = matches
+  const rest = lines.filter((_, j) => j !== i)
+  const context = rest.join('\n').normalize('NFKC').replace(/[\x60*_~\p{Cf}]/gu, '')
+  if (!clearSource(rest, key) || scoped.test(context) || qualified.test(context) || otherSource.test(context)) return
+  if (rule.append) {
+    const index = lines.findIndex(line => /^## 9[.、] *约束\s*$/u.test(line))
+    if (index < 0 || ![...prose.values()].includes(9)) return
+    return { index, value: lines[index] + '\n- ' + source, ref: { source: 'u1', line: null } }
+  }
   if (!(rule.restriction ? prose.get(i) === 9 : [2, 4, 8].includes(prose.get(i)))) return
   const line = lines[i]
   if (lines[i - 1] !== '' || lines[i + 1] !== '' || !rule.test(line)) return
-  const context = lines.filter((_, j) => j !== i).join('\n')
-  if (scoped.test(context) || qualified.test(context)) return
   const value = rule.quote?.test(line) ? '用户原话：「' + rule.replacement + '」' : rule.replacement
   return { index: i, value, ref: { source: 'u1', line: 'd' + (i + 1) } }
 }

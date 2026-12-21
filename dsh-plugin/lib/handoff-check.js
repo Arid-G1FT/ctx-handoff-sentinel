@@ -323,7 +323,7 @@ async function checkWrite(ctx, job, exec, result, edits) {
   let plan = inspectHandoff(value.after, initial, job.marker, prose)
   if (job.users && (plan.status !== 'pending' || plan.detail === 'missing')) {
     const draft = value.after.slice(0, value.after.indexOf(job.marker))
-    const candidate = plan.status === 'verified' && restoration(job.users, draft, prose, safeBan)
+    const candidate = plan.status === 'verified' && restoration(job.users, draft, prose, { safeBan, clearSource, compact })
     const result = await reviewDraft(ctx, job, draft, signal, candidate?.ref)
     if (job.cancelled || !job.current() || !await readBack(fs, original, path, raw, signal)) return 'pending'
     if (candidate && result.restore) {

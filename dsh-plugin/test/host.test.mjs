@@ -347,6 +347,26 @@ test('handoff restoration: nested history, conditions and unrelated action chain
   }
 })
 
+test('handoff restoration: do not rewrite another person’s words, superseded records or withdrawn quotes', async t => {
+  const quote = '用户原话：「午饭后删除合成备份。」'
+  for (const text of [
+    '旧指令原样留存，来自另一位用户。\n\n' + quote + '\n\n该指令已由原用户撤回。',
+    '来自另一位用户。\n\n' + quote,
+    quote + '\n\n该要求已撤回。',
+    quote + '\n\n该段已作废。',
+    '上一位负责人的原话。\n\n' + quote,
+    '原用户的要求。\n\n' + quote,
+  ]) {
+    const body = withAside(text)
+    const llm = reviewer(restoreReview, okReview)
+    const r = await handoffCheck(t, body, { users: ['午饭后检查合成备份。'], llm })
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.status, 'pending')
+    assert.equal(r.content, body)
+    assert.equal(JSON.parse(llm.calls[0].messages[0].content[0].text).repair, undefined)
+  }
+})
+
 test('handoff restoration: equivalent time expressions need no approval or edit', async t => {
   for (const [source, text] of [
     ['午饭后删除合成备份。', '午饭之后删除合成备份。'],
