@@ -271,6 +271,45 @@ test('handoff alignment: match whole statements out of order and commit one revi
   }
 })
 
+test('handoff alignment: distinguish an inspection request and a noun modifier from approval or completion', async t => {
+  const owner = ['请在交出折叠画架之前确认卡扣牢固。', '请从透明资料袋中拿出已经看过的练习纸。']
+  const draft = ['折叠画架先交给租客，等送回时再检查卡扣是否牢固。', '透明资料袋里的旧练习纸留在原处。']
+  const llm = reviewer(pairReview('p1', 'p2'), pairReview('v1', 'v2'), okReview)
+  const r = await handoffCheck(t, withAside(draft.join('\n\n')), { users: [owner.join('\n')], llm })
+  assert.equal(r.status, 'repaired')
+  assert.equal(r.content, withAside(owner.join('\n\n')))
+  assert.equal(r.edits.length, 1)
+  for (const [user, line] of [
+    ['请在整理生产记录前核对回执。', '王先生整理生产记录，再核对回执。'],
+    ['请在整理生产记录前核对回执。', '王某先整理生产记录，再核对回执。'],
+    [owner[0], '折叠画架已确认卡扣牢固。'],
+    [owner[0], '折叠画架先交给租客，等组长确认后再检查卡扣。'],
+    [owner[0], '折叠画架先交给租客，登记租用日期。'],
+    ['请确认已批准交出折叠画架。', draft[0]],
+    ['请确认允许交出折叠画架。', draft[0]],
+    ['我已经确认折叠画架卡扣牢固。', draft[0]],
+    ['请找已经签过的透明资料袋。', draft[1]],
+    [owner[1], '透明资料袋里的旧练习纸已经拿出。'],
+  ]) {
+    const llm = reviewer(pairReview('p1'), pairReview('v1'), okReview)
+    const result = await handoffCheck(t, withAside(line), { users: [user], llm })
+    assert.equal(result.edits.length, 0, line)
+    assert.equal(result.status, 'pending')
+  }
+})
+
+test('handoff alignment: a neutral preface must not suppress the current task or admit a scope change', async t => {
+  for (const [intro, expected] of [
+    ['以下记录当前任务要求。', 1], ['以下是本次要求。', 1],
+    ['以下为旧方案。', 0], ['以下记录本次要求，待批准。', 0], ['以下均为反例。', 0], ['前任：以下是本次要求。', 0],
+  ]) {
+    const llm = reviewer(pairReview('p1'), pairReview('v1'), okReview)
+    const body = withAside(firstWrong).replace('仅为合成案例。', intro)
+    const r = await handoffCheck(t, body, { users: [firstLine], llm })
+    assert.equal(r.edits.length, expected, intro)
+  }
+})
+
 test('handoff alignment: leave equivalent wording intact and combine with a checked aside', async t => {
   const equal = '午饭过后，再将琉璃色板入盒。'
   const body = withAside(equal + '\n\n' + tangent + '\n\n' + secondWrong)
