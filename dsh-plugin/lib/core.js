@@ -33,7 +33,8 @@ export const REPORT_FIELD = 'guardReport'
 export const STATE_VERSION = 12
 
 const MAX_FILES = 200
-const MAX_PINS = 20
+export const MAX_PINS = 20
+export const MAX_PIN_LENGTH = 1000
 const MAX_PENDING_WRITES = 40
 const MAX_PENDING_COMMANDS = 8
 const MAX_REPORT_CONSTRAINTS = 40
@@ -486,7 +487,9 @@ function applyGuardCommand(state, args, resultText, time, seq, pendingCommands) 
       },
     }
   } else if (command.verb === 'pin') {
-    const text = command.text.trim().slice(0, 1000)
+    // Replay successful historical events with their original bounds.
+    // New commands reject overflow before they can produce success.
+    const text = command.text.trim().slice(0, MAX_PIN_LENGTH)
     if (text.length > 0) {
       const pins = [
         ...state.pins.filter((pin) => pin.text !== text),
@@ -1143,7 +1146,8 @@ export function buildView(state) {
           unknowns: report.unknowns,
           spotCheckFile: report.spotCheckFile,
         },
-    pins: state.pins.slice(-10),
+    // Keep the one-based desktop list aligned with /guard unpin.
+    pins: state.pins.slice(),
     files: state.files.slice(0, 20).map((entry) => ({
       path: displayPath(state.cwd, entry.abs),
       writes: entry.writes,

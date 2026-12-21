@@ -5,6 +5,10 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.6 · local candidate
+
+- Report the actual pin position after deduplication. Reject excess pins, oversized text and malformed removal indices before changing the list. Preserve historical event replay.
+
 ### DSH 0.4.5 · local candidate
 
 - Delimit generated handoffs per request. Check the outline, pinned rows and explicit task bans, leaving ambiguous content pending.
