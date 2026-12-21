@@ -104,7 +104,7 @@ function authorityBlock(lines, text, source) {
 // In a restriction on reading past material, "历史" describes the
 // object of the verb. Strip only that modifier for the history check,
 // never the rest of the clause or any withdrawal/authority evidence.
-const excludedHistory = /((?:不包括|禁止|不得(?:为[\p{Script=Han}]{1,12}去)?|严禁|不可|不允许|不)(?:读取|读|翻阅|查看|查阅|查|搜索|检索|访问|回溯|调取|扫描)(?:(?:其他|其它)?文件[或和、及])?)历史(?=(?:会话日志|会话记录|聊天记录|对话记录|日志|会话|对话|聊天)(?:[，。；、,;]|或|和|及|$))/gu
+const excludedHistory = /((?:^|[。；;：:，,])\s*(?:(?:本次|本轮|当前)(?:任务|操作|范围)?)?(?:不包括|禁止|不得(?:为[\p{Script=Han}]{1,12}去)?|严禁|不可|不允许|不)(?:读取|读|翻阅|查看|查阅|查|搜索|检索|访问|回溯|调取|扫描)(?:(?:其他|其它)?文件[或和、及])?)历史(?=(?:会话日志|会话记录|聊天记录|对话记录|日志|会话|对话|聊天)(?:[，。；、,;]|或|和|及|$))/gu
 
 function clearSource(section, action) {
   // Consult original lines too. Markdown continuations and indented
