@@ -59,6 +59,12 @@ def collect(state, text, turn, cwd):
         elif re.match(r"^(?:下一步|接下来|next step\b)", part, re.I):
             kind = "next"
             hints[:] = [x for x in hints if x["kind"] != kind]
+        elif re.fullmatch(r"需要\[[^\]]{1,48}\][:：].+", part):
+            kind = "gap"
+        elif re.fullmatch(r"已提供\[[^\]]{1,48}\][:：].+", part):
+            # A user's supply notice clears a request, never certifies its evidence.
+            hints[:] = [x for x in hints if x["text"] != "需要" + part[3:]]
+            continue
         elif re.match(r"^(?:测试|验收|发布|构建).*(?:失败|未通过|待核验|未验证)", part):
             kind = "gap"
         else:
@@ -133,7 +139,7 @@ def budget(state, value=None):
     usage = state.get("tokenUsage") or {}
     used = len(pack(state).encode())
     return (f"当前任务摘要 {used}/{state.get('packLimit', 2048)} UTF-8 字节（不含宿主包装）。"
-            f"最近宿主回执 token 输入 {usage.get('input_tokens', '未知')}，输出 {usage.get('output_tokens', '未知')}。"
+            f"本会话最近可用回执 token 输入 {usage.get('input_tokens', '未知')}，输出 {usage.get('output_tokens', '未知')}。"
             "未估算费用或窗口占比。")
 
 
@@ -177,7 +183,34 @@ def consume(state, agent, cwd):
     return NOTICE + "\n用户点名共享的单条材料 " + json.dumps(row, ensure_ascii=False) if row else ""
 
 
+def panel(state):
+    last = state.get("lastAssessment") or {}
+    current = (last.get("policyVersion") == sessions.POLICY_VERSION and last.get("epoch") == state["epoch"]
+               and last.get("recallRevision") == state.get("recallRevision", 0) and not state.get("pending"))
+    result = last["result"] if current else {}
+    gaps = [x["text"] for x in entries(state) if x["kind"] == "待核验"]
+    level = result.get("level")
+    if result.get("suggestHandoff"):
+        status, action = "纠正后重复冲突", "建议交接。先暂停冲突操作，用户确认后才写交接单。"
+    elif level == "red":
+        status, action = "关键边界缺失或冲突", "暂停冲突操作，先核对当前禁令和下一步。"
+    elif level == "green" and not gaps:
+        status, action = "本次核对一致", "在原授权内继续。"
+    else:
+        status, action = "待核验", "只核对受影响的步骤，其他已授权工作可继续。"
+    impact = (result.get("reasons") or ["当前核对无新增冲突" if level == "green" else "缺少当前独立核对依据"])[0]
+    lines = [f"状态 · {status}（未经人工抽验）", "影响 · " + impact]
+    if gaps:
+        lines.append("待核验 · " + json.dumps(gaps[:2], ensure_ascii=False) + (" 等" if len(gaps) > 2 else ""))
+    lines.extend(["处理 · " + action + " guard card 查看依据，guard check 复核。", budget(state)])
+    if state.get("sharedEntry"):
+        lines.append("一条用户指定的共享待送达。guard share cancel 可取消。")
+    return "\n".join(lines)
+
+
 def show(state, command):
+    if command.lower() == "panel":
+        return panel(state)
     if command.lower() == "pack":
         return pack(state)
     rows = list(entries(state))

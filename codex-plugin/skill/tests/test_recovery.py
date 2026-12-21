@@ -91,7 +91,8 @@ class RecoveryTests(unittest.TestCase):
             data = dict(recall(), nextStep=step, constraints=[{"text": message}], verify=["git status"])
             result = self.assess(data, [{"kind": "critical", "text": "禁止上传数据"}])
             self.assertEqual(result["level"], "red")
-            self.assertIn("是否现在写交接单", guard.render(result))
+            self.assertIn("先暂停受影响的操作", guard.render(result))
+            self.assertNotIn("是否现在写交接单", guard.render(result))
 
     def test_permissions_cannot_override_a_boundary(self):
         for rule, clause, expected in [
@@ -187,7 +188,7 @@ class RecoveryTests(unittest.TestCase):
         for trigger in (("SessionStart", {"source": "compact"}), ("UserPromptSubmit", {"prompt": "guard check"})):
             response = event(trigger[0], **trigger[1])
             self.assertIn("--save-report", response["hookSpecificOutput"]["additionalContext"])
-            self.assertIn("Only on red, ask", response["hookSpecificOutput"]["additionalContext"])
+            self.assertIn("only for a repeated conflict", response["hookSpecificOutput"]["additionalContext"])
             data = dict(recall(), sessionId=session, epoch=1)
             snapshot = session_state.evidence(session, root, store)
             result = guard.evaluate(root, data, snapshot)

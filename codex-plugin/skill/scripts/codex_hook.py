@@ -144,7 +144,8 @@ def prompt(session_id, reason, root, epoch, state_dir=None):
         "Do not search chats, infer encrypted content, or backfill recall. "
         "If unassessed, say independent task evidence is missing. "
         "On red, identify the specific conflict or missing boundary. Do not infer context exhaustion. "
-        "Only on red, ask whether to write a handoff and wait for explicit confirmation before writing or invoking a handoff skill."
+        "Pause only affected actions on red. Ask about handoff only for a repeated conflict flagged by the report. "
+        "Wait for explicit confirmation before writing or invoking a handoff skill."
     )
 
 
@@ -182,7 +183,7 @@ def handle(payload, state_dir=None):
             return {"systemMessage": execute(memory[1] or "", state, state_dir)}
         if re.search(r"(?:\bguard|\$ctx-guard)\s+memory\b", payload["prompt"], re.I):
             return {"systemMessage": "项目记忆命令须单独输入。未处理或加入任务卡。"}
-        query = re.fullmatch(r"(?:/?guard|\$ctx-guard) (card|pack|(?:find|read)(?: .*)?)", payload["prompt"].strip(), re.I)
+        query = re.fullmatch(r"(?:/?guard|\$ctx-guard) (card|pack|panel|(?:find|read)(?: .*)?)", payload["prompt"].strip(), re.I)
         match = re.fullmatch(r"(?:/?guard|\$ctx-guard)(?:\s+(status|状态|show|check))?",
                              payload["prompt"].strip(), re.IGNORECASE)
         if match:
@@ -305,7 +306,10 @@ def handle(payload, state_dir=None):
                          any(r.get("turn") == payload.get("turn_id") for r in state.get("taskRequests", [])))
             record_request(state, request, payload.get("turn_id"), switch)
             if request and (not payload.get("turn_id") or not duplicate):
+                before = (list(state.get("contextHints", [])), state.get("hintOverflow"))
                 context_card.collect(state, request, payload.get("turn_id"), tool_cwd)
+                if before != (state.get("contextHints", []), state.get("hintOverflow")):
+                    sessions.advance_revision(state)
             state["promptSeq"] = state.get("promptSeq", 0) + 1
             state["deferUntilPrompt"] = False
             if command == "check":
@@ -348,6 +352,8 @@ def handle(payload, state_dir=None):
             return sessions.mutate(session_id, root, lambda s: context(
                 event, context_card.share(s, share[1] or "", tool_cwd, payload.get("turn_id"))), state_dir)
         if query:
+            if state and state.get("closed"):
+                return context(event, "会话已关闭，历史状态不能作为当前依据。")
             if state and state["pending"]:
                 return context(event, "先完成首报，再查看当前任务材料。")
             if not state or not context_card.same_scope(state, tool_cwd):
