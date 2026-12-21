@@ -96,3 +96,17 @@ class ContextTests(unittest.TestCase):
         self.ask("新任务：B")
         self.assertIn("未命中", self.ask("guard read " + key))
         self.assertNotIn("HOLD-184", self.ask("guard find HOLD"))
+
+    def test_pack_keeps_guards_before_noise(self):
+        self.ask("目标：保留限制")
+        for i in range(7):
+            self.ask("决策：" + "次" * 140 + str(i))
+        self.ask("禁止发布 BAN-184")
+        sessions.pin("one", self.root, "需要审批 " + "长" * 1200, "user:4", self.store, kind="critical")
+        pack = self.ask("guard pack")
+        self.assertIn("BAN-184", pack)
+        self.assertIn("限制未完整列出", pack)
+        self.assertIn("guard read", pack)
+        self.assertLessEqual(len(pack.encode()), 2048)
+        self.assertNotIn("长" * 50, pack)
+        self.assertLess(pack.index("BAN-184"), pack.index("次次"))

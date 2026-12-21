@@ -95,7 +95,38 @@ def entries(state):
         yield dict(kind="待核验", text="候选记录已达上限，继续前请核对限制", source="scope")
 
 
+PRIORITY = ("长期禁令", "约束", "候选限制", "待核验", "目标", "下一步", "进度", "决策")
+
+
+def pack(state, limit=2048):
+    """Select whole records. A skipped restriction must leave a visible warning."""
+    lines, missing, blocked = [], 0, []
+    remaining = limit - 512  # reserve space for notices and three stable references
+    rows = sorted(reversed(list(entries(state))), key=lambda r: PRIORITY.index(r["kind"]))
+    for row in rows:
+        key = pin_key(row)[:16]
+        line = f"\n[{key}] " + json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+        size = len(line.encode())
+        if size <= remaining:
+            lines.append(line)
+            remaining -= size
+        else:
+            missing += 1
+            if row["kind"] in PRIORITY[:4]:
+                blocked.append(key)
+    warning = ""
+    if blocked:
+        warning = f"\n限制未完整列出 {len(blocked)} 项，核对后再做相关步骤。guard read 编号 " + " ".join(blocked[:3])
+    if missing:
+        warning += f"\n共省略 {missing} 项，guard card 可查看全部已登记条目。"
+    if not rows:
+        warning = "\n未找到当前任务依据，待核验。"
+    return NOTICE + warning + "".join(lines)
+
+
 def show(state, command):
+    if command.lower() == "pack":
+        return pack(state)
     rows = list(entries(state))
     action, _, query = command.partition(" ")
     action, query = action.lower(), query.strip().casefold()
