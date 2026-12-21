@@ -71,13 +71,30 @@ const inactive = /(?:(?<!没有|未)(?:撤销|撤回|取消|废止|废除|过期
 
 // Exact rows establish presence. A mention elsewhere, even in a quote, is
 // never a reason to reinsert a missing row over a possible correction.
+function authorityBlock(lines, text) {
+  // In section one require a freestanding statement, immediately under
+  // the heading or introduced by an explicit current prohibition label.
+  // A continuation can narrow or reverse a sentence without naming its target.
+  const literal = text.replace(/。$/u, '')
+  const occurrences = lines.flatMap((raw, i) =>
+    raw.replace(/^[-*+] +/u, '').replace(/。$/u, '') === literal ? [i] : [])
+  if (occurrences.length !== 1) return false
+  const [i] = occurrences
+  if (lines[i + 1]?.trim()) return false
+  const intro = lines.slice(1, i).filter(line => line.trim())
+  if (!intro.length) return true
+  if (intro.length !== 1) return false
+  const label = intro[0].split('。').at(-1)
+  return /^(?:用户对)?(?:本轮|当前|本次)(?:资料|任务)?(?:有一项|的)?(?:直接|明确)?(?:禁令|禁止项)[:：]$/u.test(label)
+}
+
 function clearSource(section, action) {
   // Consult original lines too. Markdown continuations and indented
   // qualifications are not themselves eligible active constraint rows.
   return section.every(raw => {
     const line = raw.normalize('NFKC').replace(/[\x60*_~\p{Cf}]/gu, '')
     return !inactive.test(line) &&
-      !/^\s*>|历史记录|历史要求|历史约束|历史指令|历史禁令|旧要求|旧指令|旧约束|曾经|此前的|原文摘录|引用|举例|反例|示例|样例|仅供|失效|已撤|已废|已取消|不再|\b(?:history|quoted?|previous|example)\b/iu.test(line) &&
+      !/^\s*>|历史(?!日志)|上轮|无效|否决|例外|豁免|旧要求|旧指令|旧约束|曾经|此前的|原文摘录|引用|举例|反例|示例|样例|仅供|失效|已撤|已废|已取消|不再|\b(?:history|quoted?|previous|example)\b/iu.test(line) &&
       !(compact(line).includes(action) && /授权|特批|同意|批准|允许|可以|例外|改为|豁免|\b(?:approve|authorize|allow|may)\b/iu.test(line))
   })
 }
@@ -107,7 +124,7 @@ function checkPins(pins, rows, document, originals) {
       const matches = rows.filter(row => (row.active || row.section === 1) &&
         row.text.replace(/。$/u, '') === text.replace(/。$/u, ''))
       const sections = new Set(matches.map(row => row.section))
-      if (matches.some(row => row.historical) ||
+      if ((sections.has(1) && !authorityBlock(originals[1], text)) || matches.some(row => row.historical) ||
           [...sections].some(i => !clearSource(originals[i], action))) return { detail: 'conflict' }
       if (matches.length) continue
     }
