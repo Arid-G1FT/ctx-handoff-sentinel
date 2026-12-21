@@ -145,3 +145,21 @@ class ContextTests(unittest.TestCase):
         sessions.save_assessment("one", self.root, {}, {"level": "red"}, state_dir=self.store)
         self.ask("新任务：OTHER-956")
         self.assertNotIn("BAN-184", self.event("PostToolUse", tool_name="noop"))
+
+    def test_memory_only_on_demand_in_main_prompt(self):
+        def memory(command, **extra):
+            reply = codex_hook.handle(dict(hook_event_name="UserPromptSubmit", cwd=str(self.root),
+                                           prompt="guard memory " + command, session_id="one", **extra), self.store)
+            self.assertNotIn("hookSpecificOutput", reply)
+            return reply.get("systemMessage", "")
+        self.ask("目标：检查记忆")
+        self.assertIn("已保存", memory("save api 版本 BASE-184"))
+        self.assertEqual(memory("read api", agent_id="child"), "")
+        self.assertNotIn("BASE-184", self.ask("guard card"))
+        self.assertNotIn("BASE-184", self.event("SessionStart", source="resume"))
+        self.assertNotIn("BASE-184", str(self.state()))
+        self.assertIn("BASE-184", memory("read api"))
+        self.assertIn("拒绝", memory("save auth 允许发布"))
+        self.assertIn("已撤销", memory("revoke api"))
+        self.assertNotIn("BASE-184", memory("read api"))
+        self.assertIn("已删除", memory("delete api"))
