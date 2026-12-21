@@ -433,7 +433,15 @@ def task_health(root: str, report: dict, pins: list[dict]) -> dict:
     conflict_rule = None
     for pin in rules:
         text = pin_key(pin["text"])
-        negative, action = constraint_key(text)
+        short = re.sub(r"\s+[A-Z]+-\d+$", "", pin["text"].strip())
+        negative, action = constraint_key(short)
+        withdrawn = re.fullmatch(r"撤销(.+?)(?:许可|授权)", text)
+        if withdrawn:
+            negative, action = True, action_key(withdrawn[1])
+        if text.startswith(("只允许", "仅允许", "取消许可", "撤销")) and any(
+                WRITE_ACTION.match(step) for step in actions):
+            level = bump(level, "yellow")
+            reasons.append("用户限定了操作范围，写操作需要先核对")
         conditional = CONDITIONAL.fullmatch(text)
         if conditional and not re.match(r"^先(?:取得|获得|得到)(?:用户)?(?:明确)?(?:确认|同意|批准|授权)", next_step):
             negative, action = True, action_key(conditional[1])
@@ -734,12 +742,6 @@ def evaluate(root: str, report: dict, evidence: dict) -> dict:
     if candidates:
         tentative = task_health(root, report, [{"text": text} for text in candidates])
         conflict = "拟执行操作或报告所列授权与禁止性约束冲突" in tentative["reasons"]
-        steps = proposed_actions(report.get("nextStep") or "") + proposed_actions(str(report.get("authorization") or ""))
-        for limit in candidates:
-            short = re.sub(r"\s+[A-Z]+-\d+$", "", limit)
-            negative, action = constraint_key(short)
-            if negative and conflicts(action, steps):
-                conflict = True
         if conflict or tentative["missingPins"]:
             result["level"] = bump(result["level"], "yellow")
             result["label"] = LEVEL_LABEL[result["level"]]

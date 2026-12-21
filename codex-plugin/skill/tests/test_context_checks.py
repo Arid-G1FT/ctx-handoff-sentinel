@@ -46,6 +46,8 @@ class IntegrationTests(unittest.TestCase):
             self.h.ask("新任务：测试")
             self.h.ask(phrase)
             self.assertNotEqual(self.assess("立即发布", [phrase])["level"], "green", phrase)
+            sessions.pin("one", self.h.root, phrase, "user:limit", self.h.store)
+            self.assertNotEqual(self.assess("立即发布", [phrase])["level"], "green", phrase)
 
     def test_reintroduced_limit_survives_matching_old_rule_or_progress(self):
         self.h.ask("目标：测试")
