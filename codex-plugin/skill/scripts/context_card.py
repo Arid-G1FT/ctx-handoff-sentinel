@@ -98,8 +98,9 @@ def entries(state):
 PRIORITY = ("长期禁令", "约束", "候选限制", "待核验", "目标", "下一步", "进度", "决策")
 
 
-def pack(state, limit=2048):
+def pack(state):
     """Select whole records. A skipped restriction must leave a visible warning."""
+    limit = state.get("packLimit", 2048)
     lines, missing, blocked = [], 0, []
     remaining = limit - 512  # reserve space for notices and three stable references
     rows = sorted(reversed(list(entries(state))), key=lambda r: PRIORITY.index(r["kind"]))
@@ -122,6 +123,18 @@ def pack(state, limit=2048):
     if not rows:
         warning = "\n未找到当前任务依据，待核验。"
     return NOTICE + warning + "".join(lines)
+
+
+def budget(state, value=None):
+    if value is not None:
+        if not re.fullmatch("[1-9][0-9]{3}", value) or not 1024 <= int(value) <= 8192:
+            return "用法 guard budget [1024–8192]，单位为 UTF-8 字节。"
+        state["packLimit"] = int(value)
+    usage = state.get("tokenUsage") or {}
+    used = len(pack(state).encode())
+    return (f"当前任务摘要 {used}/{state.get('packLimit', 2048)} UTF-8 字节（不含宿主包装）。"
+            f"最近宿主回执 token 输入 {usage.get('input_tokens', '未知')}，输出 {usage.get('output_tokens', '未知')}。"
+            "未估算费用或窗口占比。")
 
 
 def shareable(state, key):
