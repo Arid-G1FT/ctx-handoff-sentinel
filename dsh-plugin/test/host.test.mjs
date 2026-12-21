@@ -292,6 +292,33 @@ test('handoff: a unique line-start marker also delimits same-line drafting resid
   }
 })
 
+test('handoff: recognize bounded sequences of drafting asides without trimming a mixed suffix', () => {
+  const marker = '<!-- ctx-guard-end:cafe1234 -->'
+  const clean = handoffBody + marker
+  const check = suffix => inspectHandoff(clean + suffix, [], marker)
+  for (const suffix of ['让我重写。' + stray, 'Let me rewrite this. 等等，我需要重新写一下。',
+    'Wait. I should rewrite this paragraph.抱歉，我得改一下。', '让我重写。让我重写。Let me redo this.']) {
+    assert.deepEqual(check(suffix), { status: 'repair', detail: 'tail', clean })
+  }
+  for (const suffix of ['让我重写。禁止发布。', '验收失败。' + stray, 'Let me redo this. rm demo',
+    '让我重写。今天的天气很好。' + stray, '让我重写。'.repeat(4), '让我重写。    ' + stray, '让我重写。> ' + stray]) {
+    assert.equal(check(suffix).status, 'pending')
+  }
+})
+
+test('handoff: preserve a complete text-only progress table when fixing adjacent drafting sentences', () => {
+  const marker = '<!-- ctx-guard-end:deadbeef -->'
+  const table = '<table><thead><tr><th>项</th></tr></thead><tbody><tr><td>未核验</td></tr></tbody></table>'
+  const clean = handoffBody.replace('记录 3', table) + marker
+  const check = body => inspectHandoff(body + '让我重写。' + stray, [], marker)
+  assert.deepEqual(check(clean), { status: 'repair', detail: 'tail', clean })
+  for (const value of [table.slice(0, -8), table.replace('<td>', '<td hidden>'),
+    table.replace('未核验', table), table.replace('未核验', marker), table.replace('未核验', '<code>x</code>')]) {
+    assert.equal(check(clean.replace(table, value)).status, 'pending')
+  }
+  assert.equal(check(handoffBody.replace('记录 9', table) + marker).status, 'pending')
+})
+
 test('handoff: actual stray last line is repaired once and the written file rechecked', async (t) => {
   const res = await handoffCheck(t, handoffBody + stray + '\n')
   assert.equal(res.content, handoffBody)

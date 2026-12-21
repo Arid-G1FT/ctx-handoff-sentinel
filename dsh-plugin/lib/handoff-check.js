@@ -35,10 +35,21 @@ const chineseAside = /^(?:(?:等等|稍等|抱歉|对不起)[，。！ ]*)?(?:(?
 function plainTail(text) {
   const lines = text.trimEnd().split('\n')
   if (Buffer.byteLength(text) > 512 || lines.length > 3) return false
-  return lines.every(line => {
-    const aside = line.replace(/^\}/u, '')
-    return englishAside.test(aside) || chineseAside.test(aside)
-  })
+  let count = 0
+  for (const line of lines) {
+    // Do not skip unrecognized words. A prefix like "Wait." may still
+    // belong to the next phrase, so accumulate until a whole aside matches.
+    let phrase = ''
+    for (const part of line.split(/(?<=[。！.!]) {0,3}(?=\S)/u)) {
+      phrase += part
+      const aside = phrase.replace(/^\}/u, '')
+      if (!englishAside.test(aside) && !chineseAside.test(aside)) continue
+      if (++count > 3) return false
+      phrase = ''
+    }
+    if (!line || phrase) return false
+  }
+  return count > 0
 }
 
 const denial = /^(?:禁止|严禁|不要|不得|不可|不准|不允许|不能|切勿|请勿|不(?=改|碰|部署|上传|联网|发布|操作|打开|创建)|(?:do not|must not|don't|never)\s+)/iu
@@ -84,6 +95,11 @@ function checkPins(pins, rows, document) {
   return { missing }
 }
 
+// DSH may emit the requested progress grid as a one-line HTML table.
+// Admit only its closed text-only form. Inspect the cell text for conflicts,
+// but never serialize the grid or treat a cell as an active constraint.
+const progressGrid = /^<table>(?:<thead>(?:<tr>(?:<th>[^<>]*<\/th>)+<\/tr>)+<\/thead>)?<tbody>(?:<tr>(?:<td>[^<>]*<\/td>)+<\/tr>)+<\/tbody><\/table>$/iu
+
 export function inspectHandoff(text, pins, marker) {
   const pending = detail => ({ status: 'pending', detail })
   const lines = text.split('\n')
@@ -102,7 +118,8 @@ export function inspectHandoff(text, pins, marker) {
   let insert = -1
   let historical = false
   const rows = []
-  for (const [index, line] of body.entries()) {
+  for (const [index, original] of body.entries()) {
+    let line = original
     const ticks = /^ {0,3}(\x60{3,}|~{3,})(.*)$/u.exec(line)
     if (fence) {
       if (ticks && ticks[1].startsWith(fence) && !ticks[2].trim()) fence = null
@@ -110,6 +127,10 @@ export function inspectHandoff(text, pins, marker) {
     }
     if (ticks) { fence = ticks[1]; continue }
     if (/^(?: {4}|\t| {0,3}>)/u.test(line)) continue
+    if (section === 3 && progressGrid.test(line)) {
+      line = line.replace(/<[^>]+>/gu, ' ').trim()
+      if (!line || line.startsWith('#')) return pending('structure')
+    }
     if (/<!--|<(?:pre|code|blockquote|table|details|script|style)\b/iu.test(line)) return pending('structure')
     const heading = /^#{1,6}\s+(?:\*\*)?(\d{1,2})[.、．)]\s*(.*)$/u.exec(line)
     if (heading) {
