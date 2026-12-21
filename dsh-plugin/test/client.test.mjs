@@ -36,10 +36,10 @@ async function loadClient(t) {
     if (name === 'react') return React
     throw new Error(`unexpected require: ${name}`)
   })
-  function render(sessionId, effective, report = null, dockEpoch = 0) {
+  function render(sessionId, effective, report = null, dockEpoch = 0, handoff = null) {
     cursor = 0
     const view = { compactions: 0, lastCompaction: null, probe: { status: 'answered' }, effective, report, dockEpoch }
-    const tree = exports.ContextGuardDock({ sessionId, useProjection: () => view })
+    const tree = exports.ContextGuardDock({ sessionId, useProjection: () => ({ ...view, handoff }) })
     const elements = []
     function visit(node) {
       if (!node?.args) return
@@ -49,7 +49,7 @@ async function loadClient(t) {
     visit(tree)
     const button = (name) => elements.find(([tag, , label]) => tag === 'button' && label === name)?.[1]
     const has = (className) => elements.some(([, attrs]) => attrs?.className === className)
-    return { button, has }
+    return { button, has, done: elements.find(([, attrs]) => attrs?.className === 'dcg_offer_done')?.[2] }
   }
   return { exports, render, remount: () => { hooks.length = 0 } }
 }
@@ -100,6 +100,17 @@ test('client bundle loads and registers the context-guard dock', async (t) => {
 
 const red = { level: 'red', at: 42, seq: 12, source: 'user' }
 const ack = (decision) => ({ ok: true, json: async () => ({ ok: true, decision }) })
+
+test('only show verification for the requested handoff', async (t) => {
+  const { render } = await loadClient(t)
+  t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => ({ ok: true, decision: 'yes', requestId: 'R' }) }))
+  await render('A', red).button('写交接单').onClick()
+  const status = (id, status) => render('A', red, null, 0, { id, status }).done
+  assert.match(status('old', 'verified'), /尚无核验回执/)
+  assert.match(status('R', 'pending'), /待核验/)
+  assert.match(status('R', 'repaired'), /自动修复尾行/)
+  assert.match(status('R', 'verified'), /结构与固定约束/)
+})
 
 test('later dismisses only one verdict, including after a remount', async (t) => {
   const { render, remount } = await loadClient(t)
