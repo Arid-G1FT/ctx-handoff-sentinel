@@ -25,6 +25,29 @@ class ProjectNotesTests(unittest.TestCase):
     def run_note(self, command, *, root=None, store=None):
         return project_notes.execute(command, {"root": str(root or self.root)}, store or self.store)
 
+    def test_scoped_labels_are_sensitive(self):
+        for key in ("API_TOKEN", "CLIENT_SECRET", "DEFAULT_PASSWORD", "SECRET_KEY"):
+            self.assertIn("拒绝", self.run_note("save cfg " + key + "=DEMO_ONLY"))
+
+    def test_scoped_worktree_is_part_of_identity(self):
+        nested = self.root / "nested"
+        nested.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.assertIn("已保存", self.run_note("save item PRIVATE-A", root=nested))
+        self.git("-C", "nested", "init", "-q", "-b", "main")
+        self.assertNotIn("PRIVATE-A", self.run_note("read item", root=nested))
+
+    def test_scoped_memory_envelopes_are_never_tasks(self):
+        import codex_hook
+        import session_state as sessions
+        payload = dict(session_id="notes", cwd=str(self.root))
+        codex_hook.handle(dict(payload, hook_event_name="SessionStart", source="startup"), self.store)
+        for prefix in ("guard  ", "guard\t", "## My request:\nguard "):
+            codex_hook.handle(dict(payload, hook_event_name="UserPromptSubmit",
+                                   prompt=prefix + "memory save item NEVER_VISIBLE"), self.store)
+        self.assertNotIn("NEVER_VISIBLE", str(sessions.load("notes", self.root, self.store)))
+        self.assertNotIn("NEVER_VISIBLE", self.run_note("read item"))
+
     def git(self, *args):
         env = {name: value for name, value in os.environ.items() if not name.upper().startswith("GIT_")}
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, LC_ALL="C")

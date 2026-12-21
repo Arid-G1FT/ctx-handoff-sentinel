@@ -152,7 +152,7 @@ def handle(payload, state_dir=None):
     event = payload.get("hook_event_name")
     agent = payload.get("agent_id")
     # Subagents share the parent's session id, but only contribute attributed file writes.
-    if agent and event != "PostToolUse":
+    if agent is not None and (not isinstance(agent, str) or not agent or event != "PostToolUse"):
         return {}
     session_id = payload.get("session_id")
     root = payload.get("cwd")
@@ -178,6 +178,8 @@ def handle(payload, state_dir=None):
             return {"systemMessage": execute(memory[1] or "", state, state_dir)}
         query = re.fullmatch(r"(?:/?guard|\$ctx-guard) (card|pack|(?:find|read)(?: .*)?)", payload["prompt"].strip(), re.I)
         match = re.fullmatch(r"(?:/?guard|\$ctx-guard)(?:\s+(status|状态|show|check))?",
+        if re.search(r"(?:\bguard|\$ctx-guard)\s+memory\b", payload["prompt"], re.I):
+            return {"systemMessage": "项目记忆命令须单独输入。未处理或加入任务卡。"}
                              payload["prompt"].strip(), re.IGNORECASE)
         if match:
             command = (match[1] or "status").casefold()

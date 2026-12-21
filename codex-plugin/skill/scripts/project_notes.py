@@ -23,6 +23,7 @@ MAX_STORE = 384 * 1024
 KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}", re.ASCII)
 TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", re.ASCII)
 SENSITIVE = re.compile(
+    r"(?:^|[_\W])(?:password|passwd|secret|token|bearer|credentials?|authorization)(?=[_\W]|$)|"
     r"\S+@\S+\.\S+|\b(?:password|passwd|secret|token|bearer|credentials?|authorization|"
     r"api[_ -]?key|otp|ssh[_ -]?key)\b|\b(?:sk-|gh[porsu]_|github_pat_|AKIA)[a-z0-9_\-]{8,}|"
     r"\bpin\s*[:=]?\s*\d{4,}|private key|密码|口令|密钥|凭据|令牌|验证码", re.I
@@ -299,7 +300,9 @@ def execute(command, state, state_dir=None):
         directory = Path(os.path.abspath(sessions.state_directory(state_dir))) / "project-notes"
         if directory.is_relative_to(worktree):
             return "拒绝：本地项目记忆目录不可位于工作区。"
-        scope = json.dumps([os.path.normcase(str(root)), ref], ensure_ascii=False)
+        identity = worktree.stat()
+        scope = json.dumps([os.path.normcase(str(root)), os.path.normcase(str(worktree)),
+                            identity.st_dev, identity.st_ino, ref], ensure_ascii=False)
         filename = hashlib.sha256(scope.encode("utf-8")).hexdigest() + ".json"
         path = directory / filename
         if verb in {"list", "find", "read"}:
