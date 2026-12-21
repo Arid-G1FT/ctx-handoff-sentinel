@@ -1255,6 +1255,7 @@ const handoffDetails = {
   combined: '补回本轮禁令并移除独立闲聊段落', local: '修复固定项或尾行',
   privacy: '来源范围、敏感信息或长度限制，未发送审核',
   route: '审核所需的当前模型或任务已改变或不可用', timeout: '模型审核已超时或中止',
+  limit: '审核答复达到输出上限', interrupted: '模型审核被中止', provider: '模型服务返回错误',
   incomplete: '未收到完整的审核答复', format: '审核答复格式或引用编号无效',
   unavailable: '模型审核调用失败', ambiguous: '语义或段落边界不明，原文已保留',
   recheck: '已编辑一次，复核未通过，请核对文稿',
@@ -1276,7 +1277,7 @@ export function handoffLabel({ status, detail }) {
     return '交接单已自动' + action + '，重新读回核验通过。缺少本轮原话，未审语义。'
   }
   if (status === 'pending') {
-    const reason = ['boundary', 'structure', 'extra', 'conflict', 'missing', 'scope', 'privacy', 'unavailable', 'route', 'timeout', 'incomplete', 'format', 'ambiguous', 'recheck'].includes(detail)
+    const reason = ['boundary', 'structure', 'extra', 'conflict', 'missing', 'scope', 'privacy', 'unavailable', 'route', 'timeout', 'limit', 'interrupted', 'provider', 'incomplete', 'format', 'ambiguous', 'recheck'].includes(detail)
       ? handoffDetails[detail] : '请检查文稿和写入版本'
     return '交接单待核验，' + reason + '。'
   }
@@ -1387,6 +1388,7 @@ export function buildHandoffInstruction(state, { draftPath = '', marker = '' } =
   }
   lines.push(`把文件写到工作目录的 \`${draftPath || '.dsh-handoff/HANDOFF-<日期>.md'}\`（用 write 工具，目录不存在就创建）。`)
   lines.push('十节均用编号 Markdown 标题（例如 ## 1. 任务来源与授权边界）。末节正文结束后不要附加草稿注释或自我纠错。')
+  lines.push('第 1 节如有本轮用户明确提出且仍生效的未固定直接禁令，先按原文独占一行列出，前后空行。不得拆掉条件，示例、撤销与授权不能当禁令。其余交接背景与写入依据写在同一段，以“写入依据：”起头，与禁令之间留空行。')
   lines.push('只将本请求所列固定禁令逐条写在第 9 节，不从旧对话继承授权。每条独占一行，格式为减号、空格、原文，不加引号、加粗或解释。')
   if (marker) lines.push('在第 10 节全部正文之后，最后单独写一行以下结束标记，只出现一次，后面不要再写内容：', marker)
   lines.push('仅创建这一个新文件。宿主会核对结构、固定约束和结束标记，另由当前模型核对本轮原话与新稿，限一次补回直接禁令、清理独立闲聊或明确改稿残句。写完后回复文件路径和三句话以内的摘要，说明核验回执。无回执或自知仍有错误时标为待核验，不再自行写入。不要把整篇文档粘贴回对话。')

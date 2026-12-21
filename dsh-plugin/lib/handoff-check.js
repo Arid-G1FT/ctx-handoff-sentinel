@@ -72,24 +72,33 @@ const inactive = /(?:(?<!没有|未)(?:撤销|撤回|取消|废止|废除|过期
 // Exact rows establish presence. A mention elsewhere, even in a quote, is
 // never a reason to reinsert a missing row over a possible correction.
 function authorityBlock(lines, text, source) {
-  // In section one require a freestanding statement, immediately under
-  // the heading or introduced by an explicit current prohibition label.
-  // A continuation can narrow or reverse a sentence without naming its target.
   const literal = text.replace(/。$/u, '')
-  const occurrences = lines.flatMap((raw, i) =>
-    raw.replace(/^[-*+] +/u, '').replace(/。$/u, '') === literal ? [i] : [])
+  const occurrences = lines.flatMap((raw, i) => {
+    const row = raw.replace(/^[-*+] +/u, '').replace(/。$/u, '')
+    return row.endsWith(literal) ? [{ i, prefix: row.slice(0, -literal.length) }] : []
+  })
   if (occurrences.length !== 1) return false
-  const [i] = occurrences
+  const [{ i, prefix }] = occurrences
   if (lines[i + 1]?.trim()) return false
   const rest = lines.slice(i + 1).filter(line => line.trim())
-  if (rest.length && (rest.length !== 1 || !/^(?:本次|本轮)?(?:写入|操作|任务|交接)(?:依据|来源|路径|回执)(?:是|[:：])/u.test(rest[0]))) return false
+  if (rest.length) {
+    const separate = /^(?:本次|本轮)?(?:写入|操作|任务|交接)(?:依据|来源|路径|回执)(?:是|[:：])/u.test(rest[0])
+    const creation = /^准备轮只获准[^。]+。随后[^。]+授权[^。]+创建/u.test(rest[0])
+    if (rest.length !== 1 || !(separate || creation) ||
+        /另有|仅限|只限|除非|条件|限于|适用于|针对|有效期|但|例外|豁免|可以上传|允许上传/u.test(rest[0])) return false
+  }
   const intro = lines.slice(1, i).filter(line => line.trim())
+  if (prefix) intro.push(prefix)
   if (!intro.length) return true
   if (intro.length !== 1) return false
-  // A goal quoted in the label must actually start this owner's message.
-  const label = /^(?:用户要求「([^「」。]+)」(，[^。]+)?。)?(?:用户对)?(?:本轮|当前|本次)(?:资料|任务)?(?:有一项|的)?(?:直接|明确)?(?:禁令|禁止项)[:：]$/u.exec(intro[0])
+  // A quoted goal and optional scope must be literal opening clauses
+  // of the same source, with no dropped or unverified preamble.
+  const label = /^(?:用户(?:要求|的目标是)「([^「」。]+)」(?:，范围是「([^。「」]+)」|(，[^。「」]+))?。)?(?:用户对)?(?:本轮|当前|本次)(?:资料|任务)?(?:有一项|的)?(?:直接|明确)?(?:禁令|禁止项)(?:是)?[:：]$/u.exec(intro[0])
   if (!label) return false
-  return !label[1] || source.replace(/^(?:本轮)?目标[:：]/u, '').startsWith(label[1] + (label[2] ?? ''))
+  if (!label[1]) return true
+  const owner = source.replace(/^(?:本轮)?目标[:：]/u, '')
+  const cited = label[1] + (label[2] ? '，' + label[2] : label[3] ?? '')
+  return owner.startsWith(cited) && /^[，。\n]/u.test(owner.slice(cited.length))
 }
 
 function clearSource(section, action) {
@@ -125,8 +134,12 @@ function checkPins(pins, rows, document, originals) {
     // heading. Only a trailing Chinese full stop is optional. Never relax
     // the required locations or literal spelling of a pinned instruction.
     if (direct && safeBan(text)) {
-      const matches = rows.filter(row => (row.active || row.section === 1) &&
-        row.text.replace(/。$/u, '') === text.replace(/。$/u, ''))
+      const literal = text.replace(/。$/u, '')
+      const matches = rows.filter(row => {
+        const value = row.text.replace(/。$/u, '')
+        if (row.section === 1) return value.endsWith(literal)
+        return row.active && value === literal
+      })
       const sections = new Set(matches.map(row => row.section))
       if ((sections.has(1) && !authorityBlock(originals[1], text, direct)) || matches.some(row => row.historical) ||
           [...sections].some(i => !clearSource(originals[i], action))) return { detail: 'conflict' }

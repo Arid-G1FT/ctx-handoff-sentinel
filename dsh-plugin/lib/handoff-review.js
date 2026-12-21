@@ -59,6 +59,18 @@ const indexed = (items, prefix) => Object.fromEntries(items.map((text, i) => [pr
 async function ask(llm, options) {
   let text
   let finished = false
+  const { provider, model, maxTokens, signal } = options
+  // Some provider bridges advertise "off" but reject it on auxiliary
+  // calls. Resolve a supported reasoning level on this exact model.
+  if (typeof llm.prepareCall === 'function') {
+    const call = await llm.prepareCall({ provider, model, maxTokens }, signal, (controls, info) => {
+      const effort = ['high', 'medium'].find(id => info.reasoning?.efforts?.some(entry => entry.id === id))
+      return effort ? { ...controls, reasoningEffort: effort } : { ...controls }
+    })
+    if (signal.aborted || call.config.provider !== provider || call.config.model !== model) return { detail: 'route' }
+    if (call.config.reasoningEffort) options.reasoningEffort = call.config.reasoningEffort
+    llm = call
+  }
   for await (const chunk of llm.stream(options)) {
     if (chunk.type === 'usage') continue
     if (options.signal.aborted || finished || chunk.type === 'error' || chunk.type === 'tool-call-delta') return { detail: 'incomplete' }
@@ -68,6 +80,9 @@ async function ask(llm, options) {
       text = chunk.block.text
     }
     if (chunk.type === 'finish') {
+      if (chunk.reason?.kind === 'max-tokens') return { detail: 'limit' }
+      if (chunk.reason?.kind === 'aborted') return { detail: 'interrupted' }
+      if (chunk.reason?.kind === 'error') return { detail: 'provider' }
       if (chunk.reason?.kind !== 'stop') return { detail: 'incomplete' }
       finished = true
     }
@@ -106,7 +121,7 @@ export async function reviewDraft(ctx, job, draft, signal) {
       new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true })),
     ])
     if (controller.signal.aborted) return { detail: 'timeout' }
-    if (result?.detail === 'incomplete') return result
+    if (result?.detail) return result
     const valid = (ids, rows) => Array.isArray(ids) && ids.length <= 3 && new Set(ids).size === ids.length &&
       ids.every(id => typeof id === 'string' && Object.hasOwn(rows, id))
     if (!result || !valid(result.missing, input.users) || !valid(result.unrelated, input.draft)) return { detail: 'format' }
