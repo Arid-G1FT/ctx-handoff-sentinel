@@ -1248,6 +1248,7 @@ export function buildVerdictNotice(report, assessment) {
 
 const handoffDetails = {
   pins: '补回固定禁令', tail: '修复尾行', both: '补回固定禁令并清理尾行',
+  scope: '固定项来源、类型或范围未确认，请核对当前禁令',
   boundary: '结束标记缺失或不唯一', structure: '章节或正文不完整',
   extra: '疑似多写，原文已保留', conflict: '约束存在歧义或冲突', missing: '缺少可核实的约束原文',
 }
@@ -1259,7 +1260,7 @@ export function handoffLabel({ status, detail }) {
     return '交接单已自动' + action + '，重新读回核验通过。'
   }
   if (status === 'pending') {
-    const reason = ['boundary', 'structure', 'extra', 'conflict', 'missing'].includes(detail)
+    const reason = ['boundary', 'structure', 'extra', 'conflict', 'missing', 'scope'].includes(detail)
       ? handoffDetails[detail] : '请检查文稿和写入版本'
     return '交接单待核验，' + reason + '。'
   }
@@ -1346,7 +1347,7 @@ export function buildHandoffInstruction(state, { draftPath = '', marker = '' } =
   lines.push('- 用中文写；代码/命令保持原样。')
   lines.push('')
   if (state.pins.length > 0) {
-    lines.push('用户固定的不可动约束（必须原样继承）：')
+    lines.push('当前固定禁令（原文列出，不继承操作权限）：')
     for (const pin of state.pins) lines.push(`- ${pin.text}`)
     lines.push('')
   }
@@ -1370,7 +1371,7 @@ export function buildHandoffInstruction(state, { draftPath = '', marker = '' } =
   }
   lines.push(`把文件写到工作目录的 \`${draftPath || '.dsh-handoff/HANDOFF-<日期>.md'}\`（用 write 工具，目录不存在就创建）。`)
   lines.push('十节均用编号 Markdown 标题（例如 ## 1. 任务来源与授权边界）。末节正文结束后不要附加草稿注释或自我纠错。')
-  lines.push('每条固定约束在第 9 节独占一行，格式为减号、空格、原文，不加引号、加粗或解释。')
+  lines.push('只将本请求所列固定禁令逐条写在第 9 节，不从旧对话继承授权。每条独占一行，格式为减号、空格、原文，不加引号、加粗或解释。')
   if (marker) lines.push('在第 10 节全部正文之后，最后单独写一行以下结束标记，只出现一次，后面不要再写内容：', marker)
   lines.push('仅创建这一个新文件。宿主会核对结构、固定约束和结束标记，限一次清理标记外明确的改稿残句或补入明确固定的禁令。写完后回复文件路径和三句话以内的摘要，说明核验回执。无回执或自知仍有错误时标为待核验，不再自行写入。不要把整篇文档粘贴回对话。')
   if (effective !== null) {

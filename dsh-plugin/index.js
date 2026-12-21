@@ -14,7 +14,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { admitHandoffReceipts, installHandoffCheck } from './lib/handoff-check.js'
+import { admitHandoffReceipts, installHandoffCheck, safeBan } from './lib/handoff-check.js'
 import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
@@ -222,8 +222,8 @@ export function apply(ctx, config) {
   const guestTurns = new WeakSet()
   const approvedPins = new WeakMap()
   const pinReceipts = new WeakMap()
-  // A pin can remain a check after a restart or a task change, but is no
-  // longer a source for adding text to a new document automatically.
+  // Keep live scope proof separate from the persistent pin list. Loss of
+  // proof requires confirmation, never propagation of an old permission.
   const restorablePins = new WeakMap()
   const scheduledCompactions = new WeakMap()
 
@@ -571,16 +571,21 @@ export function apply(ctx, config) {
     const draftPath = `${options.handoffDir}/HANDOFF-${stamp}.md`
     try {
       const marker = '<!-- ctx-guard-end:' + stamp.slice(-8) + ' -->'
+      const project = projectScope(session, { localDirectory: true })
+      const sources = restorablePins.get(session)
+      const active = state.pins.filter(pin => project !== null && sources?.get(pin.seq) === project && safeBan(pin.text))
+      const uncertain = active.length !== state.pins.length
+      // Do not let report text reintroduce suppressed pins in the prompt.
+      const report = state.report && { ...state.report, constraints: [] }
+      const draft = { ...state, pins: active, report }
       const message = createInboxMessage({
-        content: [{ type: 'text', text: buildHandoffInstruction(state, { draftPath, marker }) }],
+        content: [{ type: 'text', text: buildHandoffInstruction(draft, { draftPath, marker }) }],
         source: { kind: PROBE_SOURCE, form: 'notice', summary: '交接单请求', guardDraft: session.id, guardDraftPath: draftPath },
       })
       if (durableInbox(agent)) message.source.guardDraftSeq = session.seq
       if (isOwner() && isMainSession(session) && !guestTurns.has(session)) {
-        const project = projectScope(session, { localDirectory: true })
         const task = currentTask(session)
-        const sources = restorablePins.get(session)
-        const pins = state.pins.map(({ text, seq }) => ({ text, restore: project !== null && sources?.get(seq) === project }))
+        const pins = active.map(({ text }) => ({ text, restore: true }))
         // Explicit task bans are check-only. Never restore an inferred rule,
         // a probe report, or a project memory as if it were an owner pin.
         if (task) {
@@ -590,7 +595,7 @@ export function apply(ctx, config) {
         }
         const current = () => !guestTurns.has(session) && currentTask(session) === task &&
           session.header.cwd === state.cwd && projectScope(session, { localDirectory: true }) === project
-        handoffCheck.track(agent, message, draftPath, { pins, marker, current })
+        handoffCheck.track(agent, message, draftPath, { pins, marker, current, uncertain })
       }
       agent.followup(message)
       return message.id

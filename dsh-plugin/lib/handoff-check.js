@@ -46,30 +46,34 @@ const denial = /^(?:禁止|严禁|不要|不得|不可|不准|不允许|不能|�
 // A negative prefix alone does not establish intent ("do not wait for
 // approval" is not a ban on deployment). Accept one bounded action and
 // optionally a simple target. Other pinned text remains check-only.
-function safeBan(pin) {
+export function safeBan(pin) {
   if (!denial.test(pin) || pin.length > 180 || privateOrAuthority(pin)) return false
   const action = pin.replace(denial, '')
   return /^(?:(?:对外)?(?:发布|部署|提交|上传|发送)|联网|(?:修改|改动|变动|改|删除|移除|写入|重置|覆盖|合并)(?:(?:合成|测试|演示|生产|原始)?(?:标记|标签|数据|文件|代码|源码|配置|主线|分支|记录|目录))?|(?:publish|deploy|upload|delete|modify|edit|merge|commit|push|overwrite))(?: [a-z0-9_][a-z0-9_-]{0,79})?[。！!.]?$/iu.test(action)
 }
 
+// Lossy normalization is only used to *withhold* approval. Positive
+// matches always require the literal row, including target punctuation.
+const compact = text => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+const inactive = /(?:(?<!没有|未)(?:撤销|撤回|取消|废止|废除|过期|作废|失效|到期|解除)|不再(?:有效|适用|执行|遵守)|忽略以上|取消全部|取消所有|\b(?:revoked|cancelled|canceled|obsolete|ignore|superseded|expired|no longer applies)\b)/iu
+
 // Exact rows establish presence. A mention elsewhere, even in a quote, is
 // never a reason to reinsert a missing row over a possible correction.
 function checkPins(pins, rows, document) {
   const missing = []
-  const compact = text => text.toLowerCase().replace(/\s+/gu, '').replace(/[。！!.]+$/u, '')
   const active = new Set(rows.filter(r => r.active && !r.historical).map(r => r.text))
   const mentions = compact(document)
   if (pins.length && rows.some(row =>
-    (row.active || /禁令|约束|全部|所有|限制|rules?|constraints?|restrictions?/iu.test(row.text)) &&
-    /(?:(?<!没有|未)撤销|已取消|作废|失效|解除|不再有效|忽略以上|取消全部|取消所有|\b(?:revoked|cancelled|canceled|obsolete|ignore|superseded)\b)/iu.test(row.text))) {
+    (row.active || /禁令|约束|全部|所有|限制|规则|rules?|constraints?|restrictions?/iu.test(row.plain)) &&
+    inactive.test(row.plain))) {
     return { detail: 'conflict' }
   }
   for (const { text, restore } of pins) {
     const action = compact(text.replace(denial, ''))
     if (!action) return { detail: 'conflict' }
-    if (rows.some(row => row.text !== text && compact(row.text).includes(action) &&
-        (compact(row.text) === action ||
-        /(?:撤销|已取消|作废|失效|解除|不再|忽略|取消|可以|(?<!不)允许|批准|同意|改为|无需|例外|(?:^|[：: ])(?:请|现在|直接|立即)|\b(?:may|can|allowed?|instead|ignore|revoked|obsolete|now|go ahead)\b)/iu.test(row.text)))) {
+    if (rows.some(row => row.text !== text && row.key.includes(action) &&
+        (row.key === action || inactive.test(row.plain) ||
+        /(?:撤销|已取消|作废|失效|解除|不再|忽略|取消|可以|(?<!不)允许|批准|同意|改为|无需|例外|(?:^|[：: ])(?:请|现在|直接|立即)|\b(?:may|can|allowed?|instead|ignore|revoked|obsolete|now|go ahead)\b)/iu.test(row.plain)))) {
       return { detail: 'conflict' }
     }
     if (active.has(text)) continue
@@ -117,8 +121,10 @@ export function inspectHandoff(text, pins, marker) {
       filled = true
     }
     if (line.trim()) {
-      if (/(?:撤销|已取消|过期|作废|不再有效|旧要求|历史约束|仅供参考|示例|\b(?:revoked|obsolete|example|superseded)\b)/iu.test(line)) historical = true
-      rows.push({ text: line.trim().replace(/^[-*+] +/u, ''), section, historical, active: section === 0 || section === 9 })
+      const text = line.trim().replace(/^[-*+] +/u, '')
+      const plain = text.normalize('NFKC').replace(/[\x60*_~\p{Cf}]/gu, '')
+      if (inactive.test(plain) || /旧要求|历史约束|仅供参考|示例|\bexample\b/iu.test(plain)) historical = true
+      rows.push({ text, plain, key: compact(plain), section, historical, active: section === 0 || section === 9 })
     }
   }
   const intro = rows.filter(r => r.section === 0).map(r => r.text).join('\n')
@@ -157,6 +163,10 @@ async function checkWrite(ctx, job, exec, result, edits) {
   if (Buffer.from(raw).toString('utf8') !== raw) return 'pending'
   if (!await readBack(fs, original, path, raw, signal)) return 'pending'
   if (!job.current()) return 'pending'
+  if (job.uncertain) {
+    job.detail = 'scope'
+    return 'pending'
+  }
   const plan = inspectHandoff(value.after, pins, job.marker)
   if (plan.status !== 'repair') {
     job.detail = plan.detail

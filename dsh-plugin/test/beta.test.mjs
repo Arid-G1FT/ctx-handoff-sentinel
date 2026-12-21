@@ -425,6 +425,20 @@ test('panel reports 64 native write receipts and five summary rows as coverage',
   assert.doesNotMatch(result.text, /原件丢失|建议由用户判断是否交接/)
 })
 
+test('handoff: changing tasks excludes old pinned statements from the prompt', async t => {
+  const h = harness(await project(t))
+  t.after(h.close)
+  await h.user('目标：A')
+  await h.execute('pin 禁止发布 DEMO')
+  await h.execute('pin 允许发布 OTHER')
+  await h.execute('handoff')
+  assert.match(h.followups.at(-1).content[0].text, /禁止发布 DEMO/)
+  assert.doesNotMatch(h.followups.at(-1).content[0].text, /允许发布 OTHER/)
+  await h.user('目标：B')
+  await h.execute('handoff')
+  assert.doesNotMatch(h.followups.at(-1).content[0].text, /发布 DEMO|发布 OTHER/)
+})
+
 test('a detached checkout cannot resume a branch task', async (t) => {
   const h = harness(await project(t, 'a'.repeat(40)))
   t.after(h.close)
