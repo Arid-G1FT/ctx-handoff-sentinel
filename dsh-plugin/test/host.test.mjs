@@ -239,6 +239,7 @@ const pairReview = (...ids) => ({ ...okReview, fidelity: ids })
 test('handoff alignment: match whole statements out of order and commit one reviewed edit', async t => {
   for (const [owner, wrong, right] of [
     [firstLine, firstWrong, firstLine],
+    ['先清点借阅册的页数，再打包装箱。', '借阅册先打包装箱，随后清点页数。', '先清点借阅册的页数，再打包装箱。'],
     ['只有拿到质控回条，才可以把彩釉记录入库。', '把彩釉记录入库。', '只有拿到质控回条，才可以把彩釉记录入库。'],
     [together, secondWrong + '\n\n' + firstWrong, secondLine + '\n\n' + firstLine],
     [together, '- ' + firstWrong + '\n- ' + secondWrong, '- ' + firstLine + '\n- ' + secondLine],
@@ -365,6 +366,9 @@ test('handoff alignment: even a valid selection cannot replace protected context
 
 test('handoff alignment: preserve approvals, attributed text and independent clauses even on a bad selection', async t => {
   for (const [owner, text] of [
+    [firstLine, '午餐开始前将琉璃色板入盒，登记交接箱号。'],
+    ['等展会结束再将琉璃色板入盒。', '结束身份验证后，将琉璃色板入盒。'],
+    ['等展会结束再将琉璃色板入盒。', '结束设备检测后，将琉璃色板入盒。'],
     ['请将展板背景设为白色。', '请将展板背景设为红色再打样。'],
     ['请将文档分类设为机密。', '请将文档分类设为机密后上锁。'],
     ['等展会结束再将琉璃色板入盒。', '结束实名核验后，将琉璃色板入盒。'],

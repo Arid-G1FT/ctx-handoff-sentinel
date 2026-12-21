@@ -116,9 +116,9 @@ const ids = text => (text.match(/[a-zA-Z0-9_-]+/gu) ?? []).join(' ')
 
 // Repeated topic words are common in an introduction. Require distinctive
 // four-character spans, not a best-effort assignment of competing rows.
-function anchors(value) {
+function anchors(value, size = 4) {
   const result = new Set()
-  for (let i = 4; i <= value.length; i++) result.add(value.slice(i - 4, i))
+  for (let i = size; i <= value.length; i++) result.add(value.slice(i - size, i))
   return result
 }
 
@@ -138,7 +138,7 @@ function locate(key, lines) {
 
 function independent(text) {
   return statement.test(text) && !assertion.test(text) && !privateOrAuthority(text) &&
-    !scoped.test(text) && !otherSource.test(text) && !/(?:仅当|若|否则|除非|随后|此外|上述|前述|以上|后者|前者|后一条|前一条|其余|这条|前提|取决于)/u.test(text)
+    !scoped.test(text) && !otherSource.test(text) && !/(?:仅当|若|否则|除非|^随后|此外|上述|前述|以上|后者|前者|后一条|前一条|其余|这条|前提|取决于)/u.test(text)
 }
 
 const protectedContext = /无权|权限|审|批(?!号|次)|(?<!标|展|便|书|吊)签|核准|核验|获准|同意|许可|放行|确认|方可|才可|经由|经手|要求|提出|提到|表示|嘱咐|说|建议|取决|出自|负责|转达|并|且|以及|另外|同时|保留|留存|由|等待|先等|稍等|暂缓|暂停/u
@@ -153,7 +153,14 @@ function comparable(source, target) {
   const parts = target.split(/[，,、]/u)
   if (parts.length > source.split(/[，,、]/u).length &&
       !(parts.length === 2 && /[前后]$/u.test(parts[0]) && sequence.test(source))) return false
-  return parts.every(part => part.length >= 3)
+  if (parts.length === 1) return true
+  // Each clause needs its own textual support. A shared connective or
+  // event boundary alone cannot account for an extra action. Normalize
+  // common terminology only here, never in the text we write.
+  const terms = text => text.replace(/([早午晚])饭/gu, '$1餐').replace(/拍照|照相/gu, '摄影')
+    .replace(/开始|结束|之后|之前|随后|然后|以后|以前|完成|安排|[请先再把将才就等在]/gu, ' ')
+  const original = terms(source)
+  return parts.every(part => [...anchors(terms(part), 2)].some(word => !word.includes(' ') && original.includes(word)))
 }
 
 function aligned(source, target) {
