@@ -1146,7 +1146,8 @@ export function buildView(state) {
           unknowns: report.unknowns,
           spotCheckFile: report.spotCheckFile,
         },
-    pins: state.pins.slice(-10),
+    // Keep the one-based desktop list aligned with /guard unpin.
+    pins: state.pins.slice(),
     files: state.files.slice(0, 20).map((entry) => ({
       path: displayPath(state.cwd, entry.abs),
       writes: entry.writes,

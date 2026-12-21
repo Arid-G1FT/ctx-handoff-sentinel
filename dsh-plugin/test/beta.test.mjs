@@ -435,7 +435,10 @@ test('pin receipts count unique items and never silently evict, truncate or unpi
   await pin(2)
   assert.match((await pin(1)).text, /第 2 条/)
   assert.deepEqual(h.state.pins.map(p => p.text), ['禁止发布 DEMO2', '禁止发布 DEMO1'])
-  for (let i = 3; i <= 20; i++) assert.equal((await pin(i)).kind, 'success')
+  for (let i = 3; i <= 20; i++) {
+    assert.equal((await pin(i)).kind, 'success')
+    assert.deepEqual(h.view().pins, h.state.pins)
+  }
   const before = structuredClone(h.state.pins)
   assert.equal((await pin(21)).kind, 'error')
   for (const key of ['1x', '1.5', '+1', '1 all', '0', '21', '']) {
@@ -443,8 +446,12 @@ test('pin receipts count unique items and never silently evict, truncate or unpi
   }
   assert.deepEqual(h.state.pins, before)
   assert.match((await pin(1)).text, /第 20 条/)
-  assert.equal(h.state.pins.at(-1).text, '禁止发布 DEMO1')
-  assert.equal((await h.execute('unpin 20')).kind, 'success')
+  const displayed = h.view().pins
+  assert.equal(displayed.length, 20)
+  assert.equal(displayed[19].text, '禁止发布 DEMO1')
+  const selected = displayed.findIndex(pin => pin.text === '禁止发布 DEMO1') + 1
+  assert.equal((await h.execute('unpin ' + selected)).kind, 'success')
+  assert.deepEqual(h.view().pins, displayed.slice(0, -1))
   assert.equal((await h.execute('pin ' + 'x'.repeat(1001))).kind, 'error')
   assert.equal(h.state.pins.length, 19)
   assert.equal((await h.execute('pin ' + 'x'.repeat(1000))).kind, 'success')
