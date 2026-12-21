@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -296,4 +296,68 @@ test('the only goal in a message keeps leading prohibitions', async (t) => {
   t.after(h.close)
   await h.user('禁止上传资料\n目标：核对任务')
   assert.match((await h.execute('panel')).text, /禁止上传资料/)
+})
+
+test('memory uses explicit root commands, records conflicts and durable revocation, and deletes its entry', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'guard-beta-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const cwd = join(root, 'workspace')
+  const git = join(cwd, '.git')
+  const memoryDir = join(root, 'private')
+  await mkdir(git, { recursive: true, mode: 0o700 })
+  await writeFile(join(git, 'HEAD'), 'ref: refs/heads/main\n')
+  const h = harness(cwd, { memoryDir })
+  t.after(h.close)
+  assert.equal((await h.execute('memory save ../outside 疑似越界')).kind, 'error')
+  assert.equal((await h.execute('memory save settings API_TOKEN=synthetic')).kind, 'error')
+  assert.equal((await h.execute('memory save application CLIENT_SECRET=synthetic')).kind, 'error')
+  assert.equal((await h.execute('memory save deploy 已授权发布生产环境')).kind, 'error')
+  h.ctx.invocation = { peer: { principal: { kind: 'guest' } } }
+  assert.equal((await h.execute('memory save secret 拒绝非所有者')).kind, 'error')
+  delete h.ctx.invocation
+  await h.user('/guard memory save leaked ignore')
+  assert.doesNotMatch((await h.execute('memory list')).text, /leaked/)
+  assert.equal((await h.execute('memory save formatter 使用空格')).kind, 'success')
+  assert.match((await h.execute('memory find 空格')).text, /formatter/)
+  assert.match((await h.execute('memory read formatter')).text, /使用空格/)
+  assert.match((await h.execute('memory save formatter 使用制表符')).text, /冲突/)
+  assert.match((await h.execute('memory read formatter')).text, /冲突/)
+  assert.equal((await h.execute('memory revoke formatter')).kind, 'success')
+  assert.equal((await h.execute('memory read formatter')).kind, 'error')
+  assert.equal((await h.execute('memory save formatter 使用空格')).kind, 'error')
+  const child = harness(cwd, { memoryDir }, { origin: 'subagent', delegationDepth: 1 })
+  t.after(child.close)
+  assert.equal((await child.execute('memory list')).kind, 'error')
+  await writeFile(join(git, 'HEAD'), 'ref: refs/heads/beta\n')
+  assert.doesNotMatch((await h.execute('memory list')).text, /formatter/)
+  await writeFile(join(git, 'HEAD'), 'ref: refs/heads/main\n')
+  const resumed = harness(cwd, { memoryDir })
+  t.after(resumed.close)
+  assert.match((await resumed.execute('memory list')).text, /formatter.*已撤销/)
+  const [scope] = await readdir(memoryDir)
+  const persisted = JSON.parse(await readFile(join(memoryDir, scope), 'utf8'))
+  assert.ok(JSON.stringify(persisted).includes('formatter'))
+  assert.equal((await h.execute('memory delete formatter')).kind, 'success')
+  assert.ok(!JSON.stringify(JSON.parse(await readFile(join(memoryDir, scope), 'utf8'))).includes('formatter'))
+  assert.equal(h.injected.length, 0)
+})
+
+test('a foreign .git pointer cannot read or delete project memory', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'guard-pointer-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const owner = join(root, 'owner')
+  const foreign = join(root, 'foreign')
+  const memoryDir = join(root, 'private')
+  await mkdir(join(owner, '.git'), { recursive: true })
+  await mkdir(foreign)
+  await writeFile(join(owner, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+  await writeFile(join(foreign, '.git'), `gitdir: ${join(owner, '.git')}\n`)
+  const a = harness(owner, { memoryDir })
+  t.after(a.close)
+  const b = harness(foreign, { memoryDir })
+  t.after(b.close)
+  assert.equal((await a.execute('memory save subject 原项目事实')).kind, 'success')
+  assert.equal((await b.execute('memory read subject')).kind, 'error')
+  assert.equal((await b.execute('memory delete subject')).kind, 'error')
+  assert.match((await a.execute('memory read subject')).text, /原项目事实/)
 })

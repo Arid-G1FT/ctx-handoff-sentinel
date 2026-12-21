@@ -455,7 +455,7 @@ export function parseGuardCommand(raw) {
   }
   if (head === 'pin') return { verb: 'pin', text: tail }
   if (head === 'unpin') return { verb: 'unpin', text: tail.toLowerCase() }
-  if (head === 'panel' || head === 'find' || head === 'read') return { verb: head, text: tail }
+  if (head === 'panel' || head === 'find' || head === 'read' || head === 'memory') return { verb: head, text: tail }
   if (head === 'check' || head === 'reconcile' || head === 'status' || head === 'prompt' || head === 'handoff' || head === 'reset' || head === 'show' || head === 'help') {
     return { verb: head, text: tail }
   }
