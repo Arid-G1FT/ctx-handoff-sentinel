@@ -5,6 +5,10 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.12 · local candidate
+
+- Distinguish prohibitions on reading historical material from statements that a prohibition is historical. Preserve independent revocation and conflict checks.
+
 ### DSH 0.4.11 · local candidate
 
 - Resolve a supported reasoning level for semantic checks on the current route. Distinguish interrupted responses, output limits and provider failures.

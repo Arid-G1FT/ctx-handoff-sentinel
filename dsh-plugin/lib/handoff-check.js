@@ -101,13 +101,19 @@ function authorityBlock(lines, text, source) {
   return owner.startsWith(cited) && /^[，。\n]/u.test(owner.slice(cited.length))
 }
 
+// In a restriction on reading past material, "历史" describes the
+// object of the verb. Strip only that modifier for the history check,
+// never the rest of the clause or any withdrawal/authority evidence.
+const excludedHistory = /((?:不包括|禁止|不得(?:为[\p{Script=Han}]{1,12}去)?|严禁|不可|不允许|不)(?:读取|读|翻阅|查看|查阅|查|搜索|检索|访问|回溯|调取|扫描)(?:(?:其他|其它)?文件[或和、及])?)历史(?=(?:会话日志|会话记录|聊天记录|对话记录|日志|会话|对话|聊天)(?:[，。；、,;]|或|和|及|$))/gu
+
 function clearSource(section, action) {
   // Consult original lines too. Markdown continuations and indented
   // qualifications are not themselves eligible active constraint rows.
   return section.every(raw => {
     const line = raw.normalize('NFKC').replace(/[\x60*_~\p{Cf}]/gu, '')
+    const context = line.replace(excludedHistory, '$1')
     return !inactive.test(line) &&
-      !/^\s*>|历史(?!日志)|上轮|无效|否决|例外|豁免|旧要求|旧指令|旧约束|曾经|此前的|原文摘录|引用|举例|反例|示例|样例|仅供|失效|已撤|已废|已取消|不再|\b(?:history|quoted?|previous|example)\b/iu.test(line) &&
+      !/^\s*>|历史|上轮|无效|否决|例外|豁免|旧要求|旧指令|旧约束|曾经|此前的|原文摘录|引用|举例|反例|示例|样例|仅供|失效|已撤|已废|已取消|不再|\b(?:history|quoted?|previous|example)\b/iu.test(context) &&
       !(compact(line).includes(action) && /授权|特批|同意|批准|允许|可以|例外|改为|豁免|\b(?:approve|authorize|allow|may)\b/iu.test(line))
   })
 }

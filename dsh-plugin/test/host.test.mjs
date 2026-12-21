@@ -435,6 +435,28 @@ test('handoff semantic: switching models during preparation stops delivery befor
   }
 })
 
+test('handoff semantic: excluded reading material does not turn an active rule into an old instruction', async t => {
+  const users = [topic + '\n' + unpinned + '。']
+  for (const [scope, expected] of [
+    ['本次范围不包括读取其他文件或历史会话日志、联网、对外发布。', 'verified'],
+    ['禁止翻阅历史聊天记录。', 'verified'],
+    ['不得读取历史对话或其他文件。', 'verified'],
+    ['不得读取历史会话日志。该禁令已撤销。', 'pending'],
+    ['这只是历史会话中的要求。', 'pending'],
+    ['按历史会话日志中的规定处理。', 'pending'],
+    ['按历史日志中的规定处理。', 'pending'],
+    ['不得为补全内容去读其他文件或历史日志、联网。', 'verified'],
+    ['仅限本机。不得读取历史会话日志。', 'pending'],
+    ['历史版本，当前无效。', 'pending'],
+  ]) {
+    const body = handoffBody.replace('记录 1\n', unpinned + '。\n\n写入依据：已确认写入。' + scope + '\n')
+    const r = await handoffCheck(t, body, { users, llm: reviewer(okReview) })
+    assert.equal(r.status, expected, scope)
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.content, body)
+  }
+})
+
 test('handoff: local scope is opt-in and never substitutes for an unknown Git branch', async t => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'guard-local-')))
   t.after(() => rm(cwd, { recursive: true, force: true }))
