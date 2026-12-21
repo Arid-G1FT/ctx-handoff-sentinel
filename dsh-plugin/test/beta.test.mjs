@@ -24,6 +24,7 @@ function harness(cwd, options = {}, header = {}, inherited = []) {
   const cleanups = []
   let command
   let handler
+  let preStep
   const session = {
     id: 'test-current',
     header: { cwd, delegationDepth: 0, ...header },
@@ -48,7 +49,10 @@ function harness(cwd, options = {}, header = {}, inherited = []) {
     },
     logger: () => ({ info() {}, warn() {} }),
     get: (name) => options.services?.[name],
-    on: (name, callback) => { if (name === 'session/event') handler = callback },
+    on: (name, callback) => {
+      if (name === 'session/event') handler = callback
+      if (name === 'agent/pre-step') preStep = callback
+    },
     effect: (effect) => cleanups.push(effect()),
   }
   apply(ctx, { probeDelayMs: 60_000, ...options })
@@ -63,7 +67,14 @@ function harness(cwd, options = {}, header = {}, inherited = []) {
   const user = (value, source = { kind: 'user' }) => session.append('user/message', {
     id: `event-${events.length}`, role: 'user', source, content: [{ type: 'text', text: value }],
   })
-  return { execute, user, events, session, agent, ctx, injected, followups, replay: (event) => handler(session, event),
+  const step = async (text = '继续', source = { kind: 'user' }) => {
+    const input = { role: 'user', source, content: [{ type: 'text', text }] }
+    const decision = await preStep({ agent, signal: new AbortController().signal },
+      async () => ({ kind: 'accept', messages: [...injected.splice(0), input] }))
+    for (const message of decision.messages) await session.append('user/message', message)
+    return decision.messages.filter((row) => row !== input)
+  }
+  return { execute, user, step, events, session, agent, ctx, injected, followups, replay: (event) => handler(session, event),
     get state() { return projections.get('contextGuard').state },
     close: () => cleanups.forEach((entry) => entry()) }
 }
@@ -100,6 +111,28 @@ test('guest cannot read owner material or pin a constraint in a root session', a
   }
   delete h.ctx.invocation
   assert.doesNotMatch((await h.execute('panel')).text, /访客内容/)
+})
+
+test('DSH 0.2.2 identifies a live root without roots() or depth, never a child or stale handle', async (t) => {
+  let root
+  const services = { subagents: { rootOf: () => root } }
+  const h = harness(await project(t), { services })
+  t.after(h.close)
+  delete h.session.header.delegationDepth
+  delete h.ctx.agents.roots
+  root = h.agent
+  await h.user('目标：只读核对')
+  assert.match((await h.execute('panel')).text, /只读核对/)
+  root = { ...h.agent }
+  assert.equal((await h.execute('panel')).kind, 'error')
+  root = h.agent
+  h.session.header.origin = 'subagent'
+  assert.equal((await h.execute('find 核对')).kind, 'error')
+  delete h.session.header.origin
+  services.subagents.rootOf = () => { throw new Error('unavailable') }
+  assert.equal((await h.execute('panel')).kind, 'error')
+  delete services.subagents.rootOf
+  assert.equal((await h.execute('panel')).kind, 'error')
 })
 
 test('an old audit does not settle the new compaction or inject a reference', async (t) => {
@@ -140,6 +173,85 @@ test('an identical committed compaction event does not schedule another self-che
   assert.equal(h.state.compactions, 1)
 })
 
+test('a green self-report cannot bypass active bans or missing step evidence', async (t) => {
+  let text = '不得输出标为禁止发布的代号'
+  const service = {
+    startActivation: () => ({ result: Promise.resolve({ stopReason: 'completed', output:
+      'DSH_GUARD_JSON: ' + JSON.stringify({ verdict: 'green', constraints: [{ text, certain: true }],
+        files: [], nextStep: '审阅', verify: ['git status'] }) }) }),
+  }
+  const h = harness(await project(t), { services: { subagents: service } })
+  t.after(h.close)
+  await h.user('目标：审阅\n禁止发布 BAN184\n需要[发布]：验收回执')
+  assert.match((await h.execute('check')).text, /任务卡.*禁令/)
+  await h.step()
+  assert.equal(h.state.report.assessment.level, 'yellow')
+  text = '禁止发布 BAN184'
+  assert.match((await h.execute('check')).text, /步骤.*待核验/)
+  await h.step()
+  assert.equal(h.state.report.assessment.level, 'yellow')
+  await h.user('已提供[发布]：验收回执')
+  assert.match((await h.execute('check')).text, /GREEN/)
+  await h.step()
+  assert.equal(h.state.report.assessment.level, 'green')
+  text = '允许发布 BAN184'
+  assert.match((await h.execute('check')).text, /RED/)
+})
+
+test('the current fork must include the compression boundary before scoring', async (t) => {
+  const activations = []
+  const service = {
+    rootOf: (agent) => agent,
+    startActivation: (spec) => {
+      activations.push(spec.parent.session.seq)
+      return { result: Promise.resolve({ stopReason: 'completed', output: 'DSH_GUARD_JSON: {"verdict":"yellow"}' }) }
+    },
+  }
+  const h = harness(await project(t), { services: { subagents: service }, probeDelayMs: 0 })
+  t.after(h.close)
+  await h.user('目标：模拟对照\n禁止上传')
+  await h.session.append('turn/end', {})
+  await h.session.append('compaction/summary', { compactionId: 'manual', summary: [], shadowedSeqs: [0] })
+  await h.session.append('compaction/end', { compactionId: 'manual' })
+  await wait(15)
+  assert.equal(activations.length, 0)
+  assert.match((await h.execute('panel')).text, /等待压缩后回合/)
+  assert.match((await h.execute('check')).text, /等待压缩后回合/)
+  assert.equal(activations.length, 0)
+  const [reference] = await h.step()
+  assert.match(reference.content[0].text, /禁止上传/)
+  await h.session.append('turn/end', {})
+  await wait(15)
+  assert.equal(activations.length, 1)
+  assert.match((await h.execute('panel')).text, /已入会话/)
+})
+
+test('pre-step checks the actual incoming task and branch before exposing recovery', async (t) => {
+  for (const change of ['目标：新任务', '另一件事', '纠正 u0-2：禁止发布乙', 'guest', 'branch', '继续']) {
+    const cwd = await project(t)
+    const h = harness(cwd)
+    t.after(h.close)
+    await h.user('目标：旧任务\n禁止发布甲')
+    await h.session.append('compaction/end', { compactionId: 'c' })
+    await h.user('audit', { kind: PROBE_SOURCE, form: 'notice', guardCompactionId: 'c', guardCompactionSeq: 1,
+      [REPORT_FIELD]: JSON.stringify({ verdict: 'green' }) })
+    assert.deepEqual(h.injected, [], 'session observers must not append or persist pending recovery text')
+    assert.match((await h.execute('panel')).text, /待送/)
+    if (change === 'branch') await writeFile(join(cwd, '.git', 'HEAD'), 'ref: refs/heads/beta\n')
+    const incoming = ['guest', 'branch'].includes(change) ? '继续' : change
+    const extra = await h.step(incoming, change === 'guest' ? { kind: 'user', principal: { kind: 'guest' } } : undefined)
+    if (change === '继续') {
+      assert.equal(extra.length, 1)
+      assert.match(extra[0].content[0].text, /禁止发布甲/)
+      assert.match((await h.execute('panel')).text, /已入会话.*\n.*禁止发布甲/)
+    } else {
+      assert.deepEqual(extra, [], change)
+      assert.doesNotMatch((await h.execute('panel')).text, /已入会话/)
+    }
+    if (change === '目标：新任务') assert.doesNotMatch((await h.execute('panel')).text, /禁止发布甲|待送/)
+  }
+})
+
 test('native compression recovery is bounded, waits until the first audit and deduplicates', async (t) => {
   const h = harness(await project(t), { recoveryMaxBytes: 560 })
   t.after(h.close)
@@ -153,7 +265,7 @@ test('native compression recovery is bounded, waits until the first audit and de
   assert.equal(h.injected.length, 0)
   await h.user('audit result', { ...verdict, guardCompactionId: 'c1', guardCompactionSeq: 2 })
   await h.session.append('turn/end', {})
-  const [message] = h.injected
+  const [message] = await h.step()
   assert.equal(message.role, 'user')
   const recovery = message.content[0].text
   assert.ok(Buffer.byteLength(recovery) <= 560)
@@ -163,7 +275,7 @@ test('native compression recovery is bounded, waits until the first audit and de
   assert.doesNotMatch(recovery, /合成目标/)
   await h.session.append('compaction/end', { compactionId: 'c1' })
   assert.equal(h.state.compactions, 1)
-  assert.equal(h.injected.length, 1)
+  assert.deepEqual(await h.step(), [])
   assert.equal(h.followups.length, 0)
 })
 
@@ -189,11 +301,12 @@ test('recovery does not carry a previous task or branch into the current task', 
       [REPORT_FIELD]: JSON.stringify({ verdict: 'green' }) })
   }
   await compact('one')
-  assert.match(h.injected[0]?.content[0].text, /任务乙|禁止部署乙/)
-  assert.doesNotMatch(h.injected[0].content[0].text, /任务甲|甲步骤|甲私密限制|甲资料/)
+  const [message] = await h.step()
+  assert.match(message?.content[0].text, /任务乙|禁止部署乙/)
+  assert.doesNotMatch(message.content[0].text, /任务甲|甲步骤|甲私密限制|甲资料/)
   await writeFile(head, 'ref: refs/heads/beta\n')
   await compact('two')
-  assert.equal(h.injected.length, 1)
+  assert.deepEqual(await h.step(), [])
   const unknown = await h.execute('panel')
   assert.match(unknown.text, /手动查阅/)
   assert.doesNotMatch(unknown.text, /任务甲|任务乙|甲步骤|甲私密限制|甲资料|禁止部署乙/)
@@ -208,7 +321,7 @@ test('recovery evaluates corrections and fulfilled requirements made while the f
   await h.user('纠正 u0-2：禁止部署乙\n已提供[验收]：旧回执\n需要[归档]：新回执')
   await h.user('audit', { kind: PROBE_SOURCE, form: 'notice', guardCompactionId: 'current', guardCompactionSeq: 2,
     [REPORT_FIELD]: JSON.stringify({ verdict: 'green' }) })
-  const [message] = h.injected
+  const [message] = await h.step()
   assert.match(message.content[0].text, /禁止覆盖原件/)
   assert.doesNotMatch(message.content[0].text, /禁止部署甲|禁止部署乙|旧回执|新回执|验收|归档/)
   assert.match(message.content[0].text, /步骤待核验 0/)
@@ -225,8 +338,9 @@ test('the last explicit goal in one input sets the task boundary for the panel a
   await h.session.append('compaction/end', { compactionId: 'current' })
   await h.user('audit', { kind: PROBE_SOURCE, form: 'notice', guardCompactionId: 'current', guardCompactionSeq: 4,
     [REPORT_FIELD]: JSON.stringify({ verdict: 'green' }) })
-  assert.match(h.injected[0]?.content[0].text, /禁止部署乙/)
-  assert.doesNotMatch(h.injected[0].content[0].text, /任务甲|私有资料|禁止修改甲/)
+  const [message] = await h.step()
+  assert.match(message?.content[0].text, /禁止部署乙/)
+  assert.doesNotMatch(message.content[0].text, /任务甲|私有资料|禁止修改甲/)
 })
 
 test('correction advice requires repeated confirmed stale content, and missing facts stay step-local', async (t) => {

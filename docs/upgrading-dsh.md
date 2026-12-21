@@ -35,12 +35,18 @@ Anything not in this table is not a dependency.
 | `ctx.sessionProjections.register({key, stateSchema, stateVersion, init, apply, wire})` | durable verdict state | dock empty after restart, `unsupported state version` |
 | `ctx.on('session/event', (session, event) => …)` | reacting to `compaction/end` | auto self-check never fires |
 | Session event shapes: `compaction/end`, `compaction/summary`, `user/message`, `assistant/message`, `turn/end`, `tool/call`, `tool/result`, `command/run`, `command/done` | folding state, file ground truth | evidence counts wrong, verdict never appears |
-| `ctx.agents.get(id)` / `ctx.agents.roots()` | live agent handle, root-only filter | "no live agent" / background probe never starts |
+| `ctx.agents.get(id)` and `subagents.rootOf(agent)` (older hosts use `agents.roots()`) | live agent handle, root-only filter | "no live agent" / background probe never starts |
 | `ctx.get('tokenMeter', false)` | token measurement in handoff | handoff lacks token counts (cosmetic) |
-| `ctx.get('subagents')` → `startActivation({provider, label, request:{prompt, parent}, delivery:'caller', signal})` → `{childId, result, dispose}`; `result = {stopReason, output}` | background self-check in a fork child | `/guard check` returns "后台自检失败: …" |
+| `ctx.get('subagents')` → `startActivation({provider, label, prompt, parent, delivery:'caller', signal})` → `{childId, result, dispose}`; `result = {stopReason, output}` | background self-check in a fork child | `/guard check` returns "后台自检失败: …" |
 | `agent.followup()` / `agent.inject()` must receive a **user-role message with an `id`** (`createUserMessage` shape) | inbox delivery | HTTP 400 `messages[n]: missing field role` — poisons the session log permanently |
 | Client slot `conversation.input.dock` + `props.useProjection('contextGuard')` | the dock | dock missing, or view frozen |
 | Profile patch: `package.json` `dsh.profile.bundles` + `cordis.patch.yml` `- insert:` entry, `dsh.bundle.patch`, `dsh.client.inject` | loading the plugin | plugin not loaded at all |
+
+On 0.2.2, check that the fork's completed-turn prefix contains the compaction.
+Check the admitted messages in `agent/pre-step` with a same-task reply and a new
+goal. Only the first should see the old recovery reference. A queued verdict
+is still pending until the session logs it. The gateway reserves
+`commands/execute` for the owner. Recheck that policy on host upgrades.
 
 ### Two rules learned the hard way
 

@@ -20,8 +20,8 @@ import { isAbsolute, resolve } from 'node:path'
 import { reconcileTaskCard } from './lib/card-host.js'
 import { projectScope } from './lib/project-scope.js'
 import { defaultMemoryDir, executeMemory } from './lib/project-memory.js'
-import { explicitCommand, failure, lookupSession, readSessionCard, success, taskBoundary, userText } from './lib/session-card.js'
-import { createRecovery, latestCompaction, noticeReport, renderPanel } from './lib/session-recovery.js'
+import { explicitCommand, failure, lookupSession, readSessionCard, resumesTask, success, taskBoundary, userText } from './lib/session-card.js'
+import { recoveryStatus, recoveryText, latestCompaction, noticeReport, renderPanel } from './lib/session-recovery.js'
 import {
   ADVICE_MARKER,
   PROBE_MARKER,
@@ -39,6 +39,7 @@ import {
   buildStatusText,
   buildVerdictNotice,
   buildView,
+  checkTaskCard,
   initialGuardState,
   matchesAuditCompaction,
   parseGuardCommand,
@@ -222,13 +223,18 @@ export function apply(ctx, config) {
   /** Whether this session belongs to a runtime root agent (not a subagent). */
   const isRootSession = (session, strict = false) => {
     if (!strict && !options.rootsOnly) return true
+    if (session.header?.origin === 'subagent' || session.header?.delegationDepth > 0) return false
     try {
-      const roots = ctx.agents.roots()
-      if (Array.isArray(roots) && roots.length > 0) {
-        return roots.some((agent) => agent?.id === session.id)
+      const agent = agentOf(session)
+      if (!agent || agent.session !== session) return false
+      // DSH 0.2.2 omits depth on top-level sessions and moved tree lookup.
+      const trees = serviceOf('subagents')
+      if (typeof trees?.rootOf === 'function') return trees.rootOf(agent) === agent
+      if (typeof ctx.agents.roots === 'function') {
+        return ctx.agents.roots().includes(agent)
       }
     } catch {
-      // fall through to the header heuristic
+      return false
     }
     return (session.header?.delegationDepth ?? (strict ? null : 0)) === 0
   }
@@ -256,13 +262,6 @@ export function apply(ctx, config) {
     ...input,
     role: 'user',
     id: randomUUID(),
-  })
-
-  const recovery = createRecovery(options.recoveryMaxBytes, (agent, compactionId, text) => {
-    agent.inject(createInboxMessage({
-      content: [{ type: 'text', text }],
-      source: { kind: RECOVERY_SOURCE, compactionId },
-    }))
   })
 
   const isMainSession = (session) => session.header?.origin !== 'subagent' &&
@@ -308,21 +307,60 @@ export function apply(ctx, config) {
     return { guardCompactionId: compaction?.compactionId ?? null, guardCompactionSeq: compaction?.seq ?? null }
   }
 
+  // The native fork copies only through the last completed turn. A manual
+  // /compact may be newer than that turn. Never score its pre-compression seed.
+  const waitingForTurn = (session) => {
+    if (!options.backgroundProbe || options.probeProvider !== 'fork' ||
+        typeof serviceOf('subagents')?.rootOf !== 'function') return false
+    const compaction = readState(session).lastCompaction
+    if (!compaction || compaction.failed || typeof session.eventAt !== 'function') return false
+    for (let i = session.seq - 1; i > compaction.seq; i--) {
+      if (session.eventAt(i)?.type === 'turn/end') return false
+    }
+    return true
+  }
+
   const finishRecovery = (session, compaction) => {
     if (!options.autoProbe || compaction === null || !isMainSession(session)) return
-    const latest = latestCompaction(session)
-    if (latest === null || latest.id !== compaction.id) return
-    try {
-      const captured = compactTasks.get(session)
-      const task = currentTask(session)
-      const pins = trustedPins(session, readState(session))
-      const card = task !== null && captured?.task === task && captured.id === latest.id
-        ? readSessionCard(session, pins, task) : null
-      recovery.deliver(session, agentOf(session), card, latest)
-    } catch {
-      logger.warn('dsh-context-guard: cannot queue the post-compaction reference')
+    const captured = compactTasks.get(session)
+    if (captured?.id === compaction.id && captured.task !== null && captured.task === currentTask(session)) {
+      captured.ready = true
     }
   }
+
+  // The driver can claim a queued notice and an unrelated new task together.
+  // Wait until the final admitted batch. Never append inside session/event.
+  ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+    const decision = await next()
+    if (decision.kind === 'reject' || signal.aborted) return decision
+    const session = agent.session
+    const captured = compactTasks.get(session)
+    const messages = decision.messages
+    const notice = (row) => row.source?.kind === PROBE_SOURCE && row.source.form === 'notice' &&
+      typeof row.source[REPORT_FIELD] === 'string'
+    const legacy = (row) => row.source?.kind === RECOVERY_SOURCE
+    if (!captured?.ready && !messages.some((row) => notice(row) || legacy(row))) return decision
+    const users = messages.filter((row) => row.source?.kind === 'user')
+    const continuing = users.every((row) => resumesTask(userText({ type: 'user/message', data: row })))
+    const task = currentTask(session)
+    const sameScope = isMainSession(session) && continuing && task === captured?.task
+    const active = readState(session).lastCompaction
+    const filtered = messages.filter((row) => !legacy(row) && (!notice(row) ||
+      (matchesAuditCompaction(row.source, active) &&
+        (active === null ? continuing : sameScope && active.compactionId === captured.id))))
+    const accepted = filtered.length === messages.length ? decision : { ...decision, messages: filtered }
+    if (!sameScope || task === null || !captured.ready || filtered.length === 0 || active?.compactionId !== captured.id) return accepted
+    const compaction = latestCompaction(session)
+    if (compaction?.id !== captured.id) return accepted
+    const card = readSessionCard(session, trustedPins(session, readState(session)), task)
+    const text = recoveryText(session, card, compaction, options.recoveryMaxBytes)
+    if (text === null) return accepted
+    const reference = createInboxMessage({
+      content: [{ type: 'text', text }],
+      source: { kind: RECOVERY_SOURCE, compactionId: captured.id },
+    })
+    return { ...accepted, messages: [...filtered, reference] }
+  }, { prepend: true })
 
   /** Queue the three-test probe through the agent's ordinary next-turn inbox. */
   const queueProbe = (agent, reason) => {
@@ -383,13 +421,15 @@ export function apply(ctx, config) {
     if (typeof timer.unref === 'function') timer.unref()
     let activation
     try {
+      // Current hosts accept a flat spec. Keep the same input for older hosts
+      // without retrying a potentially billable activation.
+      const task = currentTask(session)
+      const request = { prompt: [{ type: 'text', text: buildProbePrompt(reason) }], parent: agent }
       activation = await subagents.startActivation({
         provider: options.probeProvider,
         label: `context-guard-probe:${session.id}`,
-        request: {
-          prompt: [{ type: 'text', text: buildProbePrompt(reason) }],
-          parent: agent,
-        },
+        ...request,
+        request,
         delivery: 'caller',
         signal: controller?.signal,
       })
@@ -406,7 +446,9 @@ export function apply(ctx, config) {
         logger.warn('dsh-context-guard: background probe answered without a parsable report')
         return null
       }
-      return { report, assessment: assessReport(state, report) }
+      if (task !== currentTask(session)) return null
+      const cardCheck = task === null ? null : checkTaskCard(readSessionCard(session, [], task), report)
+      return { report, cardCheck, assessment: assessReport(state, report, cardCheck) }
     } finally {
       clearTimeout(timer)
       try {
@@ -435,6 +477,7 @@ export function apply(ctx, config) {
         form: 'notice',
         summary: notice.summary,
         [REPORT_FIELD]: JSON.stringify(outcome.report),
+        guardCardCheck: outcome.cardCheck,
         ...target,
       },
     })
@@ -546,7 +589,7 @@ export function apply(ctx, config) {
   const runAutoProbe = (session, reason = 'auto', force = false) => {
     const agent = agentOf(session)
     if (agent === undefined) return
-    if (!isRootSession(session)) return
+    if (!isRootSession(session) || waitingForTurn(session)) return
     const now = Date.now()
     const state = readState(session)
     if (state.probe.status === 'queued') return
@@ -712,7 +755,19 @@ export function apply(ctx, config) {
   // compact. All three only decide *when* to test — never how to grade.
   ctx.on('session/event', (session, event) => {
     const type = event?.type
-    if (type === 'user/message' && isMainSession(session)) observeTask(session, event)
+    if (type === 'user/message' && isMainSession(session)) {
+      observeTask(session, event)
+      const captured = compactTasks.get(session)
+      if (captured && event.data?.source?.kind === RECOVERY_SOURCE &&
+          captured.id === event.data.source.compactionId) captured.ready = false
+    }
+    if (type === 'turn/end') {
+      const captured = compactTasks.get(session)
+      if (captured?.waiting) {
+        captured.waiting = false
+        if (captured.task === currentTask(session)) scheduleAutoProbe(session, captured.seq)
+      }
+    }
     if (type === 'command/done') {
       const pending = pinReceipts.get(session)
       if (pending?.delete(event.data?.commandId) && event.data.kind === 'success') {
@@ -739,8 +794,13 @@ export function apply(ctx, config) {
       const id = event.data?.compactionId
       if (readState(session).lastCompaction?.seq === event.seq && scheduledCompactions.get(session) !== event.seq) {
         scheduledCompactions.set(session, event.seq)
-        if (isMainSession(session)) compactTasks.set(session, { id, task: currentTask(session) })
-        scheduleAutoProbe(session, event.seq)
+        const waiting = waitingForTurn(session) && isMainSession(session)
+        if (isMainSession(session)) {
+          // In the gap before a fork can see this checkpoint, use the local
+          // card/summary comparison only. A later audit observes assisted context.
+          compactTasks.set(session, { id, seq: event.seq, task: currentTask(session), waiting, ready: waiting && options.autoProbe })
+        }
+        if (!waiting) scheduleAutoProbe(session, event.seq)
       }
       if (options.taskCardDir !== null && options.autoProbe && typeof id === 'string' && id.trim().length > 0 &&
           isRootSession(session, true)) {
@@ -790,6 +850,7 @@ export function apply(ctx, config) {
       const command = parseGuardCommand(rawInput)
 
       if (command.verb === 'reconcile') {
+        if (!isOwner() || !isMainSession(session)) return failure('任务卡核对只接受主会话的所有者命令。')
         if (command.text !== '') return { kind: 'error', text: '用法：`/guard reconcile`' }
         const summary = await reconcileTaskCard(options.taskCardDir, session)
         if (summary === null) {
@@ -816,10 +877,20 @@ export function apply(ctx, config) {
         if (command.text !== '') return failure('用法：`/guard panel`')
         const compaction = latestCompaction(session)
         const task = currentTask(session)
-        let status = '自动恢复未启用。'
-        if (options.autoProbe) status = compaction !== null && task === null
-          ? '任务或 Git 作用域待核验，有待手动查阅项。' : recovery.status(session, compaction)
-        return success(renderPanel(session, state, task === null ? null : readSessionCard(session, pins, task), status))
+        const card = task === null ? null : readSessionCard(session, pins, task)
+        const captured = compactTasks.get(session)
+        const same = task !== null && captured?.task === task && captured.id === compaction?.id
+        const status = options.autoProbe
+          ? recoveryStatus(session, same ? card : null, compaction, captured?.ready, options.recoveryMaxBytes)
+          : '自动恢复未启用。'
+        const pending = agent.inbox?.nextStep?.some((row) => row.source?.kind === PROBE_SOURCE &&
+          row.source.form === 'notice' && matchesAuditCompaction(row.source, state.lastCompaction))
+        let visible = state
+        if (pending || (captured?.waiting && options.autoProbe)) {
+          const label = pending ? '已返回，待入会话' : '本地核对，等待压缩后回合结束再复核'
+          visible = { ...state, probe: { ...state.probe, status: label } }
+        }
+        return success(renderPanel(session, visible, card, status))
       }
 
       if (command.verb === 'status' || command.verb === 'help') {
@@ -853,6 +924,7 @@ export function apply(ctx, config) {
           }
         }
         if (options.backgroundProbe) {
+          if (waitingForTurn(session)) return failure('等待压缩后回合结束。后台审核只能继承已结束的回合，暂不能判定。')
           if (subagentService() === undefined) {
             return {
               kind: 'error',
