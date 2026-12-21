@@ -1252,6 +1252,7 @@ export function buildVerdictNotice(report, assessment) {
 
 const handoffDetails = {
   verbatim: '按本轮原话修正文稿',
+  pairedAside: '按本轮原话修正文稿并移除独立闲聊段落',
   reviewed: '已核对本轮原话与新稿', aside: '移除独立闲聊段落', restored: '补回本轮直接禁令',
   combined: '补回本轮禁令并移除独立闲聊段落', local: '修复固定项或尾行',
   privacy: '来源范围、敏感信息或长度限制，未发送审核',
@@ -1274,7 +1275,7 @@ export function handoffLabel({ status, detail }) {
     ? '交接单已读回，模型对照本轮原话未发现明确偏差。' + scope
     : '交接单已读回，仅核验结构与固定约束，缺少本轮原话，未审语义。' + scope
   if (status === 'repaired') {
-    if (['aside', 'restored', 'combined', 'local', 'verbatim'].includes(detail)) {
+    if (['aside', 'restored', 'combined', 'local', 'verbatim', 'pairedAside'].includes(detail)) {
       return '交接单已自动' + handoffDetails[detail] + '，读回后模型复核未发现进一步问题。' + scope
     }
     const action = ['pins', 'tail', 'both'].includes(detail) ? handoffDetails[detail] : '修复'

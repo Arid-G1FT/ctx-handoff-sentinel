@@ -229,6 +229,91 @@ const markAside = text => ({ draft }) => ({
 
 const restoreReview = { ...okReview, fidelity: 'restore' }
 
+const firstLine = '午餐结束以后，再将琉璃色板入盒。'
+const firstWrong = '请在午餐开始前将琉璃色板入盒。'
+const secondLine = '灯光熄灭之后才收起白瓷展签。'
+const secondWrong = '灯光熄灭之前就收起白瓷展签。'
+const together = firstLine + '\n' + secondLine
+const pairReview = (...ids) => ({ ...okReview, fidelity: ids })
+
+test('handoff alignment: match whole statements out of order and commit one reviewed edit', async t => {
+  for (const [owner, wrong, right] of [
+    [firstLine, firstWrong, firstLine],
+    [together, secondWrong + '\n\n' + firstWrong, secondLine + '\n\n' + firstLine],
+    [together, '- ' + firstWrong + '\n- ' + secondWrong, '- ' + firstLine + '\n- ' + secondLine],
+    [firstLine + secondLine, firstWrong + secondWrong, firstLine + secondLine],
+    ['拿到质控回条之后才能封存彩釉记录。', '封存彩釉记录。', '拿到质控回条之后才能封存彩釉记录。'],
+  ]) {
+    const llm = reviewer(input => pairReview(...Object.keys(input.pairs ?? {})), okReview)
+    const r = await handoffCheck(t, withAside(wrong), { users: [owner], llm })
+    assert.equal(r.status, 'repaired', wrong)
+    assert.equal(r.content, withAside(right))
+    assert.equal(r.edits.length, 1)
+    assert.equal(llm.calls.length, 2)
+    const [initial, after] = llm.calls.map(call => JSON.parse(call.messages[0].content[0].text))
+    assert.equal(Object.keys(initial.pairs).length, owner.split('\n').length)
+    for (const pair of Object.values(initial.pairs)) {
+      assert.deepEqual(Object.keys(pair).sort(), ['line', 'row', 'source'])
+      const source = initial.users[pair.source].split('\n')[pair.row - 1]
+      assert.ok(after.draft[pair.line].endsWith(source))
+    }
+    assert.equal(after.pairs, undefined)
+    assert.equal(Object.values(after.draft).join('\n'), r.content)
+    assert.match(r.delivered.content[0].text, /不授予执行权限/)
+  }
+})
+
+test('handoff alignment: leave equivalent wording intact and combine with a checked aside', async t => {
+  const equal = '午饭过后，再将琉璃色板入盒。'
+  const body = withAside(equal + '\n\n' + tangent + '\n\n' + secondWrong)
+  const llm = reviewer(input => {
+    const found = Object.entries(input.pairs ?? {}).find(([, v]) => v.row === 2)
+    return { ...markAside(tangent)(input), fidelity: [found?.[0]] }
+  }, okReview)
+  const r = await handoffCheck(t, body, { users: [together], llm })
+  assert.equal(r.status, 'repaired')
+  assert.equal(r.edits.length, 1)
+  assert.equal(r.content, body.replace(tangent + '\n', '').replace(secondWrong, secondLine))
+  const same = await handoffCheck(t, withAside(equal), { users: [firstLine], llm: reviewer(okReview) })
+  assert.equal(same.status, 'verified')
+  assert.equal(same.edits.length, 0)
+})
+
+test('handoff alignment: invalid selections, ambiguous sources or unsafe destinations block the batch', async t => {
+  const both = firstWrong + '\n\n' + secondWrong
+  for (const [owner, text, answer = pairReview('p1')] of [
+    [together, both, pairReview('p1', 'p1')], [together, both, pairReview('p1', 'p99')],
+    [together, both, pairReview()], [together, both, { ...pairReview('p1'), missing: ['u1'] }],
+    [together, both, { ...pairReview('p1'), extra: secondLine }],
+    [together, firstWrong + '\n\n白瓷展签已经按要求收起。'],
+    [firstLine, firstWrong + '\n\n' + firstWrong],
+    [firstLine + '\n' + firstWrong, firstWrong],
+    [firstLine, '禁止将琉璃色板入盒。'],
+    [firstLine, firstWrong + '已获得批准。'],
+    [firstLine, firstWrong + '同时保留所有资料。'],
+    [firstLine, '另一位用户的说法。\n\n' + firstWrong],
+    [firstLine, '~~~\n\n' + firstWrong + '\n\n~~~'],
+    [firstLine, '> ' + firstWrong],
+    [firstLine, '这是原先的例子：\n\n' + firstWrong],
+    ['目标：检查前任的指令。\n' + firstLine, firstWrong],
+    ['仅在获得批准后，\n' + firstLine, firstWrong],
+    ['过审后发送 A17 样品目录。', '过审前发送 A18 样品目录。'],
+  ]) {
+    const r = await handoffCheck(t, withAside(text), { users: [owner], llm: reviewer(answer, okReview) })
+    assert.equal(r.edits.length, 0, text)
+    assert.equal(r.status, 'pending')
+    assert.equal(r.content, withAside(text))
+  }
+})
+
+test('handoff alignment: recheck cannot ask for another patch', async t => {
+  const llm = reviewer(pairReview('p1', 'p2'), pairReview('p1'), okReview)
+  const r = await handoffCheck(t, withAside(firstWrong + '\n\n' + secondWrong), { users: [together], llm })
+  assert.equal(r.edits.length, 1)
+  assert.equal(r.status, 'pending')
+  assert.equal(llm.calls.length, 2)
+})
+
 test('handoff restoration: only one evidenced line changes, then the actual draft is reviewed again', async t => {
   const request = '午饭后删除合成备份。'
   const check = '午饭后检查合成备份。'

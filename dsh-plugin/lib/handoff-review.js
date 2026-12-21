@@ -67,6 +67,12 @@ const proposal = [
   '如果还涉及其他问题、不能确认、属于合法引文或反例、需要推测是否真的批准或完成，按通常规则报告，不选 restore。不要提供修改文本。',
 ].join('\n')
 
+const alignment = [
+  'pairs 是待比较的原话行与正文行。每个 p 编号对应 users[source] 的第 row 行（从 1 计）和 draft[line]。共同文字不能证明同一语义。逐一核对用户消息全文、条件、身份、语境和稿件其他段落。',
+  '若所有偏差都能逐行用对应完整原话修正，fidelity 改为需修正的全部 p 编号数组，如 {"fidelity":["p1","p3"],"missing":[],"unrelated":[]}。只选实质错写，等义改述不选。原句能补回的条件不再报 missing。另有独立闲聊按原规则列行号。',
+  '全部等义则用 consistent。有歧义、引文归属不明、另有缺项、冲突、虚构事实、遗漏条件无法整体还原或可能影响独立信息时，不选任何编号，按通常规则报告。不得给出替换文字。',
+].join('\n')
+
 async function ask(llm, options, current) {
   let text
   let finished = false
@@ -108,11 +114,11 @@ async function ask(llm, options, current) {
   let result
   try { result = JSON.parse(text) } catch { return null }
   if (!result || Object.keys(result).sort().join() !== 'fidelity,missing,unrelated' ||
-      !['consistent', 'changed', 'unsupported', 'unclear', 'restore'].includes(result.fidelity)) return null
+      !(Array.isArray(result.fidelity) || ['consistent', 'changed', 'unsupported', 'unclear', 'restore'].includes(result.fidelity))) return null
   return result
 }
 
-export async function reviewDraft(ctx, job, draft, signal, repair) {
+export async function reviewDraft(ctx, job, draft, signal, repair, pairs) {
   const { users, route } = job
   if (!users.length || containsCredential(draft) || users.some(containsCredential) ||
       Buffer.byteLength(users.join('\n')) > 16384) return { detail: 'privacy' }
@@ -130,6 +136,8 @@ export async function reviewDraft(ctx, job, draft, signal, repair) {
   const lines = new Set(users.flatMap(user => user.split('\n')).filter(line => line.trim()))
   input.verbatim = Object.keys(input.draft).filter(id => lines.has(input.draft[id]))
   if (repair) input.repair = repair
+  if (pairs) input.pairs = pairs
+  const extra = repair ? proposal : pairs ? alignment : ''
   const text = JSON.stringify(input)
   if (Buffer.byteLength(text) > 96 * 1024) return { detail: 'privacy' }
   const controller = new AbortController()
@@ -140,7 +148,7 @@ export async function reviewDraft(ctx, job, draft, signal, repair) {
   try {
     const result = await Promise.race([
       ask(ctx.get('llm', false), {
-        provider: route.provider, model: route.model, system: repair ? instruction + '\n' + proposal : instruction, maxTokens: 4096,
+        provider: route.provider, model: route.model, system: extra ? instruction + '\n' + extra : instruction, maxTokens: 4096,
         messages: [{ role: 'user', content: [{ type: 'text', text }] }], signal: controller.signal,
       }, current),
       new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true })),
@@ -148,11 +156,16 @@ export async function reviewDraft(ctx, job, draft, signal, repair) {
     if (controller.signal.aborted) return { detail: 'timeout' }
     if (!current()) return { detail: 'route' }
     if (result?.detail) return result
-    const valid = (ids, rows) => Array.isArray(ids) && ids.length <= 3 && new Set(ids).size === ids.length &&
+    const valid = (ids, rows, max = 3) => Array.isArray(ids) && ids.length <= max && new Set(ids).size === ids.length &&
       ids.every(id => typeof id === 'string' && Object.hasOwn(rows, id))
     if (!result || !valid(result.missing, input.users) || !valid(result.unrelated, input.draft)) return { detail: 'format' }
     if (result.fidelity === 'restore') {
       return repair && !result.missing.length && !result.unrelated.length ? { restore: true } : { detail: 'format' }
+    }
+    if (Array.isArray(result.fidelity)) {
+      if (!pairs || !result.fidelity.length || result.missing.length || !valid(result.fidelity, pairs, 8) ||
+          result.fidelity.some(id => result.unrelated.includes(pairs[id].line))) return { detail: 'format' }
+      return { selected: result.fidelity, missing: [], unrelated: result.unrelated.map(id => Number(id.slice(1)) - 1) }
     }
     if (result.fidelity !== 'consistent') {
       return { detail: result.fidelity === 'unclear' ? 'ambiguous' : result.fidelity }

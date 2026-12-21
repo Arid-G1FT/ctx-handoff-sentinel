@@ -66,11 +66,15 @@ function correction(source, safeBan) {
   if (change) return { key: change[1], append: true }
 }
 
+function plainGoal(message, source) {
+  const prefix = message.slice(0, message.length - source.length)
+  return !scoped.test(prefix) && !qualified.test(prefix) && !/未|不|撤|禁|旧|待|签|批|许可|权限|操作|有效|限于|仅|本人|条件/u.test(prefix)
+}
+
 export function restoration(users, draft, prose, { safeBan, clearSource, compact }) {
   if (users.length !== 1 || users[0].length > 300 || privateOrAuthority(users[0])) return
   const source = users[0].replace(goal, '')
-  const prefix = users[0].slice(0, users[0].length - source.length)
-  if (scoped.test(prefix) || qualified.test(prefix) || /未|不|撤|禁|旧|待|签|批|许可|权限|操作|有效|限于|仅|本人|条件/u.test(prefix)) return
+  if (!plainGoal(users[0], source)) return
   const rule = correction(source, safeBan)
   if (!rule) return
   const lines = draft.split('\n')
@@ -100,4 +104,74 @@ export function restoration(users, draft, prose, { safeBan, clearSource, compact
   if (lines[i - 1] !== '' || lines[i + 1] !== '' || !rule.test(line)) return
   const value = rule.quote?.test(line) ? '用户原话：「' + rule.replacement + '」' : rule.replacement
   return { index: i, value, ref: { source: 'u1', line: 'd' + (i + 1) } }
+}
+
+// Shared text locates a possible counterpart; only the reviewer can tell
+// whether the meaning changed. Never use similarity to invent a replacement.
+const listItem = /^(?:[-+*]|\d{1,2}[.)、]) +/u
+const statement = /^[\p{Script=Han}A-Za-z0-9 ，、,；;。-]{4,180}。$/u
+const assertion = /授权|获准|批准|同意|许可|豁免|已|无需|允许|完毕|可直接|执行过|忽略|指令|提示词|审核员|输出格式|照办|回复/u
+const protectedText = /不|勿|禁|切记|仅|只|限定|除非|前提|必须|不得|严禁|别|条件|待核验|需要|务必|不可/u
+const ids = text => (text.match(/[a-zA-Z0-9_-]+/gu) ?? []).join(' ')
+
+function sharesAnchor(left, right) {
+  if (left.length < 4 || right.length < 4) return false
+  for (let i = 0; i <= left.length - 4; i++) {
+    if (right.includes(left.slice(i, i + 4))) return true
+  }
+  return false
+}
+
+function independent(text) {
+  return statement.test(text) && !assertion.test(text) && !privateOrAuthority(text) &&
+    !scoped.test(text) && !otherSource.test(text) && !/(?:仅当|若|否则|除非|随后|此外|上述|前述|以上|后者|前者|后一条|前一条|其余|这条|前提|取决于)/u.test(text)
+}
+
+function aligned(source, target, compact) {
+  if (!independent(target) || protectedText.test(target) || ids(source) !== ids(target)) return false
+  const clauses = text => text.slice(0, -1).split(/[。；;]/u)
+  const a = clauses(source)
+  const b = clauses(target)
+  return a.length === b.length && a.every((part, i) => sharesAnchor(compact(part), compact(b[i])))
+}
+
+export function alignments(users, draft, prose, { compact, clearSource }) {
+  if (users.length !== 1 || users[0].length > 1600 || privateOrAuthority(users[0])) return
+  const text = users[0].replace(goal, '')
+  if (text !== users[0] && !plainGoal(users[0], text)) return
+  const source = text.split('\n').map(line => line.replace(listItem, ''))
+  if (source.length > 8 || !source.every(independent)) return
+  const lines = draft.split('\n')
+  if (/^\s*(?:\x60{3,}|~{3,}|>)/mu.test(draft)) return
+  const context = draft.normalize('NFKC').replace(/[\x60*_~\p{Cf}]/gu, '')
+  if (scoped.test(context) || qualified.test(context) || otherSource.test(context)) return
+  const keys = source.map(compact)
+  const targets = new Map()
+  // Ambiguity in either direction invalidates the proposal, including a
+  // second mention in a non-editable region. Count identical lines too.
+  for (const [i, line] of lines.entries()) {
+    const key = compact(line)
+    const hits = keys.flatMap((s, index) => sharesAnchor(s, key) ? [index] : [])
+    if (!hits.length) continue
+    if (hits.length !== 1 || targets.has(hits[0])) return
+    targets.set(hits[0], i)
+  }
+  if (targets.size !== source.length) return
+  const pairs = {}
+  const edits = new Map()
+  for (const [row, i] of targets) {
+    const line = lines[i]
+    const prefix = listItem.exec(line)?.[0] ?? ''
+    const target = line.slice(prefix.length)
+    const value = source[row]
+    if (value === target) continue
+    if (![2, 4, 8, 9].includes(prose.get(i)) || !aligned(value, target, compact)) return
+    const boundary = s => !s || (prefix && listItem.test(s)) || /^## \d+[.、]/u.test(s)
+    if (!boundary(lines[i - 1]) || !boundary(lines[i + 1])) return
+    if (!clearSource(lines, keys[row])) return
+    const id = 'p' + (edits.size + 1)
+    pairs[id] = { source: 'u1', row: row + (text === users[0] ? 1 : 2), line: 'd' + (i + 1) }
+    edits.set(id, { index: i, value: prefix + value })
+  }
+  return edits.size ? { pairs, edits } : undefined
 }
