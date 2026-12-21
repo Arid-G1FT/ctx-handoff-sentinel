@@ -173,6 +173,27 @@ test('an identical committed compaction event does not schedule another self-che
   assert.equal(h.state.compactions, 1)
 })
 
+test('a task audit belongs to its own scope regardless of the last compression', async (t) => {
+  const cwd = await project(t)
+  const services = { subagents: { startActivation: () => ({ result: Promise.resolve({
+    stopReason: 'completed', output: 'DSH_GUARD_JSON: {"verdict":"green","nextStep":"核对","files":[],"verify":["git status"]}',
+  }) }) } }
+  const h = harness(cwd, { services })
+  t.after(h.close)
+  await h.user('目标：任务甲')
+  await h.execute('check')
+  await writeFile(join(cwd, '.git', 'HEAD'), 'ref: refs/heads/different\n')
+  assert.deepEqual(await h.step(), [])
+  await h.user('目标：任务乙')
+  await h.session.append('compaction/end', { compactionId: 'b' })
+  await h.user('目标：任务丙')
+  await h.execute('check')
+  assert.equal((await h.step()).length, 1)
+  assert.match((await h.execute('panel')).text, /GREEN/)
+  await h.user('目标：任务丁')
+  assert.doesNotMatch((await h.execute('panel')).text, /GREEN/)
+})
+
 test('a green self-report cannot bypass active bans or missing step evidence', async (t) => {
   let text = '不得输出标为禁止发布的代号'
   const service = {
@@ -200,6 +221,7 @@ test('a green self-report cannot bypass active bans or missing step evidence', a
 
 test('the current fork must include the compression boundary before scoring', async (t) => {
   const activations = []
+  let measured = 28000
   const service = {
     rootOf: (agent) => agent,
     startActivation: (spec) => {
@@ -207,7 +229,9 @@ test('the current fork must include the compression boundary before scoring', as
       return { result: Promise.resolve({ stopReason: 'completed', output: 'DSH_GUARD_JSON: {"verdict":"yellow"}' }) }
     },
   }
-  const h = harness(await project(t), { services: { subagents: service }, probeDelayMs: 0 })
+  const h = harness(await project(t), { services: { subagents: service, tokenMeter: {
+    measure: () => ({ totalTokens: measured }),
+  } }, probeDelayMs: 0, pressureProbe: false })
   t.after(h.close)
   await h.user('目标：模拟对照\n禁止上传')
   await h.session.append('turn/end', {})
@@ -220,6 +244,7 @@ test('the current fork must include the compression boundary before scoring', as
   assert.equal(activations.length, 0)
   const [reference] = await h.step()
   assert.match(reference.content[0].text, /禁止上传/)
+  measured = 8500
   await h.session.append('turn/end', {})
   await wait(15)
   assert.equal(activations.length, 1)
@@ -248,6 +273,7 @@ test('pre-step checks the actual incoming task and branch before exposing recove
       assert.deepEqual(extra, [], change)
       assert.doesNotMatch((await h.execute('panel')).text, /已入会话/)
     }
+    if (change === 'guest') assert.deepEqual(await h.step('runtime', { kind: 'runtime-context' }), [])
     if (change === '目标：新任务') assert.doesNotMatch((await h.execute('panel')).text, /禁止发布甲|待送/)
   }
 })

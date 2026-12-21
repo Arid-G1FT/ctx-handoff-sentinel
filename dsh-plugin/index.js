@@ -206,6 +206,10 @@ export function apply(ctx, config) {
   const lastTotals = new Map()
   const tasks = new WeakMap()
   const compactTasks = new WeakMap()
+  const pendingAudits = new WeakMap()
+  const reportedAudits = new WeakMap()
+  const activeAudits = new WeakMap()
+  const guestTurns = new WeakSet()
   const approvedPins = new WeakMap()
   const pinReceipts = new WeakMap()
   const scheduledCompactions = new WeakMap()
@@ -279,11 +283,19 @@ export function apply(ctx, config) {
     if (typeof session.eventAt !== 'function' || !Number.isSafeInteger(event.seq)) return
     const committed = session.eventAt(event.seq)
     if (committed === undefined || committed.seq < (session.inheritedEventCount ?? 0)) return
+    if (committed.data?.source?.kind === 'user' && committed.data.source.principal !== undefined) {
+      guestTurns.add(session)
+      compactTasks.delete(session)
+      pendingAudits.delete(session)
+      return
+    }
     const text = userText(committed)
     if (text === '') return
+    guestTurns.delete(session)
     const boundary = taskBoundary(text)
     const existing = currentTask(session)
     if (boundary.kind === 'unknown') tasks.delete(session)
+    if (existing && !resumesTask(text)) existing.changed = event.seq
     if (boundary.kind === 'start') {
       const project = existing?.project ?? projectScope(session)
       if (project !== null) tasks.set(session, { project, first: event.seq, line: boundary.line })
@@ -301,6 +313,16 @@ export function apply(ctx, config) {
   }
 
   const trustedPins = (session, state) => state.pins.filter((pin) => approvedPins.get(session)?.has(pin.seq))
+
+  const auditScope = (session) => {
+    const task = currentTask(session)
+    return { task, changed: task?.changed, project: projectScope(session) }
+  }
+  const matchesScope = (session, scope) => {
+    if (!scope || guestTurns.has(session)) return false
+    const task = currentTask(session)
+    return scope.task === task && scope.changed === task?.changed && scope.project === projectScope(session)
+  }
 
   const auditTarget = (session) => {
     const compaction = readState(session).lastCompaction
@@ -341,13 +363,14 @@ export function apply(ctx, config) {
     const legacy = (row) => row.source?.kind === RECOVERY_SOURCE
     if (!captured?.ready && !messages.some((row) => notice(row) || legacy(row))) return decision
     const users = messages.filter((row) => row.source?.kind === 'user')
-    const continuing = users.every((row) => resumesTask(userText({ type: 'user/message', data: row })))
+    const continuing = users.length > 0 && users.every((row) => resumesTask(userText({ type: 'user/message', data: row })))
     const task = currentTask(session)
     const sameScope = isMainSession(session) && continuing && task === captured?.task
     const active = readState(session).lastCompaction
+    const pending = pendingAudits.get(session)
     const filtered = messages.filter((row) => !legacy(row) && (!notice(row) ||
-      (matchesAuditCompaction(row.source, active) &&
-        (active === null ? continuing : sameScope && active.compactionId === captured.id))))
+      (pending?.id === row.id && (continuing || (users.length === 0 && pending.wake)) &&
+        matchesScope(session, pending.scope) && matchesAuditCompaction(row.source, active))))
     const accepted = filtered.length === messages.length ? decision : { ...decision, messages: filtered }
     if (!sameScope || task === null || !captured.ready || filtered.length === 0 || active?.compactionId !== captured.id) return accepted
     const compaction = latestCompaction(session)
@@ -423,7 +446,7 @@ export function apply(ctx, config) {
     try {
       // Current hosts accept a flat spec. Keep the same input for older hosts
       // without retrying a potentially billable activation.
-      const task = currentTask(session)
+      const scope = auditScope(session)
       const request = { prompt: [{ type: 'text', text: buildProbePrompt(reason) }], parent: agent }
       activation = await subagents.startActivation({
         provider: options.probeProvider,
@@ -446,9 +469,10 @@ export function apply(ctx, config) {
         logger.warn('dsh-context-guard: background probe answered without a parsable report')
         return null
       }
-      if (task !== currentTask(session)) return null
+      if (!matchesScope(session, scope)) return null
+      const task = scope.task
       const cardCheck = task === null ? null : checkTaskCard(readSessionCard(session, [], task), report)
-      return { report, cardCheck, assessment: assessReport(state, report, cardCheck) }
+      return { report, scope, cardCheck, assessment: assessReport(state, report, cardCheck) }
     } finally {
       clearTimeout(timer)
       try {
@@ -488,6 +512,7 @@ export function apply(ctx, config) {
     // committed immediately; green/yellow stay zero-cost injections.
     const red = outcome.assessment !== null && outcome.assessment !== undefined && outcome.assessment.level === 'red'
     const running = agent.status === 'running'
+    pendingAudits.set(agent.session, { scope: outcome.scope, id: message.id, wake: red && !running })
     if (red && !running && typeof agent.followup === 'function') {
       try {
         agent.followup(message)
@@ -589,10 +614,17 @@ export function apply(ctx, config) {
   const runAutoProbe = (session, reason = 'auto', force = false) => {
     const agent = agentOf(session)
     if (agent === undefined) return
-    if (!isRootSession(session) || waitingForTurn(session)) return
+    if (!isRootSession(session) || waitingForTurn(session) || guestTurns.has(session)) return
+    if (reason !== 'compaction' && timers.has(session.id)) return
     const now = Date.now()
     const state = readState(session)
     if (state.probe.status === 'queued') return
+    const epoch = state.lastCompaction?.seq ?? null
+    if (activeAudits.get(session) === epoch) return
+    const pending = pendingAudits.get(session)
+    if (pending && matchesScope(session, pending.scope) &&
+        agent.inbox?.nextStep?.some((row) => row.id === pending.id &&
+          matchesAuditCompaction(row.source, state.lastCompaction))) return
     // A compression rewrites working memory, so its probe must not be skipped
     // just because a pressure/steps probe ran minutes earlier. Pressure and
     // step triggers keep the cooldown; compaction and compression-drop force.
@@ -637,7 +669,10 @@ export function apply(ctx, config) {
         logger.warn(`dsh-context-guard: auto probe failed: ${String(error)}`)
       }
     }
-    void run().catch((error) => {
+    activeAudits.set(session, epoch)
+    void run().finally(() => {
+      if (activeAudits.get(session) === epoch) activeAudits.delete(session)
+    }).catch((error) => {
       logger.warn(`dsh-context-guard: auto probe crashed: ${String(error)}`)
     })
   }
@@ -757,6 +792,11 @@ export function apply(ctx, config) {
     const type = event?.type
     if (type === 'user/message' && isMainSession(session)) {
       observeTask(session, event)
+      const pending = pendingAudits.get(session)
+      if (pending && pending.id === event.data?.id) {
+        reportedAudits.set(session, { scope: pending.scope, seq: event.seq })
+        pendingAudits.delete(session)
+      }
       const captured = compactTasks.get(session)
       if (captured && event.data?.source?.kind === RECOVERY_SOURCE &&
           captured.id === event.data.source.compactionId) captured.ready = false
@@ -794,6 +834,7 @@ export function apply(ctx, config) {
       const id = event.data?.compactionId
       if (readState(session).lastCompaction?.seq === event.seq && scheduledCompactions.get(session) !== event.seq) {
         scheduledCompactions.set(session, event.seq)
+        lastTotals.delete(session.id)
         const waiting = waitingForTurn(session) && isMainSession(session)
         if (isMainSession(session)) {
           // In the gap before a fork can see this checkpoint, use the local
@@ -883,12 +924,18 @@ export function apply(ctx, config) {
         const status = options.autoProbe
           ? recoveryStatus(session, same ? card : null, compaction, captured?.ready, options.recoveryMaxBytes)
           : '自动恢复未启用。'
-        const pending = agent.inbox?.nextStep?.some((row) => row.source?.kind === PROBE_SOURCE &&
+        const issued = pendingAudits.get(session)
+        const pending = matchesScope(session, issued?.scope) && agent.inbox?.nextStep?.some((row) => row.id === issued.id &&
           row.source.form === 'notice' && matchesAuditCompaction(row.source, state.lastCompaction))
         let visible = state
+        const previous = reportedAudits.get(session)
+        if (state.report && ((previous?.seq === state.report.seq && !matchesScope(session, previous.scope)) ||
+          (task && state.report.seq < task.first))) {
+          visible = { ...state, report: null, probe: { ...state.probe, status: '历史自检，当前任务待核验' } }
+        }
         if (pending || (captured?.waiting && options.autoProbe)) {
           const label = pending ? '已返回，待入会话' : '本地核对，等待压缩后回合结束再复核'
-          visible = { ...state, probe: { ...state.probe, status: label } }
+          visible = { ...visible, probe: { ...state.probe, status: label } }
         }
         return success(renderPanel(session, visible, card, status))
       }
