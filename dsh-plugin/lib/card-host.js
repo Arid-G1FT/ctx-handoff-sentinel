@@ -11,11 +11,11 @@ const TARGET_KEYS = ['version', 'snapshot', 'config', 'range']
 const present = (value) => typeof value === 'string' && value.trim().length > 0
 const windows = process.platform === 'win32'
 
-function localAbsolute(path) {
+export function localAbsolute(path) {
   return present(path) && isAbsolute(path) && (!windows || /^[a-z]:[\\/]/i.test(path))
 }
 
-async function privateDirectory(path) {
+export async function privateDirectory(path) {
   const stat = await lstat(path)
   return stat.isDirectory() && relative(path, await realpath(path)) === '' &&
     // Windows directory ACLs are set by the trusted profile operator.
@@ -35,7 +35,7 @@ async function fileStat(path) {
   }
 }
 
-async function readRecord(path, limit) {
+export async function readRecord(path, limit) {
   const before = await fileStat(path)
   if (before === null) return null
   if (!regularFile(before, limit)) throw new Error('Invalid task card file')
@@ -60,7 +60,7 @@ async function readRecord(path, limit) {
   }
 }
 
-async function writeResult(dir, filename, report) {
+export async function writeResult(dir, filename, report) {
   const path = join(dir, filename)
   const existing = await fileStat(path)
   if (existing !== null && !regularFile(existing, RESULT_LIMIT)) throw new Error('Invalid task card result')

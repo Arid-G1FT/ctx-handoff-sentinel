@@ -18,11 +18,16 @@ import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { reconcileTaskCard } from './lib/card-host.js'
+import { projectScope } from './lib/project-scope.js'
+import { explicitCommand, failure, lookupSession, readSessionCard, success, taskBoundary, userText } from './lib/session-card.js'
+import { createRecovery, latestCompaction, noticeReport, renderPanel } from './lib/session-recovery.js'
 import {
   ADVICE_MARKER,
   PROBE_MARKER,
   PROBE_SOURCE,
+  RECOVERY_SOURCE,
   REPORT_FIELD,
+  STATE_VERSION,
   adviceFor,
   applyGuardEvent,
   assessReport,
@@ -34,6 +39,7 @@ import {
   buildVerdictNotice,
   buildView,
   initialGuardState,
+  matchesAuditCompaction,
   parseGuardCommand,
   parseReport,
   stateSchema,
@@ -63,6 +69,7 @@ const DEFAULTS = {
   pressureProbe: true,
   pressureThreshold: 0.7,
   stepProbeInterval: 0,
+  recoveryMaxBytes: 1600,
 }
 
 const VIEW_CACHE = new WeakMap()
@@ -128,6 +135,7 @@ function normalizeOptions(config) {
     cooldownMs: numberOption(raw.cooldownMs, DEFAULTS.cooldownMs, 0, 24 * 60 * 60 * 1000),
     rootsOnly: boolOption(raw.rootsOnly, DEFAULTS.rootsOnly),
     taskCardDir: typeof raw.taskCardDir === 'string' ? raw.taskCardDir : null,
+    recoveryMaxBytes: Math.floor(numberOption(raw.recoveryMaxBytes, DEFAULTS.recoveryMaxBytes, 384, 12_000)),
     injectAdvice: boolOption(raw.injectAdvice, DEFAULTS.injectAdvice),
     handoffDir:
       typeof raw.handoffDir === 'string' && raw.handoffDir.trim().length > 0
@@ -193,6 +201,11 @@ export function apply(ctx, config) {
   const lastAutoAt = new Map()
   const stepCounts = new Map()
   const lastTotals = new Map()
+  const tasks = new WeakMap()
+  const compactTasks = new WeakMap()
+  const approvedPins = new WeakMap()
+  const pinReceipts = new WeakMap()
+  const scheduledCompactions = new WeakMap()
 
   /** Read the guard projection state; never throw into a command or event handler. */
   const readState = (session) => {
@@ -243,6 +256,72 @@ export function apply(ctx, config) {
     id: randomUUID(),
   })
 
+  const recovery = createRecovery(options.recoveryMaxBytes, (agent, compactionId, text) => {
+    agent.inject(createInboxMessage({
+      content: [{ type: 'text', text }],
+      source: { kind: RECOVERY_SOURCE, compactionId },
+    }))
+  })
+
+  const isMainSession = (session) => session.header?.origin !== 'subagent' &&
+    !(session.header?.delegationDepth > 0) && isRootSession(session, true)
+
+  const currentTask = (session) => {
+    const task = tasks.get(session)
+    if (task === undefined) return null
+    if (task.project === projectScope(session)) return task
+    tasks.delete(session)
+    return null
+  }
+
+  const observeTask = (session, event) => {
+    if (typeof session.eventAt !== 'function' || !Number.isSafeInteger(event.seq)) return
+    const committed = session.eventAt(event.seq)
+    if (committed === undefined || committed.seq < (session.inheritedEventCount ?? 0)) return
+    const text = userText(committed)
+    if (text === '') return
+    const boundary = taskBoundary(text)
+    const existing = currentTask(session)
+    if (boundary.kind === 'unknown') tasks.delete(session)
+    if (boundary.kind === 'start') {
+      const project = existing?.project ?? projectScope(session)
+      if (project !== null) tasks.set(session, { project, first: event.seq, line: boundary.line })
+    }
+  }
+
+  const isOwner = () => {
+    const principal = ctx.invocation?.peer?.principal
+    return principal === undefined || principal.kind === 'owner'
+  }
+
+  const ownerCommand = (agent, invocation, rootOnly = true) => {
+    if (!isOwner() || agentOf(agent.session) !== agent || (rootOnly && !isMainSession(agent.session))) return null
+    return explicitCommand(agent.session, invocation)
+  }
+
+  const trustedPins = (session, state) => state.pins.filter((pin) => approvedPins.get(session)?.has(pin.seq))
+
+  const auditTarget = (session) => {
+    const compaction = readState(session).lastCompaction
+    return { guardCompactionId: compaction?.compactionId ?? null, guardCompactionSeq: compaction?.seq ?? null }
+  }
+
+  const finishRecovery = (session, compaction) => {
+    if (!options.autoProbe || compaction === null || !isMainSession(session)) return
+    const latest = latestCompaction(session)
+    if (latest === null || latest.id !== compaction.id) return
+    try {
+      const captured = compactTasks.get(session)
+      const task = currentTask(session)
+      const pins = trustedPins(session, readState(session))
+      const card = task !== null && captured?.task === task && captured.id === latest.id
+        ? readSessionCard(session, pins, task) : null
+      recovery.deliver(session, agentOf(session), card, latest)
+    } catch {
+      logger.warn('dsh-context-guard: cannot queue the post-compaction reference')
+    }
+  }
+
   /** Queue the three-test probe through the agent's ordinary next-turn inbox. */
   const queueProbe = (agent, reason) => {
     if (typeof agent?.followup !== 'function') {
@@ -251,7 +330,7 @@ export function apply(ctx, config) {
     agent.followup(
       createInboxMessage({
         content: [{ type: 'text', text: buildProbePrompt(reason) }],
-        source: { kind: PROBE_SOURCE },
+        source: { kind: PROBE_SOURCE, ...auditTarget(agent.session) },
       }),
     )
   }
@@ -344,7 +423,7 @@ export function apply(ctx, config) {
    * The machine report rides in `source[REPORT_FIELD]`; the visible text is the
    * human account only.
    */
-  const deliverVerdict = (agent, outcome) => {
+  const deliverVerdict = (agent, outcome, target) => {
     if (agent === undefined) return false
     const notice = buildVerdictNotice(outcome.report, outcome.assessment)
     const message = createInboxMessage({
@@ -354,6 +433,7 @@ export function apply(ctx, config) {
         form: 'notice',
         summary: notice.summary,
         [REPORT_FIELD]: JSON.stringify(outcome.report),
+        ...target,
       },
     })
     // `inject()` only adds model-facing context: it is committed when the next
@@ -489,9 +569,12 @@ export function apply(ctx, config) {
           return
         }
         try {
+          const target = auditTarget(session)
+          const compaction = latestCompaction(session)
           const outcome = await runBackgroundProbe(session, agent, reason)
-          if (outcome !== null) {
-            deliverVerdict(agent, outcome)
+          if (outcome !== null && matchesAuditCompaction(target, readState(session).lastCompaction)) {
+            deliverVerdict(agent, outcome, target)
+            finishRecovery(session, compaction)
             logger.info(`dsh-context-guard: background verdict delivered for ${session.id} (${reason})`)
             return
           }
@@ -609,7 +692,7 @@ export function apply(ctx, config) {
   ctx.sessionProjections.register({
     key: 'contextGuard',
     stateSchema,
-    stateVersion: 6,
+    stateVersion: STATE_VERSION,
     init: (header) => initialGuardState(header),
     apply: applyGuardEvent,
     wire: {
@@ -627,10 +710,36 @@ export function apply(ctx, config) {
   // compact. All three only decide *when* to test — never how to grade.
   ctx.on('session/event', (session, event) => {
     const type = event?.type
+    if (type === 'user/message' && isMainSession(session)) observeTask(session, event)
+    if (type === 'command/done') {
+      const pending = pinReceipts.get(session)
+      if (pending?.delete(event.data?.commandId) && event.data.kind === 'success') {
+        const pins = approvedPins.get(session) ?? new Set()
+        pins.add(event.seq)
+        approvedPins.set(session, pins)
+      }
+    }
+    if (isMainSession(session) && (type === 'turn/end' || type === 'user/message')) {
+      const noticeId = event.data?.source?.guardCompactionId
+      const committedNotice = typeof noticeId === 'string' && noticeReport(event) !== null &&
+        matchesAuditCompaction(event.data.source, readState(session).lastCompaction)
+      const receipt = type === 'turn/end' ? readState(session).report : null
+      const completedLocalProbe = receipt?.seq === event.seq
+      if (committedNotice || completedLocalProbe) {
+        const compaction = latestCompaction(session)
+        if (compaction !== null && (committedNotice ? noticeId === compaction.id : receipt.forCompactionSeq === compaction.seq)) {
+          finishRecovery(session, compaction)
+        }
+      }
+    }
     if (type === 'compaction/end') {
       if (event.data?.error !== undefined && event.data?.error !== null) return
-      scheduleAutoProbe(session, event.seq)
       const id = event.data?.compactionId
+      if (readState(session).lastCompaction?.seq === event.seq && scheduledCompactions.get(session) !== event.seq) {
+        scheduledCompactions.set(session, event.seq)
+        if (isMainSession(session)) compactTasks.set(session, { id, task: currentTask(session) })
+        scheduleAutoProbe(session, event.seq)
+      }
       if (options.taskCardDir !== null && options.autoProbe && typeof id === 'string' && id.trim().length > 0 &&
           isRootSession(session, true)) {
         return reconcileTaskCard(options.taskCardDir, session, id)
@@ -668,9 +777,10 @@ export function apply(ctx, config) {
     description:
       '上下文交接哨兵：压缩后做三项行为自检（约束 / 已改文件 / 下一步+验证命令），判定 🟢🟡🔴 并生成交接单',
     input: {
-      hint: '[status|check|reconcile|green|yellow|red [原因]|pin <约束>|handoff|reset]',
+      hint: '[panel|find <文本>|read <id>|status|check|reconcile|pin <约束>|handoff|reset]',
     },
-    handler: async ({ agent, rawInput }) => {
+    handler: async (invocation) => {
+      const { agent, rawInput } = invocation
       if (agent === undefined || agent === null) {
         return { kind: 'error', text: '当前没有可用的 agent。' }
       }
@@ -692,10 +802,25 @@ export function apply(ctx, config) {
       }
       const state = readState(session)
 
+      if (command.verb === 'panel' || command.verb === 'find' || command.verb === 'read') {
+        if (ownerCommand(agent, invocation) === null) return failure('会话资料只接受当前主会话的所有者命令。')
+        const pins = trustedPins(session, state)
+        if (command.verb !== 'panel') return lookupSession(session, readSessionCard(session, pins), command.verb, command.text)
+        if (command.text !== '') return failure('用法：`/guard panel`')
+        const compaction = latestCompaction(session)
+        const task = currentTask(session)
+        let status = '自动恢复未启用。'
+        if (options.autoProbe) status = compaction !== null && task === null
+          ? '任务或 Git 作用域待核验，有待手动查阅项。' : recovery.status(session, compaction)
+        return success(renderPanel(session, state, task === null ? null : readSessionCard(session, pins, task), status))
+      }
+
       if (command.verb === 'status' || command.verb === 'help') {
         const usage = [
           '',
           '用法：',
+          '- `/guard panel`：显示任务卡、自检、缺口和受影响步骤',
+          '- `/guard find <文本>` 或 `/guard read <id>`：检索当前会话用户材料',
           '- `/guard check`：立即触发一次三项行为自检',
           '- `/guard reconcile`：手动核对本地任务卡',
           '- `/guard green|yellow|red [原因]`：人工记录判定',
@@ -730,6 +855,8 @@ export function apply(ctx, config) {
             }
           }
           try {
+            const compaction = latestCompaction(session)
+            const target = auditTarget(session)
             const outcome = await runBackgroundProbe(session, agent, 'manual')
             if (outcome === null) {
               return {
@@ -740,7 +867,9 @@ export function apply(ctx, config) {
                 ].join('\n'),
               }
             }
-            deliverVerdict(agent, outcome)
+            if (!matchesAuditCompaction(target, readState(session).lastCompaction)) return failure('自检期间发生了新压缩，旧回执未写入。')
+            deliverVerdict(agent, outcome, target)
+            finishRecovery(session, compaction)
             // `/guard check` returns the full state of record: a separate
             // `/guard status` run is no longer needed to see the verdict.
             return { kind: 'success', text: buildStatusText(withFreshReport(state, outcome)) }
@@ -790,6 +919,13 @@ export function apply(ctx, config) {
       if (command.verb === 'pin') {
         const text = command.text.trim()
         if (text.length === 0) return { kind: 'error', text: '用法：`/guard pin <约束正文>`' }
+        const source = ownerCommand(agent, invocation, false)
+        if (!isOwner() || (source === null && typeof session.eventAt === 'function')) return failure('固定约束需要可核实的当前会话所有者命令。')
+        if (source !== null) {
+          const pending = pinReceipts.get(session) ?? new Set()
+          pending.add(source.command)
+          pinReceipts.set(session, pending)
+        }
         return {
           kind: 'success',
           text: `已记录第 ${state.pins.length + 1} 条固定约束：\n> ${text}\n\n它会在下一次行为自检和交接单里作为核对基准。`,
@@ -797,6 +933,9 @@ export function apply(ctx, config) {
       }
 
       if (command.verb === 'unpin') {
+        if (!isOwner() || (typeof session.eventAt === 'function' && ownerCommand(agent, invocation, false) === null)) {
+          return failure('删除固定约束需要可核实的当前会话所有者命令。')
+        }
         if (command.text === 'all') return { kind: 'success', text: '已清空固定约束。' }
         return { kind: 'success', text: `已请求删除固定约束 #${command.text || '?'}。` }
       }

@@ -14,6 +14,7 @@ import { isAbsolute, normalize, relative, resolve } from 'node:path'
 
 /** Source kind used by the probe/advice messages this plugin injects. */
 export const PROBE_SOURCE = 'dsh-context-guard'
+export const RECOVERY_SOURCE = 'dsh-context-guard-recovery'
 /** Marker that identifies the real self-check prompt (advice messages do not carry it). */
 export const PROBE_MARKER = '[[DSH-CONTEXT-GUARD:PROBE:'
 /** Marker used by short advisory injections so the fold can ignore them. */
@@ -29,7 +30,7 @@ export const ADVICE_MARKER = '[[DSH-CONTEXT-GUARD:ADVICE]]'
  */
 export const REPORT_FIELD = 'guardReport'
 /** Wire/state semantic version. Bump when the fold semantics change. */
-export const STATE_VERSION = 6
+export const STATE_VERSION = 7
 
 const MAX_FILES = 200
 const MAX_PINS = 20
@@ -104,6 +105,7 @@ export function initialGuardState(header = {}) {
     v: STATE_VERSION,
     cwd: stringOr(header?.cwd),
     compactions: 0,
+    seenCompactions: [],
     lastCompaction: null,
     lastSummary: null,
     probe: emptyProbe(),
@@ -148,6 +150,11 @@ export function textOfContent(content) {
     }
   }
   return parts.join('\n')
+}
+
+export function matchesAuditCompaction(source, compaction) {
+  if (compaction === null) return source.guardCompactionSeq == null && source.guardCompactionId == null
+  return source.guardCompactionSeq === compaction.seq && source.guardCompactionId === compaction.compactionId
 }
 
 /** Whether a compaction/end event represents a successful compaction. */
@@ -211,11 +218,14 @@ export function applyGuardEvent(state, event) {
         failed,
         error: failed ? stringOr(data.error?.message, String(data.error)).slice(0, 500) : null,
       }
+      const id = lastCompaction.compactionId
+      if (id !== null && state.seenCompactions.includes(id)) return state
       if (failed) {
         return touch(state, { lastCompaction, lastSummary: null }, time)
       }
       return touch(state, {
         compactions: state.compactions + 1,
+        seenCompactions: id === null ? state.seenCompactions : [...state.seenCompactions, id],
         lastCompaction,
         lastSummary: null,
         probe: {
@@ -265,12 +275,14 @@ export function applyGuardEvent(state, event) {
 
     case 'user/message': {
       const sourceKind = isObject(data.source) ? stringOr(data.source.kind) : ''
+      if (sourceKind === RECOVERY_SOURCE) return state
       if (sourceKind === PROBE_SOURCE) {
         // Background self-check: the fork child answered in its own session, so
         // the host folds the parsed report back by injecting one message whose
         // source carries the raw JSON. Fold it exactly like a turn/end answer.
         const machine = isObject(data.source) ? data.source[REPORT_FIELD] : undefined
         if (typeof machine === 'string' && machine.trim().length > 0) {
+          if (!matchesAuditCompaction(data.source, state.lastCompaction)) return state
           const report = parseReport(
             machine.includes('{') ? `DSH_GUARD_JSON: ${machine}` : machine,
             time,
@@ -293,6 +305,7 @@ export function applyGuardEvent(state, event) {
         }
         const text = textOfContent(data.content)
         if (!text.includes(PROBE_MARKER)) return state // advisory injection
+        if (data.source.guardCompactionSeq !== undefined && !matchesAuditCompaction(data.source, state.lastCompaction)) return state
         if (state.probe.status === 'queued' && state.probe.promptSeq !== null) return state
         const after = text.slice(text.indexOf(PROBE_MARKER) + PROBE_MARKER.length)
         const requestedBy = after.split(']]')[0].trim() || 'auto'
@@ -346,6 +359,8 @@ export function applyGuardEvent(state, event) {
 
     case 'command/run': {
       if (data.name !== 'guard') return state
+      if (parseGuardCommand(data.args).verb === 'pin' &&
+          (data.source?.kind !== 'user' || data.source.principal !== undefined)) return state
       const commandId = typeof data.commandId === 'string' ? data.commandId : ''
       if (commandId.length === 0) return state
       const pendingCommands = [
@@ -440,6 +455,7 @@ export function parseGuardCommand(raw) {
   }
   if (head === 'pin') return { verb: 'pin', text: tail }
   if (head === 'unpin') return { verb: 'unpin', text: tail.toLowerCase() }
+  if (head === 'panel' || head === 'find' || head === 'read') return { verb: head, text: tail }
   if (head === 'check' || head === 'reconcile' || head === 'status' || head === 'prompt' || head === 'handoff' || head === 'reset' || head === 'show' || head === 'help') {
     return { verb: head, text: tail }
   }
