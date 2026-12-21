@@ -5,6 +5,10 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.8 · local candidate
+
+- Check short sequences of drafting asides even when concatenated on one line. Preserve the entire suffix if any part is ambiguous. Accept closed single-line text-only HTML progress grids without rewriting them.
+
 ### DSH 0.4.7 · local candidate
 
 - Detect a drafting aside appended directly to the request marker. Preserve ambiguous same-line text and require the marker at the start of a line.
