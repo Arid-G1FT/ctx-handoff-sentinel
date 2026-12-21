@@ -119,7 +119,8 @@ async function handoffCheck(t, body, options = {}) {
       if (options.denied) throw new Error('denied')
       const before = (await readFile(target.targetKey, 'utf8')).replaceAll('\r\n', '\n')
       const after = before.replace(args.old_string, () => args.new_string)
-      await writeFile(target.targetKey, options.race ? 'edited elsewhere' : after)
+      const restored = body.includes('\r\n') ? after.replaceAll('\n', '\r\n') : after
+      await writeFile(target.targetKey, options.race ? 'edited elsewhere' : restored)
       version = 'v2'
       emit('fs/observed', target, { kind: 'present', version }, actor)
       return { results: [{ callId: call.id, result: { isError: false, value: { path: target.targetKey, before, after } } }] }
@@ -138,6 +139,7 @@ async function handoffCheck(t, body, options = {}) {
   emit('agent/inbox/claimed', { agent: h.agent, message, turn: 1 })
   await h.feed({ type: 'user/message', seq: 1, data: message })
   if (options.expired) await h.feed({ type: 'turn/end', seq: 2, data: { turn: 1 } })
+  if (options.command) await h.feed({ type: 'command/run', seq: 2, data: { name: 'guard', args: options.command } })
   target.targetKey = join(cwd, options.other ? 'other.md' : path)
   await mkdir(join(cwd, '.dsh-handoff'))
   await writeFile(target.targetKey, options.changed ? 'user content' : body)
@@ -146,11 +148,21 @@ async function handoffCheck(t, body, options = {}) {
     signal: new AbortController().signal, toolSet: { view: () => new Map([['edit', {}]]) } }
   const result = { isError: false, value: { operation: options.update ? 'update' : 'create',
     path: target.targetKey, before: null, after: body.replaceAll('\r\n', '\n') } }
+  const logWrite = async (seq, callId) => {
+    await h.feed({ type: 'tool/call', seq, data: { callId, name: 'write', arguments: JSON.stringify(exec.arguments) } })
+    await h.feed({ type: 'tool/result', seq: seq + 1, data: { message: { callId, isError: false } } })
+  }
   emit('fs/observed', target, { kind: 'present', version }, exec)
   if (options.stale) version = 'changed'
   const decision = await emit('tools/post-execute', exec, result, async () => ({ kind: 'accept' }))
   const receipt = decision?.additionalContexts?.[0]
-  if (receipt) await h.feed({ type: 'agent/inbox/spliced', seq: 3, data: { target: 'next-step', inserted: [receipt] } })
+  await logWrite(3, exec.callId)
+  if (options.superseded) await logWrite(5, 'w2')
+  if (options.repinned) {
+    await h.feed({ type: 'command/run', seq: 5, data: { name: 'guard', commandId: 'cmd', args: 'PIN later', source: { kind: 'user' } } })
+    await h.feed({ type: 'command/done', seq: 6, data: { commandId: 'cmd', kind: 'success' } })
+  }
+  if (receipt) await h.feed({ type: 'agent/inbox/spliced', seq: 7, data: { target: 'next-step', inserted: [receipt] } })
   const view = h.projection.definition.wire.view(h.state)
   return { content: await readFile(target.targetKey, 'utf8'), edits, receipt, status: view.handoff?.status }
 }
@@ -164,6 +176,10 @@ test('handoff: actual stray last line is repaired once and the written file rech
   const bare = await handoffCheck(t, handoffBody + stray, { bare: true })
   assert.equal(bare.status, 'repaired')
   assert.equal(bare.content, handoffBody)
+  const crlf = handoffBody.replaceAll('\n', '\r\n')
+  const win = await handoffCheck(t, crlf + stray + '\r\n')
+  assert.equal(win.status, 'repaired')
+  assert.equal(win.content, crlf)
 })
 
 test('handoff: leave examples, incomplete drafts, ordinary files and uncertain writes intact', async (t) => {
@@ -174,6 +190,8 @@ test('handoff: leave examples, incomplete drafts, ordinary files and uncertain w
     [handoffBody + '> ' + stray, {}, 'verified'],
     [handoffBody + '~~~\n' + stray, {}, 'pending'],
     [handoffBody + '    ' + stray, {}, 'pending'],
+    ['\uFEFF' + handoffBody + stray, {}, 'pending'],
+    ['x'.repeat(4096) + handoffBody.replaceAll('\n', '\r\n') + stray, {}, 'pending'],
     [handoffBody.replace('禁止发布 DEMO', '允许发布 DEMO') + stray, {}, 'pending'],
     [handoffBody.replace('## 2.', '## 1.') + stray, {}, 'pending'],
     [handoffBody + stray, { other: true }, 'requested'],
@@ -191,6 +209,31 @@ test('handoff: failed native edit or divergent readback never earns a verified r
   for (const key of ['denied', 'race']) {
     const res = await handoffCheck(t, handoffBody + stray, { [key]: true })
     assert.equal(res.edits.length, 1)
+    assert.equal(res.status, 'pending')
+  }
+})
+
+test('handoff: preserve lazy continuations, examples, joined text and mixed line endings', async t => {
+  for (const preceding of ['> 原始报错如下：\n', '| 错误原文 |\n|---|\n', '- 日志摘录\n', '日志原文：\n', '记录9', '混合\r\n']) {
+    const body = handoffBody + preceding + stray
+    const res = await handoffCheck(t, body)
+    assert.equal(res.content, body)
+    assert.equal(res.status, 'pending')
+    assert.equal(res.edits.length, 0)
+  }
+})
+
+test('handoff: changes to fixed instructions invalidate pending work regardless of case', async t => {
+  for (const command of ['PIN new', 'UnPin 1', 'RESET']) {
+    const res = await handoffCheck(t, handoffBody + stray, { command })
+    assert.equal(res.edits.length, 0)
+    assert.equal(res.receipt, undefined)
+  }
+})
+
+test('handoff: a late check cannot certify a later write or changed pins', async t => {
+  for (const options of [{ superseded: true }, { repinned: true }]) {
+    const res = await handoffCheck(t, handoffBody, options)
     assert.equal(res.status, 'pending')
   }
 })

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { localAbsolute } from './card-host.js'
-import { PROBE_SOURCE } from './core.js'
+import { PROBE_SOURCE, parseGuardCommand } from './core.js'
 
 const MAX_BYTES = 64 * 1024
 const sections = ['任务来源', '目标与完成标准', '进度盘点', '关键决策', '涉及文件', '已知坑', '当前卡点', '下一步', '约束', '复跑命令']
@@ -39,12 +39,20 @@ export function inspectHandoff(text, pins) {
   const body = prose.join('\n')
   if (fence || section !== sections.length || !filled || !body.includes('用途') ||
       !body.includes('当前最重要的事实') || pins.some(pin => !body.includes(pin))) return 'pending'
-  const last = text.trimEnd().split('\n').at(-1)
+  const lines = text.trimEnd().split('\n')
+  const last = lines.pop()
   if (/^\}(?:oops|sorry)[,.! ]+(?:i )?(?:need (?:to )?fix|let me fix)(?: (?:it|this|that))?[.!]?$/iu.test(last)) {
-    if (text.indexOf(last) !== text.lastIndexOf(last) || text.includes('<!--') || /<(?:pre|code)\b/iu.test(text)) return 'pending'
+    // A lazy continuation can still be part of the preceding quote, list or
+    // table without an explicit prefix of its own. Require plain prose.
+    if (text.indexOf(last) !== text.lastIndexOf(last) || /<!--|<(?:pre|code|blockquote|table)\b/iu.test(text) ||
+        !lines.at(-1)?.trim() || /[:：]\s*$/u.test(lines.at(-1))) return 'pending'
+    for (let i = lines.length - 1; i >= 0 && lines[i].trim(); i--) {
+      if (/^\s*(?:>|[-*+]\s|\d+[.)]\s)|\||^ {4}|^\t/u.test(lines[i])) return 'pending'
+    }
     return 'repair'
   }
-  return /^\s*\}?(?:oops|sorry)\b/iu.test(last) ? 'pending' : 'verified'
+  if (!last.trimStart().startsWith('>') && /(?:^\s*|\})(?:oops|sorry)\b/iu.test(last)) return 'pending'
+  return 'verified'
 }
 
 async function readBack(fs, observation, path, expected, signal) {
@@ -56,8 +64,7 @@ async function readBack(fs, observation, path, expected, signal) {
   }
   if (!await matches()) return false
   const bytes = await fs.readBytes(target, signal, MAX_BYTES)
-  const actual = new TextDecoder('utf8', { fatal: true }).decode(bytes).replaceAll('\r\n', '\n')
-  return actual === expected && await matches()
+  return Buffer.from(bytes).equals(Buffer.from(expected)) && await matches()
 }
 
 async function checkWrite(ctx, job, exec, result, edits) {
@@ -69,7 +76,9 @@ async function checkWrite(ctx, job, exec, result, edits) {
       typeof exec.arguments.content !== 'string' || Buffer.byteLength(exec.arguments.content) > MAX_BYTES ||
       exec.arguments.content.replaceAll('\r\n', '\n') !== value.after) return 'pending'
   const fs = ctx.get('fs', false)
-  if (!await readBack(fs, original, path, value.after, signal)) return 'pending'
+  const raw = exec.arguments.content
+  if (Buffer.from(raw).toString('utf8') !== raw) return 'pending'
+  if (!await readBack(fs, original, path, raw, signal)) return 'pending'
   const status = inspectHandoff(value.after, pins)
   if (status !== 'repair') return status
 
@@ -79,6 +88,11 @@ async function checkWrite(ctx, job, exec, result, edits) {
   if (!tools || !toolSet?.view(agent).has('edit') || exec.parent !== undefined) return 'pending'
   if (signal.aborted || job.cancelled) return 'pending'
   const text = value.after
+  const crlf = raw.includes('\r\n')
+  // The native editor decodes away a BOM and infers line endings from its
+  // first 4096 characters. Reject cases where it could alter unrelated bytes.
+  if (raw.startsWith('\uFEFF') || (crlf && !raw.slice(0, 4096).includes('\r\n'))) return 'pending'
+  if (raw.includes('\r') && (!crlf || raw !== text.replaceAll('\n', '\r\n') || text.includes('\r'))) return 'pending'
   const start = text.lastIndexOf('\n', text.trimEnd().length - 1) + 1
   const clean = text.slice(0, start)
   if (inspectHandoff(clean, pins) !== 'verified') return 'pending'
@@ -97,7 +111,7 @@ async function checkWrite(ctx, job, exec, result, edits) {
   const edit = row?.result
   if (!job.guarded || row?.callId !== job.editId || edit?.isError !== false || edit.value?.path !== path ||
       edit.value.before !== text || edit.value.after !== clean || !job.revision ||
-      !await readBack(fs, job.revision, path, clean, signal)) return 'pending'
+      !await readBack(fs, job.revision, path, crlf ? clean.replaceAll('\n', '\r\n') : clean, signal)) return 'pending'
   return 'repaired'
 }
 
@@ -133,7 +147,7 @@ export function installHandoffCheck(ctx) {
         event.data.source?.kind === PROBE_SOURCE && event.data.source.guardDraft === session.id) job.active = true
     else if ((job.active && event.type === 'turn/end') ||
         (event.type === 'command/run' && event.data?.name === 'guard' &&
-          /^(pin|unpin|reset)\b/u.test(event.data.args?.trim?.() ?? '')) ||
+          ['pin', 'unpin', 'reset'].includes(parseGuardCommand(event.data.args).verb)) ||
         (event.type === 'user/message' && event.data?.source?.kind === 'user')) cancel(session)
   }
   ctx.on('fs/observed', (target, observation, actor) => {
@@ -161,7 +175,7 @@ export function installHandoffCheck(ctx) {
     const receipt = {
       role: 'user', id: randomUUID(),
       source: { kind: PROBE_SOURCE, form: 'notice', summary: '交接单核验',
-        guardHandoff: { id: job.id, session: exec.agent.session.id, status } },
+        guardHandoff: { id: job.id, session: exec.agent.session.id, callId: exec.callId, status } },
       content: [{ type: 'text', text: labels[status] + ' 回复时说明此结果。不要再次写入或另建文件。' }],
     }
     return { ...decision, additionalContexts: [...decision.additionalContexts ?? [], receipt] }

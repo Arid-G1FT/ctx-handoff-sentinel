@@ -565,8 +565,9 @@ export function apply(ctx, config) {
     try {
       const message = createInboxMessage({
         content: [{ type: 'text', text: buildHandoffInstruction(state, { draftPath }) }],
-        source: { kind: PROBE_SOURCE, form: 'notice', summary: '交接单请求', guardDraft: session.id },
+        source: { kind: PROBE_SOURCE, form: 'notice', summary: '交接单请求', guardDraft: session.id, guardDraftPath: draftPath },
       })
+      if (durableInbox(agent)) message.source.guardDraftSeq = session.seq
       if (isOwner() && isMainSession(session) && !guestTurns.has(session)) {
         handoffCheck.track(agent, message, draftPath, state.pins)
       }

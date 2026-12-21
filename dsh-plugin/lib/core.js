@@ -170,6 +170,12 @@ function expireAudit(state) {
   return patch
 }
 
+function requestHandoffCheck(state, message, time) {
+  const path = normalizePath(state.cwd, message.source.guardDraftPath)
+  if (!path) return state
+  return touch(state, { handoff: { id: message.id, status: 'requested', path, callId: null } }, time)
+}
+
 function foldNotice(state, source, event, time) {
   const machine = source[REPORT_FIELD]
   if (typeof machine !== 'string' || !machine.trim()) return state
@@ -305,7 +311,14 @@ export function applyGuardEvent(state, event) {
       if (message.isError === true || data.error !== undefined) {
         return touch(state, { pendingWrites }, time)
       }
+      // Multiple writes may settle before the host publishes the first
+      // receipt. Never certify an intervening edit with an earlier result.
+      let handoff = state.handoff
+      if (handoff && relative(handoff.path, pending.abs) === '') {
+        handoff = handoff.callId === null ? { ...handoff, callId } : { ...handoff, status: 'pending' }
+      }
       return touch(state, {
+        handoff,
         pendingWrites,
         files: mergeFileRecord(state.files, pending, time),
       }, time)
@@ -319,12 +332,18 @@ export function applyGuardEvent(state, event) {
           !Number.isSafeInteger(event.seq) || event.seq < state.inheritedEventCount) return state
       const row = data.inserted[0]
       const source = row?.source
+      if (row?.role === 'user' && source?.kind === PROBE_SOURCE && source.form === 'notice' &&
+          source.principal === undefined && state.sessionId && source.guardDraft === state.sessionId &&
+          source.guardDraftSeq === event.seq && typeof row.id === 'string' && row.id) {
+        return requestHandoffCheck(state, row, time)
+      }
       const check = source?.guardHandoff
       if (row?.role === 'user' && source?.kind === PROBE_SOURCE && source.form === 'notice' &&
           source.principal === undefined && check?.session === state.sessionId && state.handoff &&
           state.handoff.id === check.id && state.handoff.status === 'requested' &&
+          state.handoff.callId && state.handoff.callId === check.callId &&
           ['pending', 'verified', 'repaired'].includes(check.status)) {
-        return touch(state, { handoff: { id: check.id, status: check.status } }, time)
+        return touch(state, { handoff: { ...state.handoff, status: check.status } }, time)
       }
       if (row?.role !== 'user' || source?.kind !== PROBE_SOURCE || source.form !== 'notice' ||
           source.principal !== undefined || !state.sessionId || source.guardInbox?.session !== state.sessionId ||
@@ -336,7 +355,8 @@ export function applyGuardEvent(state, event) {
       const sourceKind = isObject(data.source) ? stringOr(data.source.kind) : ''
       if (sourceKind === PROBE_SOURCE && data.source.guardDraft === state.sessionId && state.sessionId &&
           data.source.principal === undefined && typeof data.id === 'string' && data.id && event.seq >= state.inheritedEventCount) {
-        return touch(state, { handoff: { id: data.id, status: 'requested' } }, time)
+        if (data.source.guardDraftSeq !== undefined) return state
+        return requestHandoffCheck(state, data, time)
       }
       if (sourceKind === 'user' && (data.source.principal !== undefined || !resumesTask(textOfContent(data.content)))) {
         state = touch(state, expireAudit(state), time)
@@ -440,6 +460,9 @@ export function applyGuardEvent(state, event) {
 function applyGuardCommand(state, args, resultText, time, seq, pendingCommands) {
   const command = parseGuardCommand(args)
   let patch = { pendingCommands }
+  if (state.handoff && ['pin', 'unpin', 'reset'].includes(command.verb)) {
+    patch.handoff = { ...state.handoff, status: 'pending' }
+  }
   if (['pin', 'unpin', 'verdict', 'reset'].includes(command.verb)) {
     patch = { ...patch, ...expireAudit(state) }
   }
@@ -1102,7 +1125,7 @@ export function buildView(state) {
     },
     effective,
     headline: headlineFor(state, effective),
-    handoff: state.handoff,
+    handoff: state.handoff ? { id: state.handoff.id, status: state.handoff.status } : null,
     advice: adviceText(state, effective),
     report: report === null
       ? null
