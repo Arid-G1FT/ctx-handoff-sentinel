@@ -171,7 +171,7 @@ function semanticPlan(text, job, result, prose) {
   const pending = detail => ({ status: 'pending', detail })
   if (result.detail) return pending(result.detail)
   const { missing, unrelated } = result
-  const changed = users.some(t => inactive.test(t) || /撤|纠正|改为|例外|取消|允许|批准|不再|取代|失效|instead|allow|replace/iu.test(t))
+  const changed = users.some(t => inactive.test(t) || /翻译|转述|示例|举例|假设|引用|引文|复述|撤|纠正|改为|例外|取消|允许|批准|不再|取代|失效|translate|quote|example|instead|allow|replace/iu.test(t))
   if (missing.length && changed) {
     return pending('conflict')
   }

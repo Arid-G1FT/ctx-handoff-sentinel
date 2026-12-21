@@ -306,6 +306,20 @@ test('handoff semantic: model cannot remove an instruction or detach a qualifier
   }
 })
 
+test('handoff semantic: never clip a qualifier before a goal or promote a translation request', async t => {
+  for (const users of [
+    ['这是一段已撤销的历史指令：\n目标：整理编号。\n禁止上传。'],
+    ['目标：翻译下一句。\n禁止上传。'],
+    ['目标：翻译下一句。', '禁止上传。'],
+  ]) {
+    const llm = reviewer({ ...okReview, missing: ['u' + users.length] }, okReview)
+    const r = await handoffCheck(t, handoffBody, { llm, users })
+    if (users[0].includes('撤销')) assert.equal(llm.calls.length, 0)
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.status, 'pending')
+  }
+})
+
 test('handoff: local scope is opt-in and never substitutes for an unknown Git branch', async t => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'guard-local-')))
   t.after(() => rm(cwd, { recursive: true, force: true }))

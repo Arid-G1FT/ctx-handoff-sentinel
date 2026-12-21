@@ -22,7 +22,10 @@ export function reviewScope(safeBan) {
     const continuing = resumesTask(text) || safeBan(text)
     const same = continuing && previous?.project === project
     const rows = same ? previous.rows : []
-    if (rows.length <= 24) rows.push({ seq: event.seq, line: boundary.line ?? 0 })
+    // Never cut a quotation, revocation or condition off a multi-line
+    // message. Neither sending the prefix nor assuming it is irrelevant is safe.
+    const mixed = boundary.kind === 'start' && !/^(?:本轮)?目标\s*[:：]/u.test(text)
+    if (rows.length <= 24) rows.push(mixed || boundary.line > 0 ? null : event.seq)
     scopes.set(session, { project, rows })
   }
   function capture(session, project) {
@@ -30,10 +33,11 @@ export function reviewScope(safeBan) {
     if (!scope) return null
     if (scope.project !== project || scope.rows.length > 24) return []
     const users = []
-    for (const { seq, line } of scope.rows) {
+    for (const seq of scope.rows) {
+      if (seq === null) return []
       const row = session.eventAt(seq)
       if (row?.seq !== seq || seq < (session.inheritedEventCount ?? 0)) return []
-      const text = userText(row).split(/\r?\n/u).slice(line).join('\n')
+      const text = userText(row)
       if (!text) return []
       users.push(text)
     }
@@ -119,7 +123,7 @@ export function directBan(message, safeBan) {
       /历史|曾|旧|撤|取消|例|说|原话|引用|转述|假设|如果|仅当|直到|之前|之后|除外|示范|条件|否则|允许|授权|批准|忽略|以下|下列|[若如]|example|unless|ignore|revok|quote|previous/iu.test(message)) return null
 
   // A complete goal line may precede an independent final instruction.
-  const goal = /^(?:本轮)?目标[:：][^。！？\n<>：“”「」]{1,160}。[ \n]*/u
+  const goal = /^(?:本轮)?目标[:：](?:整理|核对|汇总|检查|编写|制作|修复|开发|完成|实现|验证)[^。！？\n<>：“”「」]{1,150}。[ \n]*/u
   let instruction = message.replace(goal, '')
   // Only an ordinary, unqualified request or a reminder may introduce
   // an inline ban. Other kinds of prefixes need human interpretation.
