@@ -5,6 +5,10 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.17 · local candidate
+
+- Distinguish requests to inspect a condition and descriptions of previously used items from statements of authorization or completion. Keep attribution checks when an ordered request is restated as two clauses. Recognize closed introductions to the current task.
+
 ### DSH 0.4.16 · local candidate
 
 - Compare independent statements with the current user's message. The reviewer may select multiple source references for a single guarded correction. Keep equivalent paraphrases, protect ambiguous or qualified text and recheck the saved document without offering another edit.

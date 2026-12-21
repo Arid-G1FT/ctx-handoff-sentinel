@@ -136,6 +136,14 @@ function locate(key, lines) {
   return hits[0].i
 }
 
+// Only qualify signals in an owner's explicit request. Leave the original
+// wording intact for matching, both model calls and the replacement.
+function requestSignals(text) {
+  if (!/^请[\p{Script=Han}]{4,100}。$/u.test(text)) return text
+  return text.replace(/已(?:经)?(?=\p{Script=Han}{1,4}过的\p{Script=Han}{2,12}。$)/u, '')
+    .replace(/^(请(?:在\p{Script=Han}{2,40}[前后])?)确认(?=\p{Script=Han}{2,20}。$)/u, '$1')
+}
+
 function independent(text) {
   return statement.test(text) && !assertion.test(text) && !privateOrAuthority(text) &&
     !scoped.test(text) && !otherSource.test(text) && !/(?:仅当|若|否则|除非|^随后|此外|上述|前述|以上|后者|前者|后一条|前一条|其余|这条|前提|取决于)/u.test(text)
@@ -151,8 +159,14 @@ function comparable(source, target) {
   const sequence = /再|(?<!午)[前后](?![端台排缀])|然后|才|等|结束|开始|完成/u
   if (sequence.test(target) && !sequence.test(source)) return false
   const parts = target.split(/[，,、]/u)
-  if (parts.length > source.split(/[，,、]/u).length &&
-      !(parts.length === 2 && /[前后]$/u.test(parts[0]) && sequence.test(source))) return false
+  if (parts.length > source.split(/[，,、]/u).length) {
+    if (parts.length !== 2 || !sequence.test(source)) return false
+    // A single before/after instruction can be restated as two ordered
+    // clauses. Keep evidence for both, including the first action.
+    const first = /先(\p{Script=Han})/u.exec(parts[0])
+    if (!/[前后]$/u.test(parts[0]) && !(first && source.includes(first[1]) &&
+        /[前后]/u.test(source) && /再/u.test(parts[1]))) return false
+  }
   if (parts.length === 1) return true
   // Each clause needs its own textual support. A shared connective or
   // event boundary alone cannot account for an extra action. Normalize
@@ -170,7 +184,7 @@ function aligned(source, target) {
   if (!independent(target) || protectedText.test(target) || ids(source) !== ids(target)) return false
   if (protectedContext.test(target)) return false
   if (/^只有[^，。]{2,32}，才可以?/u.test(source) && source.endsWith(target)) return true
-  if (protectedContext.test(source)) return false
+  if (protectedContext.test(requestSignals(source))) return false
   const clauses = text => text.slice(0, -1).split(/[。；;]/u)
   const a = clauses(source)
   const b = clauses(target)
@@ -183,11 +197,14 @@ export function alignments(users, draft, prose, { compact, clearSource }) {
   const text = owner.replace(goal, '')
   if (!plainGoal(owner, text)) return
   const source = text.split('\n').map(line => line.replace(listItem, ''))
-  if (source.length > 8 || !source.every(independent)) return
+  if (source.length > 8 || !source.every(line => independent(requestSignals(line)))) return
   const lines = draft.split('\n')
   if (/^\s*(?:\x60{3,}|~{3,}|>)/mu.test(draft)) return
   const context = draft.normalize('NFKC').replace(/[\x60*_~\p{Cf}]/gu, '')
-  if (scoped.test(context) || qualified.test(context) || otherSource.test(context)) return
+  // A closed heading introducing the live task is not an example or
+  // withdrawal. Keep all other context, including any trailing condition.
+  const live = context.replace(/^(?:当前最重要的事实:)?以下(?:是|为|记录|列出)(?:本轮|本次|当前)(?:任务)?(?:要求|事项|指示)。\r?$/gmu, '')
+  if (scoped.test(live) || qualified.test(context) || otherSource.test(live)) return
   const keys = lines.map(compact)
   const targets = new Map()
   for (const [row, value] of source.entries()) {
