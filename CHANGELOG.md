@@ -5,6 +5,10 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.15 · local candidate
+
+- Restore uniquely located handoff discrepancies from the current owner's words after a separate model check. Preserve time, conditions, scope and withdrawals. Never generate replacement text from the reviewer or infer that an action was authorized or completed. Retain one guarded edit and a fresh readback review.
+
 ### DSH 0.4.14 · local candidate
 
 - Separate fidelity to user instructions from permission to act. Flag changed conditions and unsupported claims of approval or completion. Pass matching line IDs alongside the existing review input and retain the original text on a discrepancy. Handoff receipts grant no authority.
