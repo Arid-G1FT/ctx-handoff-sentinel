@@ -425,6 +425,32 @@ test('panel reports 64 native write receipts and five summary rows as coverage',
   assert.doesNotMatch(result.text, /原件丢失|建议由用户判断是否交接/)
 })
 
+test('pin receipts count unique items and never silently evict, truncate or unpin by prefix', async t => {
+  const h = harness(await project(t))
+  t.after(h.close)
+  await h.session.append('command/run', { name: 'guard', commandId: 'interrupted', source: { kind: 'user' }, args: 'pin OLD' })
+  const pin = n => h.execute('pin 禁止发布 DEMO' + n)
+  await pin(1)
+  assert.match((await pin(1)).text, /第 1 条/)
+  await pin(2)
+  assert.match((await pin(1)).text, /第 2 条/)
+  assert.deepEqual(h.state.pins.map(p => p.text), ['禁止发布 DEMO2', '禁止发布 DEMO1'])
+  for (let i = 3; i <= 20; i++) assert.equal((await pin(i)).kind, 'success')
+  const before = structuredClone(h.state.pins)
+  assert.equal((await pin(21)).kind, 'error')
+  for (const key of ['1x', '1.5', '+1', '1 all', '0', '21', '']) {
+    assert.equal((await h.execute('unpin ' + key)).kind, 'error', key)
+  }
+  assert.deepEqual(h.state.pins, before)
+  assert.match((await pin(1)).text, /第 20 条/)
+  assert.equal(h.state.pins.at(-1).text, '禁止发布 DEMO1')
+  assert.equal((await h.execute('unpin 20')).kind, 'success')
+  assert.equal((await h.execute('pin ' + 'x'.repeat(1001))).kind, 'error')
+  assert.equal(h.state.pins.length, 19)
+  assert.equal((await h.execute('pin ' + 'x'.repeat(1000))).kind, 'success')
+  assert.equal(h.state.pins.at(-1).text.length, 1000)
+})
+
 test('handoff: changing tasks excludes old pinned statements from the prompt', async t => {
   const h = harness(await project(t))
   t.after(h.close)

@@ -31,6 +31,8 @@ import {
   REPORT_FIELD,
   resumesTask,
   STATE_VERSION,
+  MAX_PINS,
+  MAX_PIN_LENGTH,
   adviceFor,
   applyGuardEvent,
   assessReport,
@@ -871,7 +873,9 @@ export function apply(ctx, config) {
     }
     if (type === 'command/done') {
       const pending = pinReceipts.get(session)
-      if (pending?.delete(event.data?.commandId) && event.data.kind === 'success') {
+      const finished = pending && pending.command === event.data?.commandId
+      if (finished) pinReceipts.delete(session)
+      if (finished && pending.verb === 'pin' && event.data.kind === 'success') {
         const pins = approvedPins.get(session) ?? new Set()
         pins.add(event.seq)
         approvedPins.set(session, pins)
@@ -1112,28 +1116,35 @@ export function apply(ctx, config) {
         }
       }
 
-      if (command.verb === 'pin') {
+      if (command.verb === 'pin' || command.verb === 'unpin') {
+        const source = ownerCommand(agent, invocation, false)
+        if (!isOwner() || (source === null && typeof session.eventAt === 'function')) {
+          return failure('固定或删除约束需要可核实的当前会话所有者命令。')
+        }
+        // Only live changes may contend here. An interrupted historical
+        // command can survive in the projection without a completion event.
+        if (source !== null && (pinReceipts.has(session) ||
+            !state.pendingCommands.some(row => row.commandId === source.command && row.seq === source.seq))) {
+          return failure('固定约束列表尚未同步，请稍后核对。')
+        }
+        const accept = text => {
+          if (source !== null) pinReceipts.set(session, { command: source.command, verb: command.verb })
+          return success(text)
+        }
+        if (command.verb === 'unpin') {
+          if (command.text === 'all') return accept('已清空固定约束。')
+          if (!/^[1-9][0-9]*$/u.test(command.text) || Number(command.text) > state.pins.length) {
+            return failure('请输入现有固定约束的完整序号，未删除任何条目。')
+          }
+          return accept(`已请求删除固定约束 #${command.text}。`)
+        }
         const text = command.text.trim()
         if (text.length === 0) return { kind: 'error', text: '用法：`/guard pin <约束正文>`' }
-        const source = ownerCommand(agent, invocation, false)
-        if (!isOwner() || (source === null && typeof session.eventAt === 'function')) return failure('固定约束需要可核实的当前会话所有者命令。')
-        if (source !== null) {
-          const pending = pinReceipts.get(session) ?? new Set()
-          pending.add(source.command)
-          pinReceipts.set(session, pending)
-        }
-        return {
-          kind: 'success',
-          text: `已记录第 ${state.pins.length + 1} 条固定约束：\n> ${text}\n\n它会在下一次行为自检和交接单里作为核对基准。`,
-        }
-      }
-
-      if (command.verb === 'unpin') {
-        if (!isOwner() || (typeof session.eventAt === 'function' && ownerCommand(agent, invocation, false) === null)) {
-          return failure('删除固定约束需要可核实的当前会话所有者命令。')
-        }
-        if (command.text === 'all') return { kind: 'success', text: '已清空固定约束。' }
-        return { kind: 'success', text: `已请求删除固定约束 #${command.text || '?'}。` }
+        if (text.length > MAX_PIN_LENGTH) return failure(`单条固定约束超过 ${MAX_PIN_LENGTH} 个 UTF-16 单元，未记录。`)
+        const duplicate = state.pins.some(pin => pin.text === text)
+        const position = state.pins.length + (duplicate ? 0 : 1)
+        if (position > MAX_PINS) return failure(`固定约束已满 ${MAX_PINS} 条，未替换旧条目。请先核对仍然有效的约束。`)
+        return accept(`已记录第 ${position} 条固定约束：\n> ${text}\n\n重复固定会移至末尾。交接时另核对来源与适用范围。`)
       }
 
       if (command.verb === 'reset') {

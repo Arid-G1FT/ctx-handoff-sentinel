@@ -1,6 +1,6 @@
 # DSH Context Guard（上下文交接哨兵）
 
-[0.4.5 公测候选使用说明](../docs/ctx-guard-beta.md) · 只安装本插件即可。用 `/guard panel` 查看当前任务和待核验步骤。
+[0.4.6 公测候选使用说明](../docs/ctx-guard-beta.md) · 只安装本插件即可。用 `/guard panel` 查看当前任务和待核验步骤。
 
 | 结果 | 判定 | 动作 |
 | --- | --- | --- |
@@ -84,6 +84,8 @@ dsh plugin --profile desktop add link:/path/to/ctx-handoff-sentinel/dsh-plugin
 | `/guard handoff` | 请求模型写交接单。用 `/guard status` 核对最近一次回执 |
 | `/guard show` | 恢复被 `×` 隐藏的哨兵条（后台自检从未停止） |
 | `/guard reset` | 清空当前自检/判定/压缩记录；保留固定约束和文件记录 |
+
+固定约束最多 20 条，每条最多 1000 个 UTF-16 单元。超限时保留旧列表并报错。重复固定同一条会移到末尾，回执显示最新序号。删除时请用完整的当前序号。
 
 ### 典型流程
 
