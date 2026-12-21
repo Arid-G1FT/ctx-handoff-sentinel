@@ -1,9 +1,10 @@
 import { containsCredential, privateOrAuthority, taskBoundary, userText } from './session-card.js'
+import { resumesTask } from './core.js'
 import { projectScope } from './project-scope.js'
 
 // Live owner messages only. Remember positions, never search an old transcript
 // to reconstruct an absent boundary. An unrecognised request starts afresh.
-export function reviewScope() {
+export function reviewScope(safeBan) {
   const scopes = new WeakMap()
   function observe(session, event) {
     if (event.type !== 'user/message' || event.data?.source?.kind !== 'user') return
@@ -18,7 +19,7 @@ export function reviewScope() {
     const project = projectScope(session, { localDirectory: true })
     if (!project) return
     const boundary = taskBoundary(text)
-    const continuing = boundary.kind === 'same' || /^(?:撤销|撤回|取消)刚才[^。！？\n]*[。！]?$/u.test(text)
+    const continuing = resumesTask(text) || safeBan(text)
     const same = continuing && previous?.project === project
     const rows = same ? previous.rows : []
     if (rows.length <= 24) rows.push({ seq: event.seq, line: boundary.line ?? 0 })
@@ -110,25 +111,31 @@ export async function reviewDraft(ctx, job, draft, signal) {
   }
 }
 
-// No generated prose can reach the native edit. Only admit a single,
-// literal, unconditional closing instruction from each named message.
+// A source ID names a whole message. Never cut a condition or a target
+// off a sentence just because its last clause looks like a prohibition.
 export function directBan(message, safeBan) {
-  const match = /(?:^|[，,。！!\n])\s*([^，,。！!\n]+[。！!]?)$/u.exec(message)
-  if (!match || privateOrAuthority(message) ||
-      /[?？“”「」"'<>：:]/u.test(message.replace(/^(?:本轮)?目标[:：]/u, '')) ||
-      /历史|曾|以前|旧|他说|她说|称|说过|原话|提到|说的是|示意|样例|模仿|转发|示范|假如|假定|倘|一旦|仅当|直到|之前|之后|除外|什么|为何|是否|过去|举例|范例|示例|比如|假设|如果|只有|除非|条件|否则|撤|取消|无效|例外|暂时|引用|转述|改为|并非|不是|忽略|授权|允许|批准|以下|下列|[若如]|(?:example|if|unless|ignore|revok|quote|previous)/iu.test(message)) return null
-  const line = match[1].trim()
-  return safeBan(line) ? line : null
+  if (safeBan(message)) return message
+  if (privateOrAuthority(message) ||
+      /历史|曾|旧|撤|取消|例|说|原话|引用|转述|假设|如果|仅当|直到|之前|之后|除外|示范|条件|否则|允许|授权|批准|忽略|以下|下列|[若如]|example|unless|ignore|revok|quote|previous/iu.test(message)) return null
+
+  // A complete goal line may precede an independent final instruction.
+  const goal = /^(?:本轮)?目标[:：][^。！？\n<>：“”「」]{1,160}。[ \n]*/u
+  let instruction = message.replace(goal, '')
+  // Only an ordinary, unqualified request or a reminder may introduce
+  // an inline ban. Other kinds of prefixes need human interpretation.
+  instruction = instruction.replace(/^(?:请|帮我|请帮我)(?:整理|核对|检查|汇总|列出)[\p{Script=Han}]{0,30}(?:编号|清单|报告|资料|进度|文档|结果|记录)，/u, '')
+  instruction = instruction.replace(/^(?:另外)?(?:请记住|请注意|这次只在本机处理)，/u, '')
+  return safeBan(instruction) ? instruction : null
 }
 
-// Model classification alone never permits deletion. Admit only a short,
-// isolated personal aside, outside protected sections and Markdown.
+// A matched topic word is not evidence of small talk. Require a whole
+// descriptive sentence, never an imperative ("delete after lunch").
+const aside = /^(?:(?:今天|昨天|周末)?(?:的)?(?:天气|阳光|空气|风景|晚霞|咖啡|午餐|晚餐)(?:今天|昨天)?(?:真|很|非常|特别|格外)?(?:好|美|舒服|晴朗|温暖|好喝|好吃|不错|漂亮)|(?:我家|我家的|阳台上|窗台上|花园里)[\p{Script=Han}]{1,14}(?:开花了|花(?:今天|昨天)?开了|发芽了|长出了[一二两三四五六七八九十几]+(?:片|朵)(?:新叶|叶子|花)|睡着了)|(?:the |my )?(?:weather|sunshine|coffee|lunch|dinner|garden) (?:is|was) (?:really |very )?(?:nice|good|beautiful|lovely|delicious)(?: today)?)[。！!.]$/iu
+
 export function isolatedAside(lines, i, section, users) {
   const text = lines[i]
   if (![3, 4, 6].includes(section) || lines[i - 1] !== '' || lines[i + 1] !== '' ||
-      !/^[\p{Script=Han}a-zA-Z ，,]{5,96}[。！!.]$/u.test(text) ||
-      !/我家|开花|花.{0,4}开|下雨|晴朗|阳光|天气|午饭|晚饭|午餐|晚餐|咖啡|散步|小猫|小狗|\b(?:garden|lunch|weather|dinner|coffee|cat|dog)\b/iu.test(text) ||
-      /完成|结果|提交|更改|修改|发出|审|检查|样本|实测|截止|不|没|禁|勿|别|需|须|应|请|要|仅|只|待|已|未|将|可能|条件|如果|允许|授权|同意|决定|约束|例|测试|核|任务|项目|文件|数据|记录|变更|成功|失败|计划|步骤|证据|(?:not|never|should|must|need|allow|may|test|task|file|require|example)/iu.test(text)) return false
+      !aside.test(text) || /不许|禁|勿|别|需|须|应|请|要|仅|只|待|允许|授权|同意|决定|约束|例|测试|核|任务|项目|文件|数据|记录|变更|计划|步骤|证据|删除|发布|部署|移除|改|上传|提交|执行|备份|操作/u.test(text)) return false
   const context = [...users, ...lines.filter((_, j) => j !== i)].join('\n').toLowerCase()
   let tokens = 0
   for (const m of text.toLowerCase().matchAll(/(?=([\p{Script=Han}]{2}))|[a-z]{4,}/gu)) {

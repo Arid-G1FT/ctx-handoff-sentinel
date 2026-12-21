@@ -295,7 +295,7 @@ export function apply(ctx, config) {
     return null
   }
 
-  const review = reviewScope()
+  const review = reviewScope(safeBan)
   const observeTask = (session, event) => {
     review.observe(session, event)
     if (typeof session.eventAt !== 'function' || !Number.isSafeInteger(event.seq)) return

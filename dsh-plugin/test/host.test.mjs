@@ -140,19 +140,18 @@ async function handoffCheck(t, body, options = {}) {
   const users = (options.users ?? []).map((text, seq) => ({
     type: 'user/message', seq, data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] },
   }))
-  for (const user of users) {
-    h.session.seq = user.seq + 1
-    h.session.eventAt = seq => users[seq]
-    await h.feed(user)
+  const events = []
+  h.session.eventAt = seq => events[seq]
+  const commit = async event => {
+    const row = { ...event, seq: events.length }
+    h.session.seq = events.push(row)
+    await h.feed(row)
   }
-  run.seq = users.length
-  h.session.eventAt = seq => seq === run.seq ? run : users[seq]
-  h.session.seq = run.seq + 1
-  await h.feed(run)
+  for (const user of users) await commit(user)
+  await commit(run)
   const pinResult = await h.commands.get('guard').handler({ agent: h.agent, rawInput, commandId: 'pin' })
   assert.equal(pinResult.kind, 'success')
-  await h.feed({ type: 'command/done', seq: 1, data: { commandId: 'pin', ...pinResult } })
-  h.session.seq = run.seq + 2
+  await commit({ type: 'command/done', data: { commandId: 'pin', ...pinResult } })
   if (options.switchBranch) {
     await mkdir(join(cwd, '.git'))
     await writeFile(join(cwd, '.git', 'HEAD'), 'ref: refs/heads/new')
@@ -170,9 +169,9 @@ async function handoffCheck(t, body, options = {}) {
   const end = (body.slice(0, split).endsWith('\n') ? '' : eol) + marker + eol
   body = body.slice(0, split) + end + body.slice(split)
   emit('agent/inbox/claimed', { agent: h.agent, message, turn: 1 })
-  await h.feed({ type: 'user/message', seq: 1, data: message })
-  if (options.expired) await h.feed({ type: 'turn/end', seq: 2, data: { turn: 1 } })
-  if (options.command) await h.feed({ type: 'command/run', seq: 2, data: { name: 'guard', args: options.command } })
+  await commit({ type: 'user/message', data: message })
+  if (options.expired) await commit({ type: 'turn/end', data: { turn: 1 } })
+  if (options.command) await commit({ type: 'command/run', data: { name: 'guard', args: options.command } })
   target.targetKey = join(cwd, options.other ? 'other.md' : path)
   await mkdir(join(cwd, '.dsh-handoff'))
   await writeFile(target.targetKey, options.changed ? 'user content' : body)
@@ -181,22 +180,22 @@ async function handoffCheck(t, body, options = {}) {
     signal: new AbortController().signal, toolSet: { view: () => new Map([['edit', {}]]) } }
   const result = { isError: false, value: { operation: options.update ? 'update' : 'create',
     path: target.targetKey, before: null, after: body.replaceAll('\r\n', '\n') } }
-  const logWrite = async (seq, callId) => {
-    await h.feed({ type: 'tool/call', seq, data: { callId, name: 'write', arguments: JSON.stringify(exec.arguments) } })
-    await h.feed({ type: 'tool/result', seq: seq + 1, data: { message: { callId, isError: false } } })
+  const logWrite = async (callId) => {
+    await commit({ type: 'tool/call', data: { callId, name: 'write', arguments: JSON.stringify(exec.arguments) } })
+    await commit({ type: 'tool/result', data: { message: { callId, isError: false } } })
   }
   emit('fs/observed', target, { kind: 'present', version }, exec)
   if (options.stale) version = 'changed'
   const decision = await emit('tools/post-execute', exec, result, async () => ({ kind: 'accept' }))
   const receipt = decision?.additionalContexts?.[0]
   if (receipt) assert.deepEqual(JSON.parse(JSON.stringify(receipt)), receipt)
-  await logWrite(3, exec.callId)
-  if (options.superseded) await logWrite(5, 'w2')
+  await logWrite(exec.callId)
+  if (options.superseded) await logWrite('w2')
   if (options.repinned) {
-    await h.feed({ type: 'command/run', seq: 5, data: { name: 'guard', commandId: 'cmd', args: 'PIN later', source: { kind: 'user' } } })
-    await h.feed({ type: 'command/done', seq: 6, data: { commandId: 'cmd', kind: 'success' } })
+    await commit({ type: 'command/run', data: { name: 'guard', commandId: 'cmd', args: 'PIN later', source: { kind: 'user' } } })
+    await commit({ type: 'command/done', data: { commandId: 'cmd', kind: 'success' } })
   }
-  if (receipt) await h.feed({ type: 'agent/inbox/spliced', seq: 7, data: { target: 'next-step', inserted: [receipt] } })
+  if (receipt) await commit({ type: 'agent/inbox/spliced', data: { target: 'next-step', inserted: [receipt] } })
   const view = h.projection.definition.wire.view(h.state)
   const admit = async messages => (await emit('agent/pre-step', { agent: h.agent, signal: exec.signal },
     async () => ({ kind: 'accept', messages }))).messages
@@ -282,6 +281,28 @@ test('handoff semantic: unsafe claims, ambiguous scope, credentials and invalid 
     assert.equal(r.edits.length, 0)
     assert.equal(r.content, body)
     if (msg.includes('密码')) assert.equal(llm.calls.length, 0)
+  }
+})
+
+test('handoff semantic: new tasks never send the earlier instructions to the reviewer', async t => {
+  for (const change of ['不要再处理甲任务，换到新任务乙。', '撤销刚才的任务，改做另一个项目。']) {
+    const llm = reviewer(okReview)
+    await handoffCheck(t, handoffBody, { llm, users: ['目标：甲项目 PRIVATE', change] })
+    assert.equal(llm.calls.length, 1)
+    assert.doesNotMatch(JSON.stringify(llm.calls), /PRIVATE/)
+  }
+})
+
+test('handoff semantic: model cannot remove an instruction or detach a qualifier', async t => {
+  for (const text of ['午饭后删除备份。', '明天午餐后发布。', 'Delete backups after lunch.']) {
+    const r = await handoffCheck(t, withAside(text), { llm: reviewer(markAside(text)), users: [topic] })
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.status, 'pending')
+  }
+  for (const text of ['在验收完成前，禁止合并。', '在生产环境，禁止上传。', 'When the build fails, do not deploy.']) {
+    const r = await handoffCheck(t, handoffBody, { llm: reviewer({ ...okReview, missing: ['u1'] }), users: [text] })
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.status, 'pending')
   }
 })
 
