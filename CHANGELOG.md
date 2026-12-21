@@ -5,6 +5,10 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.7 · local candidate
+
+- Detect a drafting aside appended directly to the request marker. Preserve ambiguous same-line text and require the marker at the start of a line.
+
 ### DSH 0.4.6 · local candidate
 
 - Report the actual pin position after deduplication. Reject excess pins, oversized text and malformed removal indices before changing the list. Preserve historical event replay.
