@@ -79,36 +79,21 @@ function receipts(session, id) {
   return null
 }
 
-export function createRecovery(limit, inject) {
-  // A notice queued by agent.inject() has no log receipt until the next model step.
-  const queued = new WeakMap()
-  return {
-    deliver(session, agent, card, compaction) {
-      if (compaction === null || typeof agent?.inject !== 'function') return
-      const previous = queued.get(session) ?? new Map()
-      const pending = agent.inbox?.nextStep?.some((message) => message.source?.kind === RECOVERY_SOURCE &&
-        message.source.compactionId === compaction.id)
-      if (pending || previous.has(compaction.id) || receipts(session, compaction.id) !== null) return
-      if (card === null) {
-        previous.set(compaction.id, '任务或 Git 作用域待核验，有待手动查阅项。')
-        queued.set(session, previous)
-        return
-      }
-      const text = recoveryMessage(scopeGaps(session, card, compaction), limit)
-      previous.set(compaction.id, text === null ? '无待恢复项。' : text.split('\n').at(-1))
-      queued.set(session, previous)
-      try {
-        if (text !== null) inject(agent, compaction.id, text)
-      } catch (error) {
-        previous.delete(compaction.id)
-        throw error
-      }
-    },
-    status(session, compaction) {
-      if (compaction === null) return '尚无可核验的本机会话压缩。'
-      return receipts(session, compaction.id) ?? queued.get(session)?.get(compaction.id) ?? '等待首次自检结算。'
-    },
-  }
+// No recovery text in the durable inbox. Recompute at step admission, when
+// the next user input, live task, branch and any superseding audit are known.
+export function recoveryText(session, card, compaction, limit) {
+  if (receipts(session, compaction.id) !== null) return null
+  return recoveryMessage(scopeGaps(session, card, compaction), limit)
+}
+
+export function recoveryStatus(session, card, compaction, ready, limit) {
+  if (compaction === null) return '尚无可核验的本机会话压缩。'
+  if (card === null) return '任务或 Git 作用域待核验，有待手动查阅项。'
+  const committed = receipts(session, compaction.id)
+  if (committed !== null) return '已入会话 · ' + committed
+  if (!ready) return '等待首次自检结算。'
+  const text = recoveryMessage(scopeGaps(session, card, compaction), limit)
+  return text === null ? '无待恢复项。' : '待送 · ' + text.split('\n').at(-1)
 }
 
 function repeatedConflict(session, card, compaction) {
@@ -143,7 +128,12 @@ export function renderPanel(session, state, card, recoveryStatus) {
   }
   for (const missing of card?.requirements ?? []) rows.push(`- 步骤 ${missing.step} 待核验 · ${missing.text} [${missing.id}]`)
   if (card?.requirements.length > 0) rows.push('缺口只影响列出的步骤。其他步骤仍按当前授权和约束处理。')
-  const counts = state.report?.assessment?.counts
+  const assessment = state.report?.assessment
+  if (assessment && state.report.forCompactionSeq === (state.lastCompaction?.seq ?? null)) {
+    rows.push('最近会话自检 ' + assessment.level.toUpperCase() + ' · ' +
+      (assessment.reasons[0] ?? '仅供核对，不新增操作权限'))
+  }
+  const counts = assessment?.counts
   if (counts !== undefined) rows.push(`会话文件回执 · 写入 ${counts.actualFiles} · 报告 ${counts.reportedFiles} · 漏报 ${counts.missing}；仅表示报告覆盖。`)
   const conflicts = card === null ? [] : repeatedConflict(session, card, state.lastCompaction)
   if (conflicts.length > 0) rows.push(`纠正后连续两份自检回执仍重述旧内容：${conflicts.map((item) => `[${item.id}]`).join('、')}。建议由用户判断是否交接。`)

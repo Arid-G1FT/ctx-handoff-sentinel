@@ -5,6 +5,13 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.1 · local candidate
+
+- Adapt root identity and background activation to the DSH 0.2.2 host.
+- Check task scope at step admission. Delay fork audits until the compression is in the completed-turn prefix.
+- Separate missing evidence from forgotten constraints and check current task bans before accepting a green report.
+- Rebuild the session projection at version 9 for the updated assessment rules.
+
 ### Local beta candidates · Codex 0.2.0 and DSH 0.4.0
 
 - Native task cards, scoped lookup, compact summaries, recovery after initial assessment and explicit project notes.

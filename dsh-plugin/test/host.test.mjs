@@ -69,7 +69,7 @@ function createHarness(cwd, options = {}) {
   const feed = (event) => {
     projection.definition.apply = projection.definition.apply.bind(projection.definition)
     Object.assign(state, projection.definition.apply(state, event))
-    return Promise.all(eventHandlers.map((entry) => entry.handler(session, event)))
+    return Promise.all(eventHandlers.filter((entry) => entry.name === 'session/event').map((entry) => entry.handler(session, event)))
   }
   return { state, projection, commands, followups, injections, session, agent, ctx, feed, cleanups }
 }
@@ -469,6 +469,8 @@ test('background probe runs in a fork child and folds only the verdict', async (
   assert.equal(activations[0].provider, 'fork')
   assert.equal(activations[0].delivery, 'caller')
   assert.ok(activations[0].request.prompt[0].text.includes(PROBE_MARKER))
+  assert.equal(activations[0].parent, harness.agent)
+  assert.equal(activations[0].prompt, activations[0].request.prompt)
   assert.equal(harness.followups.length, 0, 'the probe must not be queued into the conversation')
   assert.equal(harness.injections.length, 1)
 

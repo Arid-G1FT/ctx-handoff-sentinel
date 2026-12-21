@@ -64,6 +64,15 @@ function report(overrides = {}) {
   }
 }
 
+test('an unchecked external rule is a gap, not evidence of forgetting a user instruction', () => {
+  const gap = assessReport(baseState(), report({ files: [], unknowns: ['未读取项目文件，无法确认是否有额外文件规则。'] }))
+  assert.equal(gap.level, 'yellow')
+  assert.doesNotMatch(gap.reasons.join(' '), /记不清/)
+  for (const text of ['记不清用户的约束', '约束已经忘记', 'cannot recall the user constraints']) {
+    assert.equal(assessReport(baseState(), report({ files: [], unknowns: [text] })).level, 'red')
+  }
+})
+
 test('compaction makes a probe due but does not decide a verdict', () => {
   const state = compact(baseState())
   assert.equal(state.compactions, 1)
@@ -282,7 +291,7 @@ test('view is stable for unchanged state', () => {
   const second = buildView(state)
   assert.notEqual(first, second) // buildView returns a fresh object; the plugin caches it by state
   assert.equal(first.headline, second.headline)
-  assert.equal(first.v, 8)
+  assert.equal(first.v, 9)
   assert.throws(() => stateSchema.parse({ ...state, v: 7 }), /unsupported/)
 })
 

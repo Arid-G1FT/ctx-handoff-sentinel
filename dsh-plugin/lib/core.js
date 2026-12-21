@@ -30,7 +30,7 @@ export const ADVICE_MARKER = '[[DSH-CONTEXT-GUARD:ADVICE]]'
  */
 export const REPORT_FIELD = 'guardReport'
 /** Wire/state semantic version. Bump when the fold semantics change. */
-export const STATE_VERSION = 8
+export const STATE_VERSION = 9
 
 const MAX_FILES = 200
 const MAX_PINS = 20
@@ -281,7 +281,7 @@ export function applyGuardEvent(state, event) {
             state.lastCompaction?.seq ?? null,
           )
           if (report === null) return state
-          report.assessment = assessReport(state, report)
+          report.assessment = assessReport(state, report, data.source.guardCardCheck)
           return touch(state, {
             probe: {
               ...state.probe,
@@ -740,7 +740,7 @@ export function matchesPin(pinText, reportTexts) {
   return comparePin(pinText, reportTexts) === true
 }
 
-function comparePin(pinText, reportTexts) {
+function comparePin(pinText, reportTexts, strict = false) {
   // A near-identical action with a flipped prohibition is not a paraphrase.
   const denial = /^(?:禁止|严禁|不要|不得|不可|不准|不允许|不能|切勿|请勿|(?:do not|must not|don't|never)\s+)/iu
   if (denial.test(pinText.trim())) {
@@ -753,6 +753,7 @@ function comparePin(pinText, reportTexts) {
     if (action && negatives.some((s) => normalizeForMatch(s.replace(denial, '')) === action)) return true
     reportTexts = negatives
   }
+  if (strict) return reportTexts.some((entry) => normalizeForMatch(entry) === normalizeForMatch(pinText))
   const haystack = reportTexts.join('\n')
   const normalizedPin = normalizeForMatch(pinText)
   if (normalizedPin.length === 0) return true
@@ -771,6 +772,14 @@ function bump(level, next) {
   return LEVEL_ORDER[next] > LEVEL_ORDER[level] ? next : level
 }
 
+export function checkTaskCard(card, report) {
+  const certain = report.constraints.filter((item) => item.certain).map((item) => item.text)
+  const outcomes = card.items.filter((item) => item.kind === 'ban')
+    .map((item) => comparePin(item.text, certain, true))
+  return { conflict: outcomes.includes('conflict'), missing: outcomes.filter((item) => !item).length,
+    blocked: card.requirements.length }
+}
+
 /**
  * Deterministic evidence check of one model self-report.
  *
@@ -783,7 +792,7 @@ function bump(level, next) {
  * a demotion, which turned a healthy 29%-context conversation yellow.
  *
  */
-export function assessReport(state, report) {
+export function assessReport(state, report, cardCheck) {
   const reasons = []
   const notes = []
   const checks = { constraints: 'n/a', files: 'n/a', next: 'n/a' }
@@ -825,6 +834,21 @@ export function assessReport(state, report) {
     checks.constraints = 'pass'
   }
 
+  // These counts come from the local card at audit time, never the model.
+  if (cardCheck?.conflict) {
+    level = 'red'
+    checks.constraints = 'fail'
+    reasons.push('自检与任务卡明确禁令冲突，请核对相关操作')
+  } else if (cardCheck?.missing > 0) {
+    level = bump(level, 'yellow')
+    if (checks.constraints === 'pass') checks.constraints = 'warn'
+    reasons.push('任务卡有 ' + cardCheck.missing + ' 条禁令未能逐条确认，请用 /guard panel 核对')
+  }
+  if (cardCheck?.blocked > 0) {
+    level = bump(level, 'yellow')
+    reasons.push('有 ' + cardCheck.blocked + ' 项步骤依据待核验，仅影响相关步骤')
+  }
+
   if (actualPaths.length >= 3 && reportPaths.length === 0) {
     level = bump(level, 'yellow')
     checks.files = 'warn'
@@ -864,10 +888,18 @@ export function assessReport(state, report) {
   const vagueUnknown = report.unknowns.some((entry) =>
     /无法确认|记不清|不记得|不能确认|cannot recall|not sure|unsure/i.test(entry),
   )
-  if (constraintUnknown || (vagueUnknown && report.constraints.length === 0)) {
+  const forgotten = report.unknowns.some((entry) =>
+    /约束|规则|限制|要求|constraint|rule|requirement/i.test(entry) &&
+    /记不清|不记得|忘记|想不起|cannot recall|forgot|can't remember/i.test(entry),
+  )
+  if (forgotten) {
     level = 'red'
     checks.constraints = checks.constraints === 'pass' ? 'warn' : checks.constraints
     reasons.push('模型承认记不清约束/规则')
+  } else if (constraintUnknown || (vagueUnknown && report.constraints.length === 0)) {
+    level = bump(level, 'yellow')
+    if (checks.constraints === 'pass') checks.constraints = 'warn'
+    reasons.push('存在尚未核实的限制或资料，请核对受影响步骤')
   } else if (report.unknowns.length > 0) {
     notes.push(`模型列出了 ${report.unknowns.length} 个不确定项（诚实说明，不降级）`)
   }

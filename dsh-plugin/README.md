@@ -1,6 +1,6 @@
 # DSH Context Guard（上下文交接哨兵）
 
-[0.4.0 公测候选使用说明](../docs/ctx-guard-beta.md) · 只安装本插件即可。用 `/guard panel` 查看当前任务和待核验步骤。
+[0.4.1 公测候选使用说明](../docs/ctx-guard-beta.md) · 只安装本插件即可。用 `/guard panel` 查看当前任务和待核验步骤。
 
 | 结果 | 判定 | 动作 |
 | --- | --- | --- |
@@ -16,12 +16,12 @@
 2. 让它列出本会话实际改过的文件和每处原因，并指出一处可抽检的位置；
 3. 让它说出下一步和可直接执行的验证命令。
 
-插件不会把答案提前喂给模型。它只负责在压缩后把这三问送进下一轮，然后拿模型的回答和会话日志里的真实证据做核对。
+自检题不附答案。DSH 0.2.2 的后台 fork 继承到上一次回合结束。若压缩晚于这一边界，先做本地差异核对，再在同任务继续时按需补回，等回合结束后才启动后台复核。此时结果衡量补回后的状态，无法证明模型在压缩时原样保留了材料。
 
 ## 工作方式
 
 ```
-成功的 compaction/end
+成功的 compaction/end（当前 fork 尚未包含该事件时等待回合结束）
         │
         ▼
 ┌──────────────────────────────────────┐
@@ -243,8 +243,9 @@ Host 侧的 projection 会以 `contextGuard` 键写入 `session_projcache`；可
 ## 测试
 
 ```sh
-node test/core.test.mjs      # 25 项：触发、报告解析、证据核对、后台判定折叠、交接提示词、dock epoch
-node test/host.test.mjs      # 9 项：host 接线、后台 fork 自检、check=status、压力/步数触发、判红询问交接、inject 守卫回归
+node test/beta.test.mjs      # 当前任务、项目记忆、补回、分支及用户隔离
+node test/core.test.mjs      # 触发、报告解析、证据核对、后台判定折叠、交接提示词、dock epoch
+node test/host.test.mjs      # host 接线、后台 fork 自检、check=status、压力/步数触发、判红询问交接、inject 守卫回归
 node test/client.test.mjs    # 1 项：client bundle 加载并注册输入框上方 Dock
 node test/scenario-report.mjs # 可读的效果回放
 ```

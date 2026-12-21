@@ -43,7 +43,10 @@ export function explicitCommand(session, { commandId, rawInput }) {
   return { session: session.id, command: commandId, seq: event.seq }
 }
 
+export const resumesTask = (text) => /^(?:继续|请继续|继续执行|继续推进|下一步|continue|proceed)[。.!！]?$/iu.test(text.trim())
+
 export function taskBoundary(text) {
+  if (resumesTask(text)) return { kind: 'same' }
   const lines = text.split(/\r?\n/u).map((entry) => entry.trim())
   const line = lines.findLastIndex((entry) => goalLine.test(entry))
   if (line >= 0) {
