@@ -313,6 +313,7 @@ test('handoff: preserve a complete text-only progress table when fixing adjacent
   const check = body => inspectHandoff(body + '让我重写。' + stray, [], marker)
   assert.deepEqual(check(clean), { status: 'repair', detail: 'tail', clean })
   for (const value of [table.slice(0, -8), table.replace('<td>', '<td hidden>'),
+    ...['&#32;', '&#x20;', '&nbsp;', '&Tab;', '&#32'].map(entity => table.replace('未核验', '允许发布' + entity + 'DEMO')),
     table.replace('未核验', table), table.replace('未核验', marker), table.replace('未核验', '<code>x</code>')]) {
     assert.equal(check(clean.replace(table, value)).status, 'pending')
   }

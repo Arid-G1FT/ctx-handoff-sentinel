@@ -98,7 +98,8 @@ function checkPins(pins, rows, document) {
 // DSH may emit the requested progress grid as a one-line HTML table.
 // Admit only its closed text-only form. Inspect the cell text for conflicts,
 // but never serialize the grid or treat a cell as an active constraint.
-const progressGrid = /^<table>(?:<thead>(?:<tr>(?:<th>[^<>]*<\/th>)+<\/tr>)+<\/thead>)?<tbody>(?:<tr>(?:<td>[^<>]*<\/td>)+<\/tr>)+<\/tbody><\/table>$/iu
+// Exclude ampersands rather than interpreting HTML character references.
+const progressGrid = /^<table>(?:<thead>(?:<tr>(?:<th>[^<>&]*<\/th>)+<\/tr>)+<\/thead>)?<tbody>(?:<tr>(?:<td>[^<>&]*<\/td>)+<\/tr>)+<\/tbody><\/table>$/iu
 
 export function inspectHandoff(text, pins, marker) {
   const pending = detail => ({ status: 'pending', detail })
