@@ -71,8 +71,14 @@ const inactive = /(?:(?<!没有|未)(?:撤销|撤回|取消|废止|废除|过期
 
 // Exact rows establish presence. A mention elsewhere, even in a quote, is
 // never a reason to reinsert a missing row over a possible correction.
-function authorityBlock(lines, text, source) {
+function authorityBlock(section, text, source, directBans) {
   const literal = text.replace(/。$/u, '')
+  // Other live restrictions get their own complete check. Ignore only
+  // their freestanding, literal rows while checking this one's framing.
+  const lines = section.filter(raw => {
+    const value = raw.replace(/^[-*+] +/u, '').replace(/。$/u, '')
+    return value === literal || !directBans.has(value)
+  })
   const occurrences = lines.flatMap((raw, i) => {
     const row = raw.replace(/^[-*+] +/u, '').replace(/。$/u, '')
     return row.endsWith(literal) ? [{ i, prefix: row.slice(0, -literal.length) }] : []
@@ -132,6 +138,7 @@ function clearSource(section, action) {
 
 function checkPins(pins, rows, document, originals) {
   const missing = []
+  const directBans = new Set(pins.filter(pin => pin.direct && safeBan(pin.text)).map(pin => pin.text.replace(/。$/u, '')))
   const active = new Set(rows.filter(r => r.active && !r.historical).map(r => r.text))
   const mentions = compact(document)
   if (pins.length && rows.some(row =>
@@ -159,7 +166,7 @@ function checkPins(pins, rows, document, originals) {
         return row.active && value === literal
       })
       const sections = new Set(matches.map(row => row.section))
-      if ((sections.has(1) && !authorityBlock(originals[1], text, direct)) || matches.some(row => row.historical) ||
+      if ((sections.has(1) && !authorityBlock(originals[1], text, direct, directBans)) || matches.some(row => row.historical) ||
           [...sections].some(i => !clearSource(originals[i], action))) return { detail: 'conflict' }
       if (matches.length) continue
     }

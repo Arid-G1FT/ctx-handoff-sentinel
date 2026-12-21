@@ -468,6 +468,23 @@ test('handoff semantic: excluded reading material does not turn an active rule i
   }
 })
 
+test('handoff semantic: verify adjacent live bans individually and never skip an unknown continuation', async t => {
+  const users = [topic, unpinned, '禁止提交 DEMO43']
+  for (const [neighbor, expected] of [
+    ['- 禁止提交 DEMO43', 'verified'],
+    ['\n禁止提交 DEMO43。', 'verified'],
+    ['- 禁止提交 DEMO43\n  仅限昨天。', 'pending'],
+    ['- 禁止提交 DEMO43\n- 禁止提交 DEMO43', 'pending'],
+    ['- 禁止提交 DEMO44', 'pending'],
+  ]) {
+    const body = handoffBody.replace('记录 1\n', '- ' + unpinned + '\n' + neighbor + '\n')
+    const r = await handoffCheck(t, body, { users, llm: reviewer(okReview) })
+    assert.equal(r.status, expected, neighbor)
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.content, body)
+  }
+})
+
 test('handoff: local scope is opt-in and never substitutes for an unknown Git branch', async t => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'guard-local-')))
   t.after(() => rm(cwd, { recursive: true, force: true }))
