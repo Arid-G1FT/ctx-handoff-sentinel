@@ -1,6 +1,6 @@
 # CTX Guard 本地公测候选
 
-Codex 0.2.0 和 DSH 0.4.6 各自内置上下文能力。选用对应宿主的一个插件即可，无需另装 Context Mode 或 DSH Conversation Memory。两端用原生实现，不包含这两个项目的代码、模型或服务。宿主、Git、Python 或 Node 的基础要求仍按各自安装说明执行。
+Codex 0.2.0 和 DSH 0.4.7 各自内置上下文能力。选用对应宿主的一个插件即可，无需另装 Context Mode 或 DSH Conversation Memory。两端用原生实现，不包含这两个项目的代码、模型或服务。宿主、Git、Python 或 Node 的基础要求仍按各自安装说明执行。
 
 ## 一分钟试用
 

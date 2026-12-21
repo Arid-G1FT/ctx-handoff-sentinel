@@ -87,10 +87,13 @@ function checkPins(pins, rows, document) {
 export function inspectHandoff(text, pins, marker) {
   const pending = detail => ({ status: 'pending', detail })
   const lines = text.split('\n')
-  const end = lines.indexOf(marker)
+  const end = lines.findIndex(line => line.startsWith(marker))
   if (!marker || end < 0 || text.split('ctx-guard-end:').length !== 2) return pending('boundary')
   const body = lines.slice(0, end)
-  const tail = lines.slice(end + 1).join('\n')
+  // A model can append an aside directly to the closing delimiter. Only
+  // strip up to three spaces on that same line, never a code indent.
+  const attached = lines[end].slice(marker.length).replace(/^ {1,3}(?! )/u, '')
+  const tail = (attached ? [attached, ...lines.slice(end + 1)] : lines.slice(end + 1)).join('\n')
   const spill = !!tail.trim()
   if (spill && !plainTail(tail)) return pending('extra')
   let fence = null
@@ -134,7 +137,8 @@ export function inspectHandoff(text, pins, marker) {
   if (detail) return pending(detail)
   if (!spill && !missing.length) return { status: 'verified' }
   body.splice(insert, 0, ...missing)
-  const clean = [...body, marker].join('\n') + (spill ? '\n' : text.slice(text.indexOf(marker) + marker.length))
+  const eol = end + 1 < lines.length ? '\n' : ''
+  const clean = [...body, marker].join('\n') + (spill ? eol : text.slice(text.indexOf(marker) + marker.length))
   return { status: 'repair', clean, detail: missing.length ? (spill ? 'both' : 'pins') : 'tail' }
 }
 

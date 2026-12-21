@@ -273,6 +273,25 @@ test('handoff: require an unambiguous boundary and visible, uncontested constrai
   }
 })
 
+test('handoff: a unique line-start marker also delimits same-line drafting residue', () => {
+  const marker = '<!-- ctx-guard-end:beef1234 -->'
+  const missing = handoffBody.replace('禁止发布 DEMO\n', '')
+  const check = text => inspectHandoff(text, [{ text: '禁止发布 DEMO', restore: true }], marker)
+  const clean = missing.replace('## 9. 约束\n', '## 9. 约束\n- 禁止发布 DEMO\n') + marker
+  for (const suffix of [stray, ' 等等，我需要重新写一下。', 'Let me fix this.\n', '抱歉，我来修正一下。\nLet me redo this.']) {
+    const result = check(missing + marker + suffix)
+    assert.equal(result.detail, 'both')
+    assert.equal(result.clean, clean + (suffix.includes('\n') ? '\n' : ''))
+    assert.equal(check(result.clean).status, 'verified')
+  }
+  for (const tail of ['仅限本地。', '今天的天气很好。', 'rm demo', '\x60code\x60', '    ' + stray]) {
+    assert.equal(check(missing + marker + tail).detail, 'extra')
+  }
+  for (const start of ['> ', '    ', '示例：', '~~~\n', marker + '\n']) {
+    assert.equal(check(missing + start + marker + stray).status, 'pending')
+  }
+})
+
 test('handoff: actual stray last line is repaired once and the written file rechecked', async (t) => {
   const res = await handoffCheck(t, handoffBody + stray + '\n')
   assert.equal(res.content, handoffBody)
