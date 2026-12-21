@@ -316,7 +316,7 @@ export function applyGuardEvent(state, event) {
       // receipt. Never certify an intervening edit with an earlier result.
       let handoff = state.handoff
       if (handoff && relative(handoff.path, pending.abs) === '') {
-        handoff = handoff.callId === null ? { ...handoff, callId } : { ...handoff, status: 'pending' }
+        handoff = handoff.callId === null ? { ...handoff, callId } : { ...handoff, status: 'pending', detail: null, review: undefined }
       }
       return touch(state, {
         handoff,
@@ -345,7 +345,9 @@ export function applyGuardEvent(state, event) {
           state.handoff.callId && state.handoff.callId === check.callId &&
           ['pending', 'verified', 'repaired'].includes(check.status)) {
         const detail = Object.hasOwn(handoffDetails, check.detail) ? check.detail : null
-        return touch(state, { handoff: { ...state.handoff, status: check.status, detail } }, time)
+        const handoff = { ...state.handoff, status: check.status, detail }
+        if (detail === 'recheck' && check.status === 'pending') handoff.review = reviewIssue(check.review)
+        return touch(state, { handoff }, time)
       }
       if (row?.role !== 'user' || source?.kind !== PROBE_SOURCE || source.form !== 'notice' ||
           source.principal !== undefined || !state.sessionId || source.guardInbox?.session !== state.sessionId ||
@@ -463,7 +465,7 @@ function applyGuardCommand(state, args, resultText, time, seq, pendingCommands) 
   const command = parseGuardCommand(args)
   let patch = { pendingCommands }
   if (state.handoff && ['pin', 'unpin', 'reset'].includes(command.verb)) {
-    patch.handoff = { ...state.handoff, status: 'pending' }
+    patch.handoff = { ...state.handoff, status: 'pending', detail: null, review: undefined }
   }
   if (['pin', 'unpin', 'verdict', 'reset'].includes(command.verb)) {
     patch = { ...patch, ...expireAudit(state) }
@@ -1269,7 +1271,29 @@ const handoffDetails = {
   extra: '疑似多写，原文已保留', conflict: '约束存在歧义或冲突', missing: '缺少可核实的约束原文',
 }
 
-export function handoffLabel({ status, detail }) {
+// Only bounded numeric locations and known reasons cross the event boundary.
+function reviewIssue(value) {
+  const reason = value?.reason
+  if (typeof reason !== 'string' || !['changed', 'unsupported', 'ambiguous', 'missing', 'unrelated', 'privacy',
+    'unavailable', 'route', 'timeout', 'limit', 'interrupted', 'provider', 'incomplete', 'format'].includes(reason)) return
+  const { source, line } = value
+  if (['changed', 'unsupported'].includes(reason) && Number.isInteger(source) && source > 0 && source <= 24 &&
+      Number.isInteger(line) && line > 0 && line <= 65536) return { reason, source, line }
+  return { reason }
+}
+
+function reviewLabel({ reason, source, line }) {
+  if (reason === 'changed' || reason === 'unsupported') {
+    const issue = reason === 'changed' ? '模型认为原意或条件可能有偏差' : '模型认为授权或完成状态可能缺少依据'
+    return issue + (line ? '，请对照用户消息 ' + source + ' 和文稿第 ' + line + ' 行' : '，未定位到具体行，请对照原话')
+  }
+  if (reason === 'missing') return '模型提示仍有遗漏，请对照本轮限制'
+  if (reason === 'unrelated') return '模型提示仍有无关段落，请核对文稿'
+  if (reason === 'ambiguous') return '模型无法确定原意或定位偏差，请对照原话'
+  return handoffDetails[reason]
+}
+
+export function handoffLabel({ status, detail, review }) {
   const scope = '本回执仅核对文稿，不授予执行权限。'
   if (status === 'verified') return detail === 'reviewed'
     ? '交接单已读回，模型对照本轮原话未发现明确偏差。' + scope
@@ -1282,6 +1306,8 @@ export function handoffLabel({ status, detail }) {
     return '交接单已自动' + action + '，重新读回核验通过。缺少本轮原话，未审语义。' + scope
   }
   if (status === 'pending') {
+    const issue = detail === 'recheck' && reviewIssue(review)
+    if (issue) return '交接单待核验，已编辑一次并逐字读回。' + reviewLabel(issue) + '。' + scope
     const reason = ['boundary', 'structure', 'extra', 'conflict', 'missing', 'scope', 'privacy', 'unavailable', 'route', 'timeout', 'limit', 'interrupted', 'provider', 'incomplete', 'format', 'ambiguous', 'changed', 'unsupported', 'recheck'].includes(detail)
       ? handoffDetails[detail] : '请检查文稿和写入版本'
     return '交接单待核验，' + reason + '。' + scope

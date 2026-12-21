@@ -81,6 +81,31 @@ const preservation = [
   '若问题仅为明确错写且可整行无损还原，fidelity 返回所有必须这样修正的 v 编号数组，如 {"fidelity":["v2"],"missing":[],"unrelated":[]}。能完整还原的前提不另报 missing。独立闲聊另列行号。等义改述不选。禁止给出改写正文。',
 ].join('\n')
 
+const readback = [
+  '这是一次编辑后对当前全文的只读复核。recheck 按修后行号列出逐字对应的用户消息 source 和原话行号 row（从 1 计，列表前缀除外）。它只证明文字相同。独立核对完整原话与全文，尤其检查另有段落推翻、限缩或扩大要求，或把引文、旧决定、被撤销的要求当成当前指令。',
+  '区分用户要求、一般进度和执行结果。仅当有明确相反的表述时才判改变原意。不同步骤的进度、描述局部成果或将来计划，本身不能证明要求的先后顺序、条件或范围被改写。真正冲突不得因存在原话而放行。',
+  '仅在这次复核中，若有明确偏差，fidelity 用三项数组 [类别,原话消息编号,有问题的正文行号]，例如 ["changed","u1","d12"]。类别只可为 changed 或 unsupported。定位冲突或无依据的断言所在行，不要只指向无误的原话。无法定位或含义不确定用 unclear。无偏差用 consistent。遗漏和无关段落仍按 missing 和 unrelated 规则填写。不要返回解释或修正建议。',
+].join('\n')
+
+// Rebuild provenance from the exact final text. Original row numbers in
+// candidate pairs may have shifted when an unrelated paragraph was removed.
+function readbackLinks({ users, draft }) {
+  const strip = line => line.replace(/^(?:[-+*]|\d{1,2}[.)、]) +/u, '')
+  const origins = new Map()
+  for (const [source, message] of Object.entries(users)) {
+    for (const [i, line] of message.split(/\r?\n/u).entries()) {
+      const key = strip(line)
+      if (key.trim()) origins.set(key, origins.has(key) ? null : { source, row: i + 1 })
+    }
+  }
+  const links = {}
+  for (const [id, text] of Object.entries(draft)) {
+    const origin = origins.get(strip(text))
+    if (origin) links[id] = origin
+  }
+  return links
+}
+
 async function ask(llm, options, current) {
   let text
   let finished = false
@@ -126,7 +151,7 @@ async function ask(llm, options, current) {
   return result
 }
 
-export async function reviewDraft(ctx, job, draft, signal, repair, pairs) {
+export async function reviewDraft(ctx, job, draft, signal, { repair, pairs, recheck } = {}) {
   const { users, route } = job
   if (!users.length || containsCredential(draft) || users.some(containsCredential) ||
       Buffer.byteLength(users.join('\n')) > 16384) return { detail: 'privacy' }
@@ -145,7 +170,8 @@ export async function reviewDraft(ctx, job, draft, signal, repair, pairs) {
   input.verbatim = Object.keys(input.draft).filter(id => lines.has(input.draft[id]))
   if (repair) input.repair = repair
   if (pairs) input.pairs = pairs
-  const extra = repair ? proposal : pairs?.v1 ? preservation : pairs ? alignment : ''
+  if (recheck) input.recheck = readbackLinks(input)
+  const extra = recheck ? readback : repair ? proposal : pairs?.v1 ? preservation : pairs ? alignment : ''
   const text = JSON.stringify(input)
   if (Buffer.byteLength(text) > 96 * 1024) return { detail: 'privacy' }
   const controller = new AbortController()
@@ -167,6 +193,13 @@ export async function reviewDraft(ctx, job, draft, signal, repair, pairs) {
     const valid = (ids, rows, max = 3) => Array.isArray(ids) && ids.length <= max && new Set(ids).size === ids.length &&
       ids.every(id => typeof id === 'string' && Object.hasOwn(rows, id))
     if (!result || !valid(result.missing, input.users) || !valid(result.unrelated, input.draft)) return { detail: 'format' }
+    if (recheck && Array.isArray(result.fidelity)) {
+      const [detail, source, line] = result.fidelity
+      if (result.fidelity.length !== 3 || !['changed', 'unsupported'].includes(detail) ||
+          !valid([source], input.users) || !valid([line], input.draft) ||
+          !input.users[source].trim() || !input.draft[line].trim()) return { detail: 'format' }
+      return { detail, source: Number(source.slice(1)), line: Number(line.slice(1)) }
+    }
     if (result.fidelity === 'restore') {
       return repair && !result.missing.length && !result.unrelated.length ? { restore: true } : { detail: 'format' }
     }
