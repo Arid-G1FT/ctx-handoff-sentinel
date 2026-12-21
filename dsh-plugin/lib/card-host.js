@@ -54,7 +54,8 @@ export async function readRecord(path, limit) {
     }
     if (size > limit) throw new Error('Task card file too large')
     const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, size)))
-    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid record')
+    return value
   } finally {
     await file.close()
   }

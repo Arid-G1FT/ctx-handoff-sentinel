@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -361,3 +361,31 @@ test('a foreign .git pointer cannot read or delete project memory', async (t) =>
   assert.equal((await b.execute('memory delete subject')).kind, 'error')
   assert.match((await a.execute('memory read subject')).text, /原项目事实/)
 })
+
+for (const scenario of ['foreign', 'null', '[]']) {
+  test('memory refuses to reuse or overwrite a store ' + scenario, async (t) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'guard-reuse-')))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const cwd = join(root, 'workspace')
+    const memoryDir = join(root, 'memory')
+    const init = async () => {
+      await mkdir(join(cwd, '.git'), { recursive: true })
+      await writeFile(join(cwd, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+    }
+    await init()
+    const h = harness(cwd, { memoryDir })
+    t.after(h.close)
+    assert.equal((await h.execute('memory save item DEMO-A')).kind, 'success')
+    const path = join(memoryDir, (await readdir(memoryDir))[0])
+    if (scenario === 'foreign') {
+      await rename(cwd, join(root, 'original'))
+      await init()
+      assert.doesNotMatch((await h.execute('memory read item')).text, /DEMO-A/)
+      assert.equal((await h.execute('memory delete item')).kind, 'error')
+    } else {
+      await writeFile(path, scenario)
+      assert.equal((await h.execute('memory save item DEMO-B')).kind, 'error')
+      assert.equal(await readFile(path, 'utf8'), scenario)
+    }
+  })
+}
