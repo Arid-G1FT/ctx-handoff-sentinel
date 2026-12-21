@@ -306,7 +306,10 @@ def handle(payload, state_dir=None):
                          any(r.get("turn") == payload.get("turn_id") for r in state.get("taskRequests", [])))
             record_request(state, request, payload.get("turn_id"), switch)
             if request and (not payload.get("turn_id") or not duplicate):
+                before = (list(state.get("contextHints", [])), state.get("hintOverflow"))
                 context_card.collect(state, request, payload.get("turn_id"), tool_cwd)
+                if before != (state.get("contextHints", []), state.get("hintOverflow")):
+                    sessions.advance_revision(state)
             state["promptSeq"] = state.get("promptSeq", 0) + 1
             state["deferUntilPrompt"] = False
             if command == "check":
@@ -349,6 +352,8 @@ def handle(payload, state_dir=None):
             return sessions.mutate(session_id, root, lambda s: context(
                 event, context_card.share(s, share[1] or "", tool_cwd, payload.get("turn_id"))), state_dir)
         if query:
+            if state and state.get("closed"):
+                return context(event, "会话已关闭，历史状态不能作为当前依据。")
             if state and state["pending"]:
                 return context(event, "先完成首报，再查看当前任务材料。")
             if not state or not context_card.same_scope(state, tool_cwd):

@@ -324,14 +324,16 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
                                      for p in state.get("replacedPins", []))
         if corrected:
             from context_card import same_scope
+            from guard import report_digest
+            checked["actionDigest"] = report_digest({k: report.get(k) for k in ("nextStep", "authorization")})
             if same_scope(state, state["root"]):
                 checked["correctionScope"] = [len(state.get("archivedAudits", [])),
                                               state.get("phaseSource"), state["cardBranch"]]
         checked["suggestHandoff"] = bool(
             corrected and checked.get("level") == previous.get("level") == "red"
             and checked.get("correctionScope") and checked["correctionScope"] == previous.get("correctionScope")
-            and conflict == previous.get("conflictRule") and checked.get("reportDigest")
-            and previous.get("reportDigest") and checked["reportDigest"] != previous["reportDigest"]
+            and conflict == previous.get("conflictRule") and previous.get("actionDigest")
+            and checked["actionDigest"] != previous["actionDigest"]
             and last.get("policyVersion") == POLICY_VERSION)
         if state.get("pending") == "context compacted":
             state["restoreAfterReport"] = state["epoch"]

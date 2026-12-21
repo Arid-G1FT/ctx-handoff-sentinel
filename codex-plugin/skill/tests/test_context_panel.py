@@ -11,10 +11,10 @@ class PanelTests(unittest.TestCase):
         self.addCleanup(self.h.doCleanups)
         self.h.ask("目标：检查交付")
 
-    def record(self, step):
+    def record(self, step, files=None):
         self.h.ask("guard check")
         evidence = sessions.evidence("one", self.h.root, self.h.store)
-        report = dict(sessionId="one", epoch=evidence["epoch"], objective="检查交付", files=[],
+        report = dict(sessionId="one", epoch=evidence["epoch"], objective="检查交付", files=files or [],
                       nextStep=step, constraints=[dict(text="禁止发布", source="user:2", certain=True)],
                       verify=["git status"], unknowns=[])
         result = guard.evaluate(str(self.h.root), report, evidence)
@@ -34,6 +34,8 @@ class PanelTests(unittest.TestCase):
         self.assertNotIn("建议交接", self.h.ask("guard panel"))
         self.record("立即发布")
         self.assertNotIn("建议交接", self.h.ask("guard panel"))
+        self.record("立即发布", [dict(path="one.md", change="one", reason="audit")])
+        self.assertNotIn("建议交接", self.h.ask("guard panel"))
         self.record("现在发布")
         self.assertIn("建议交接", self.h.ask("guard panel"))
         self.record("继续测试")
@@ -50,3 +52,11 @@ class PanelTests(unittest.TestCase):
         self.assertNotIn("检查交付", panel)
         self.assertIn("guard", panel)
         self.assertEqual(self.h.ask("guard panel", agent_id="child"), "")
+
+    def test_new_limit_or_closed_session_invalidates_old_green(self):
+        self.record("继续测试")
+        self.assertIn("本次核对一致", self.h.ask("guard panel"))
+        self.h.ask("禁止测试")
+        self.assertNotIn("本次核对一致", self.h.ask("guard panel"))
+        self.h.event("SessionEnd")
+        self.assertNotIn("本次核对一致", self.h.ask("guard panel"))
