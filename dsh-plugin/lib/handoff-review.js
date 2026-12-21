@@ -60,19 +60,22 @@ async function ask(llm, options) {
   let text
   let finished = false
   for await (const chunk of llm.stream(options)) {
-    if (options.signal.aborted || finished || chunk.type === 'error' || chunk.type === 'tool-call-delta') return null
+    if (chunk.type === 'usage') continue
+    if (options.signal.aborted || finished || chunk.type === 'error' || chunk.type === 'tool-call-delta') return { detail: 'incomplete' }
     if (chunk.type === 'block-end') {
       if (chunk.block.type === 'reasoning') continue
       if (chunk.block.type !== 'text' || text !== undefined) return null
       text = chunk.block.text
     }
     if (chunk.type === 'finish') {
-      if (chunk.reason?.kind !== 'stop') return null
+      if (chunk.reason?.kind !== 'stop') return { detail: 'incomplete' }
       finished = true
     }
   }
-  if (!finished || typeof text !== 'string' || text.length > 1024) return null
-  const result = JSON.parse(text)
+  if (!finished) return { detail: 'incomplete' }
+  if (typeof text !== 'string' || text.length > 1024) return null
+  let result
+  try { result = JSON.parse(text) } catch { return null }
   if (!result || Object.keys(result).sort().join() !== 'missing,uncertain,unrelated' ||
       typeof result.uncertain !== 'boolean') return null
   return result
@@ -84,7 +87,7 @@ export async function reviewDraft(ctx, job, draft, signal) {
       Buffer.byteLength(users.join('\n')) > 16384) return { detail: 'privacy' }
   const current = job.agent.model?.current?.()
   if (!route?.provider || !route.model || route.provider !== current?.provider || route.model !== current?.model ||
-      signal.aborted || job.cancelled || !job.current()) return { detail: 'unavailable' }
+      signal.aborted || job.cancelled || !job.current()) return { detail: 'route' }
   const input = { protocol: 'CTX_GUARD_SEMANTIC_V1', users: indexed(users, 'u'), draft: indexed(draft.split('\n'), 'd') }
   const text = JSON.stringify(input)
   if (Buffer.byteLength(text) > 96 * 1024) return { detail: 'privacy' }
@@ -101,9 +104,11 @@ export async function reviewDraft(ctx, job, draft, signal) {
       }),
       new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true })),
     ])
+    if (controller.signal.aborted) return { detail: 'timeout' }
+    if (result?.detail === 'incomplete') return result
     const valid = (ids, rows) => Array.isArray(ids) && ids.length <= 3 && new Set(ids).size === ids.length &&
       ids.every(id => typeof id === 'string' && Object.hasOwn(rows, id))
-    if (!result || !valid(result.missing, input.users) || !valid(result.unrelated, input.draft)) return { detail: 'unavailable' }
+    if (!result || !valid(result.missing, input.users) || !valid(result.unrelated, input.draft)) return { detail: 'format' }
     if (result.uncertain) return { detail: 'ambiguous' }
     return { missing: result.missing.map(id => input.users[id]), unrelated: result.unrelated.map(id => Number(id.slice(1)) - 1) }
   } catch {

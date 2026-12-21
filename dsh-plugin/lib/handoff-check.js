@@ -80,7 +80,7 @@ function checkPins(pins, rows, document) {
     inactive.test(row.plain))) {
     return { detail: 'conflict' }
   }
-  for (const { text, restore } of pins) {
+  for (const { text, restore, direct } of pins) {
     const action = compact(text.replace(denial, ''))
     if (!action) return { detail: 'conflict' }
     if (rows.some(row => row.text !== text && row.key.includes(action) &&
@@ -89,6 +89,12 @@ function checkPins(pins, rows, document) {
       return { detail: 'conflict' }
     }
     if (active.has(text)) continue
+    // The owner can state an unpinned restriction under the authority
+    // heading. Only a trailing Chinese full stop is optional. Never relax
+    // the required locations or literal spelling of a pinned instruction.
+    if (direct && safeBan(text) && rows.some(row =>
+      (row.active || row.section === 1) && !row.historical &&
+      row.text.replace(/。$/u, '') === text.replace(/。$/u, ''))) continue
     if (mentions.includes(action)) return { detail: 'conflict' }
     if (!restore || !safeBan(text)) return { detail: 'missing' }
     missing.push('- ' + text)
@@ -181,7 +187,7 @@ function semanticPlan(text, job, result, prose) {
     if (!text && missing.includes(source)) return pending('missing')
     if (!text) continue
     const restore = required.get(text)?.restore || missing.includes(source)
-    required.set(text, { text, restore })
+    required.set(text, { text, restore, direct: !required.get(text)?.restore })
   }
   const lines = text.split('\n')
   if (!unrelated.every(i => isolatedAside(lines, i, prose.get(i), users))) return pending('ambiguous')
@@ -231,7 +237,9 @@ async function checkWrite(ctx, job, exec, result, edits) {
     return 'pending'
   }
   const prose = new Map()
-  let plan = inspectHandoff(value.after, pins, job.marker, prose)
+  const initial = pins.map(pin => !pin.restore && job.users?.some(t => directBan(t, safeBan) === pin.text)
+    ? { ...pin, direct: true } : pin)
+  let plan = inspectHandoff(value.after, initial, job.marker, prose)
   if (job.users && (plan.status !== 'pending' || plan.detail === 'missing')) {
     const draft = value.after.slice(0, value.after.indexOf(job.marker))
     const result = await reviewDraft(ctx, job, draft, signal)

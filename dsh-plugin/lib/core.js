@@ -1254,7 +1254,9 @@ const handoffDetails = {
   reviewed: '已核对本轮原话与新稿', aside: '移除独立闲聊段落', restored: '补回本轮直接禁令',
   combined: '补回本轮禁令并移除独立闲聊段落', local: '修复固定项或尾行',
   privacy: '来源范围、敏感信息或长度限制，未发送审核',
-  unavailable: '模型审核不可用或返回无效', ambiguous: '语义或段落边界不明，原文已保留',
+  route: '审核所需的当前模型或任务已改变或不可用', timeout: '模型审核已超时或中止',
+  incomplete: '未收到完整的审核答复', format: '审核答复格式或引用编号无效',
+  unavailable: '模型审核调用失败', ambiguous: '语义或段落边界不明，原文已保留',
   recheck: '已编辑一次，复核未通过，请核对文稿',
   pins: '补回固定禁令', tail: '修复尾行', both: '补回固定禁令并清理尾行',
   scope: '固定项来源、类型或范围未确认，请核对当前禁令',
@@ -1274,7 +1276,7 @@ export function handoffLabel({ status, detail }) {
     return '交接单已自动' + action + '，重新读回核验通过。缺少本轮原话，未审语义。'
   }
   if (status === 'pending') {
-    const reason = ['boundary', 'structure', 'extra', 'conflict', 'missing', 'scope', 'privacy', 'unavailable', 'ambiguous', 'recheck'].includes(detail)
+    const reason = ['boundary', 'structure', 'extra', 'conflict', 'missing', 'scope', 'privacy', 'unavailable', 'route', 'timeout', 'incomplete', 'format', 'ambiguous', 'recheck'].includes(detail)
       ? handoffDetails[detail] : '请检查文稿和写入版本'
     return '交接单待核验，' + reason + '。'
   }

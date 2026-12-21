@@ -5,6 +5,11 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.10 · local candidate
+
+- Recognize live unpinned prohibitions in the authority section even if the final Chinese full stop is omitted. Preserve stricter checks for pins.
+- Distinguish model selection, call, timeout, incomplete response and invalid reference failures without exposing response content.
+
 ### DSH 0.4.9 · local candidate
 
 - Review confirmed handoffs using the current DSH model, with only live task user text and the new document as data. Keep the deterministic draft offline.
