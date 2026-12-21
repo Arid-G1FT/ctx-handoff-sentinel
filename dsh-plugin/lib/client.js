@@ -136,6 +136,7 @@ window.__ModuleLoader__.load({
       if (receipt?.ok !== true || receipt.decision !== decision) {
         throw new Error('未收到匹配回执，请先核对会话记录')
       }
+      return receipt.requestId
     }
 
     function toneOf(view) {
@@ -318,12 +319,12 @@ window.__ModuleLoader__.load({
         const pending = { key: dismissedKey, state: 'sending' }
         setOffer(pending)
         // A new verdict may already have its own request when this one returns.
-        const finish = (state, error) => setOffer((latest) =>
-          latest === pending ? { key: dismissedKey, state, error } : latest)
+        const finish = (state, error, requestId) => setOffer((latest) =>
+          latest === pending ? { key: dismissedKey, state, error, requestId } : latest)
         try {
-          await decideHandoff(sessionId, decision)
+          const requestId = await decideHandoff(sessionId, decision)
           writeDismissed(dismissedKey)
-          finish(decision === 'yes' ? 'done' : 'dismissed')
+          finish(decision === 'yes' ? 'done' : 'dismissed', '', requestId)
         } catch (error) {
           finish('idle', String(error && error.message ? error.message : error))
         }
@@ -354,9 +355,15 @@ window.__ModuleLoader__.load({
             ),
           )
         : null
+      const checked = current?.requestId && current.requestId === view.handoff?.id
+        ? view.handoff.status : 'requested'
       const doneLine =
         offerState === 'done'
-          ? h('div', { className: 'dcg_offer_done' }, '已把写交接单的请求交给模型，完成后会把路径发到对话里。')
+          ? h('div', { className: 'dcg_offer_done' }, ({
+              verified: '交接单已读回，结构与固定约束原文通过核验。',
+              repaired: '交接单已自动修复尾行，重新读回核验通过。',
+              pending: '交接单待核验，请查看写入回执与文稿。',
+            })[checked] || '已请求写交接单，尚无核验回执。')
           : null
       // A hidden dock still shows the red prompt; only the status bar is hidden.
       if (hidden) {

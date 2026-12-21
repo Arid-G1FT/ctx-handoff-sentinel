@@ -30,7 +30,7 @@ export const ADVICE_MARKER = '[[DSH-CONTEXT-GUARD:ADVICE]]'
  */
 export const REPORT_FIELD = 'guardReport'
 /** Wire/state semantic version. Bump when the fold semantics change. */
-export const STATE_VERSION = 10
+export const STATE_VERSION = 11
 
 const MAX_FILES = 200
 const MAX_PINS = 20
@@ -109,6 +109,7 @@ export function initialGuardState(header = {}, inheritedEventCount = 0) {
     pins: [],
     files: [],
     pendingWrites: [],
+    handoff: null,
     pendingCommands: [],
     request: null,
     // Bumped by `/guard show`; the client hides the dock when its stored epoch
@@ -167,6 +168,12 @@ function expireAudit(state) {
     if (state.probe.status === 'answered' && state.probe.answerSeq === state.report.seq) patch.probe = emptyProbe()
   }
   return patch
+}
+
+function requestHandoffCheck(state, message, time) {
+  const path = normalizePath(state.cwd, message.source.guardDraftPath)
+  if (!path) return state
+  return touch(state, { handoff: { id: message.id, status: 'requested', path, callId: null } }, time)
 }
 
 function foldNotice(state, source, event, time) {
@@ -304,7 +311,14 @@ export function applyGuardEvent(state, event) {
       if (message.isError === true || data.error !== undefined) {
         return touch(state, { pendingWrites }, time)
       }
+      // Multiple writes may settle before the host publishes the first
+      // receipt. Never certify an intervening edit with an earlier result.
+      let handoff = state.handoff
+      if (handoff && relative(handoff.path, pending.abs) === '') {
+        handoff = handoff.callId === null ? { ...handoff, callId } : { ...handoff, status: 'pending' }
+      }
       return touch(state, {
+        handoff,
         pendingWrites,
         files: mergeFileRecord(state.files, pending, time),
       }, time)
@@ -318,6 +332,19 @@ export function applyGuardEvent(state, event) {
           !Number.isSafeInteger(event.seq) || event.seq < state.inheritedEventCount) return state
       const row = data.inserted[0]
       const source = row?.source
+      if (row?.role === 'user' && source?.kind === PROBE_SOURCE && source.form === 'notice' &&
+          source.principal === undefined && state.sessionId && source.guardDraft === state.sessionId &&
+          source.guardDraftSeq === event.seq && typeof row.id === 'string' && row.id) {
+        return requestHandoffCheck(state, row, time)
+      }
+      const check = source?.guardHandoff
+      if (row?.role === 'user' && source?.kind === PROBE_SOURCE && source.form === 'notice' &&
+          source.principal === undefined && check?.session === state.sessionId && state.handoff &&
+          state.handoff.id === check.id && state.handoff.status === 'requested' &&
+          state.handoff.callId && state.handoff.callId === check.callId &&
+          ['pending', 'verified', 'repaired'].includes(check.status)) {
+        return touch(state, { handoff: { ...state.handoff, status: check.status } }, time)
+      }
       if (row?.role !== 'user' || source?.kind !== PROBE_SOURCE || source.form !== 'notice' ||
           source.principal !== undefined || !state.sessionId || source.guardInbox?.session !== state.sessionId ||
           source.guardInbox.seq !== event.seq || typeof row.id !== 'string' || !row.id || source.guardInbox.id !== row.id) return state
@@ -326,6 +353,11 @@ export function applyGuardEvent(state, event) {
 
     case 'user/message': {
       const sourceKind = isObject(data.source) ? stringOr(data.source.kind) : ''
+      if (sourceKind === PROBE_SOURCE && data.source.guardDraft === state.sessionId && state.sessionId &&
+          data.source.principal === undefined && typeof data.id === 'string' && data.id && event.seq >= state.inheritedEventCount) {
+        if (data.source.guardDraftSeq !== undefined) return state
+        return requestHandoffCheck(state, data, time)
+      }
       if (sourceKind === 'user' && (data.source.principal !== undefined || !resumesTask(textOfContent(data.content)))) {
         state = touch(state, expireAudit(state), time)
       } else if (sourceKind === 'user' && state.report?.inbox) {
@@ -428,6 +460,9 @@ export function applyGuardEvent(state, event) {
 function applyGuardCommand(state, args, resultText, time, seq, pendingCommands) {
   const command = parseGuardCommand(args)
   let patch = { pendingCommands }
+  if (state.handoff && ['pin', 'unpin', 'reset'].includes(command.verb)) {
+    patch.handoff = { ...state.handoff, status: 'pending' }
+  }
   if (['pin', 'unpin', 'verdict', 'reset'].includes(command.verb)) {
     patch = { ...patch, ...expireAudit(state) }
   }
@@ -1090,6 +1125,7 @@ export function buildView(state) {
     },
     effective,
     headline: headlineFor(state, effective),
+    handoff: state.handoff ? { id: state.handoff.id, status: state.handoff.status } : null,
     advice: adviceText(state, effective),
     report: report === null
       ? null
@@ -1212,6 +1248,10 @@ export function buildVerdictNotice(report, assessment) {
 export function buildStatusText(state) {
   const effective = effectiveVerdict(state)
   const lines = ['上下文交接哨兵']
+  if (state.handoff) lines.push('- 最近交接单：' + ({
+    verified: '已读回，结构与固定约束原文通过', repaired: '已修复尾行并读回核验',
+    pending: '待核验', requested: '已请求，尚无核验回执',
+  })[state.handoff.status])
   lines.push(`- 判定：${effective === null ? '尚无' : `${effective.level.toUpperCase()}（来源：${effective.source}）`}`)
   lines.push(`- 建议：${adviceFor(effective?.level ?? null)}`)
   if (state.lastCompaction === null) {
@@ -1311,7 +1351,8 @@ export function buildHandoffInstruction(state, { draftPath = '' } = {}) {
     lines.push('')
   }
   lines.push(`把文件写到工作目录的 \`${draftPath || '.dsh-handoff/HANDOFF-<日期>.md'}\`（用 write 工具，目录不存在就创建）。`)
-  lines.push('写完后只回复：文件路径 + 三句话以内的摘要。不要把整篇文档粘贴回对话。')
+  lines.push('十节均用编号 Markdown 标题（例如 ## 1. 任务来源与授权边界）。末节正文结束后不要附加草稿注释或自我纠错。')
+  lines.push('仅创建这一个新文件。宿主会尝试核验并限一次修复明确的尾行残句。写完后回复文件路径和三句话以内的摘要，说明核验回执。无回执或自知仍有错误时标为待核验，不再自行写入。不要把整篇文档粘贴回对话。')
   if (effective !== null) {
     lines.push('')
     lines.push(`（哨兵判定：${effective.level.toUpperCase()}；本次为人工确认后的交接。）`)

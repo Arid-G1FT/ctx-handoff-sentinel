@@ -5,6 +5,12 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.4 · local candidate
+
+- Verify the newly created handoff against the native write receipt, the on-disk version, the ten-section outline and pinned text.
+- Repair a narrowly recognized trailing drafting slip once through the host edit tool. Read back the result before acknowledging repair. Preserve uncertain output and show a pending receipt.
+- Bind the desktop receipt to the original request. Projection version 11.
+
 ### DSH 0.4.3 · local candidate
 
 - Display the completed check when the desktop commits its inbox receipt. Green and yellow do not wake the parent model.

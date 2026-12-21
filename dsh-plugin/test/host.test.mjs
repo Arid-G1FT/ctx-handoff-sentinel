@@ -7,7 +7,7 @@ import { apply } from '../index.js'
 import { PROBE_MARKER, PROBE_SOURCE, REPORT_FIELD, initialGuardState } from '../lib/core.js'
 
 function createHarness(cwd, options = {}) {
-  const state = initialGuardState({ cwd })
+  const state = initialGuardState({ id: 'session-test', cwd })
   const projection = { definition: null }
   const commands = new Map()
   const eventHandlers = []
@@ -82,6 +82,178 @@ function summary(seq, id = 'comp-1') {
     data: { compactionId: id, shadowedTokenCount: 9000, shadowedSeqs: [1, 2, 3], provider: 'deepseek', model: 'deepseek-flash' },
   }
 }
+
+const handoffBody = [
+  '**用途：新对话冷启动**', '**当前最重要的事实**：仅为合成案例。', '禁止发布 DEMO',
+  ...['任务来源与授权边界', '目标与完成标准', '进度盘点', '关键决策与理由', '涉及文件清单',
+    '已知坑与失败尝试', '当前卡点与未完成项', '下一步', '约束', '复跑命令与结果'].map((heading, i) =>
+    '## ' + (i + 1) + '. ' + heading + '\n记录 ' + (i + 1)),
+].join('\n\n') + '\n'
+const stray = '}Oops need fix.'
+
+async function handoffCheck(t, body, options = {}) {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'guard-verify-')))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const edits = []
+  const target = {}
+  let version = 'v1'
+  const fs = {
+    processPath: () => target.targetKey,
+    stat: async () => ({ type: 'file', version }),
+    readBytes: async () => Buffer.from(await readFile(target.targetKey)),
+  }
+  const tools = {
+    async execute({ calls, signal, agent, toolSet }) {
+      const [call] = calls
+      assert.equal(agent, h.agent)
+      assert.equal(signal, exec.signal)
+      assert.equal(toolSet, exec.toolSet)
+      assert.equal(call.name, 'edit')
+      const args = JSON.parse(call.arguments)
+      assert.equal(args.file_path, target.targetKey)
+      const actor = { ...exec, callId: call.id, name: 'edit' }
+      const intent = await emit('fs/edit-intent', target, actor,
+        async () => options.bare ? undefined : { version: options.staleIntent ? 'another' : 'v1' })
+      assert.equal(intent.version, 'v1')
+      edits.push(args)
+      if (options.denied) throw new Error('denied')
+      const before = (await readFile(target.targetKey, 'utf8')).replaceAll('\r\n', '\n')
+      const after = before.replace(args.old_string, () => args.new_string)
+      const restored = body.includes('\r\n') ? after.replaceAll('\n', '\r\n') : after
+      await writeFile(target.targetKey, options.race ? 'edited elsewhere' : restored)
+      version = 'v2'
+      emit('fs/observed', target, { kind: 'present', version }, actor)
+      return { results: [{ callId: call.id, result: { isError: false, value: { path: target.targetKey, before, after } } }] }
+    },
+  }
+  const h = createHarness(cwd, { services: { fs, tools } })
+  const listeners = new Map()
+  const on = h.ctx.on
+  h.ctx.on = (name, fn) => { listeners.set(name, fn); return on(name, fn) }
+  const emit = (name, ...args) => listeners.get(name)?.(...args)
+  h.state.pins = [{ text: '禁止发布 DEMO' }]
+  apply(h.ctx, { autoProbe: false })
+  await h.commands.get('guard').handler({ agent: h.agent, rawInput: 'handoff' })
+  const [message] = h.followups
+  const path = message.content[0].text.match(/\.dsh-handoff\/HANDOFF-[\w.-]+\.md/)[0]
+  emit('agent/inbox/claimed', { agent: h.agent, message, turn: 1 })
+  await h.feed({ type: 'user/message', seq: 1, data: message })
+  if (options.expired) await h.feed({ type: 'turn/end', seq: 2, data: { turn: 1 } })
+  if (options.command) await h.feed({ type: 'command/run', seq: 2, data: { name: 'guard', args: options.command } })
+  target.targetKey = join(cwd, options.other ? 'other.md' : path)
+  await mkdir(join(cwd, '.dsh-handoff'))
+  await writeFile(target.targetKey, options.changed ? 'user content' : body)
+  const exec = { agent: h.agent, callId: 'w1', name: 'write',
+    arguments: { file_path: target.targetKey, content: body },
+    signal: new AbortController().signal, toolSet: { view: () => new Map([['edit', {}]]) } }
+  const result = { isError: false, value: { operation: options.update ? 'update' : 'create',
+    path: target.targetKey, before: null, after: body.replaceAll('\r\n', '\n') } }
+  const logWrite = async (seq, callId) => {
+    await h.feed({ type: 'tool/call', seq, data: { callId, name: 'write', arguments: JSON.stringify(exec.arguments) } })
+    await h.feed({ type: 'tool/result', seq: seq + 1, data: { message: { callId, isError: false } } })
+  }
+  emit('fs/observed', target, { kind: 'present', version }, exec)
+  if (options.stale) version = 'changed'
+  const decision = await emit('tools/post-execute', exec, result, async () => ({ kind: 'accept' }))
+  const receipt = decision?.additionalContexts?.[0]
+  await logWrite(3, exec.callId)
+  if (options.superseded) await logWrite(5, 'w2')
+  if (options.repinned) {
+    await h.feed({ type: 'command/run', seq: 5, data: { name: 'guard', commandId: 'cmd', args: 'PIN later', source: { kind: 'user' } } })
+    await h.feed({ type: 'command/done', seq: 6, data: { commandId: 'cmd', kind: 'success' } })
+  }
+  if (receipt) await h.feed({ type: 'agent/inbox/spliced', seq: 7, data: { target: 'next-step', inserted: [receipt] } })
+  const view = h.projection.definition.wire.view(h.state)
+  const admit = async messages => (await emit('agent/pre-step', { agent: h.agent, signal: exec.signal },
+    async () => ({ kind: 'accept', messages }))).messages
+  const delivered = receipt ? (await admit([receipt]))[0] : undefined
+  return { content: await readFile(target.targetKey, 'utf8'), edits, receipt, status: view.handoff?.status, delivered, admit, message }
+}
+
+test('handoff: actual stray last line is repaired once and the written file rechecked', async (t) => {
+  const res = await handoffCheck(t, handoffBody + stray + '\n')
+  assert.equal(res.content, handoffBody)
+  assert.equal(res.edits.length, 1)
+  assert.equal(res.status, 'repaired')
+  assert.match(res.delivered.content[0].text, /重新读回核验通过/)
+  assert.doesNotMatch(JSON.stringify(res.receipt), /禁止发布 DEMO|Oops/)
+  const bare = await handoffCheck(t, handoffBody + stray, { bare: true })
+  assert.equal(bare.status, 'repaired')
+  assert.equal(bare.content, handoffBody)
+  const crlf = handoffBody.replaceAll('\n', '\r\n')
+  const win = await handoffCheck(t, crlf + stray + '\r\n')
+  assert.equal(win.status, 'repaired')
+  assert.equal(win.content, crlf)
+})
+
+test('handoff: leave examples, incomplete drafts, ordinary files and uncertain writes intact', async (t) => {
+  for (const [body, options, status] of [
+    [handoffBody, {}, 'verified'],
+    [handoffBody.replaceAll('\n', '\r\n'), {}, 'verified'],
+    [handoffBody + '~~~\n' + stray + '\n~~~', {}, 'verified'],
+    [handoffBody + '> ' + stray, {}, 'verified'],
+    [handoffBody + '~~~\n' + stray, {}, 'pending'],
+    [handoffBody + '    ' + stray, {}, 'pending'],
+    ['\uFEFF' + handoffBody + stray, {}, 'pending'],
+    ['x'.repeat(4096) + handoffBody.replaceAll('\n', '\r\n') + stray, {}, 'pending'],
+    [handoffBody.replace('禁止发布 DEMO', '允许发布 DEMO') + stray, {}, 'pending'],
+    [handoffBody.replace('## 2.', '## 1.') + stray, {}, 'pending'],
+    [handoffBody + stray, { other: true }, 'requested'],
+    [handoffBody + stray, { expired: true }, 'requested'],
+    ...['stale', 'changed', 'update', 'staleIntent'].map(k => [handoffBody + stray, { [k]: true }, 'pending']),
+  ]) {
+    const res = await handoffCheck(t, body, options)
+    assert.equal(res.status, status, JSON.stringify(options))
+    assert.equal(res.edits.length, 0)
+    assert.equal(res.content, options.changed ? 'user content' : body)
+  }
+})
+
+test('handoff: failed native edit or divergent readback never earns a verified receipt or retries', async t => {
+  for (const key of ['denied', 'race']) {
+    const res = await handoffCheck(t, handoffBody + stray, { [key]: true })
+    assert.equal(res.edits.length, 1)
+    assert.equal(res.status, 'pending')
+  }
+})
+
+test('handoff: preserve lazy continuations, examples, joined text and mixed line endings', async t => {
+  for (const preceding of ['> 原始报错如下：\n', '| 错误原文 |\n|---|\n', '- 日志摘录\n', '日志原文：\n', '记录9', '混合\r\n']) {
+    const body = handoffBody + preceding + stray
+    const res = await handoffCheck(t, body)
+    assert.equal(res.content, body)
+    assert.equal(res.status, 'pending')
+    assert.equal(res.edits.length, 0)
+  }
+})
+
+test('handoff: changes to fixed instructions invalidate pending work regardless of case', async t => {
+  for (const command of ['PIN new', 'UnPin 1', 'RESET']) {
+    const res = await handoffCheck(t, handoffBody + stray, { command })
+    assert.equal(res.edits.length, 0)
+    assert.equal(res.receipt, undefined)
+  }
+})
+
+test('handoff: a late check cannot certify a later write or changed pins', async t => {
+  for (const options of [{ superseded: true }, { repinned: true }]) {
+    const res = await handoffCheck(t, handoffBody, options)
+    assert.equal(res.status, 'pending')
+    assert.match(res.delivered.content[0].text, /待核验/)
+    assert.doesNotMatch(res.delivered.content[0].text, /核验通过/)
+    assert.equal(res.delivered.source.guardHandoff.status, 'pending')
+  }
+})
+
+test('handoff: do not deliver another request’s receipt to the model', async t => {
+  const { receipt, admit, message } = await handoffCheck(t, handoffBody)
+  const other = { ...message, id: 'next' }
+  assert.deepEqual(await admit([receipt, other]), [other])
+  for (const stale of [{ session: 'other' }, { id: 'previous' }, { callId: 'another' }]) {
+    const source = { ...receipt.source, guardHandoff: { ...receipt.source.guardHandoff, ...stale } }
+    assert.deepEqual(await admit([{ ...receipt, source }]), [])
+  }
+})
 function end(seq, id = 'comp-1') {
   return { type: 'compaction/end', seq, time: seq * 1000, data: { compactionId: id, turn: 1 } }
 }

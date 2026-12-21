@@ -14,6 +14,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { admitHandoffReceipts, installHandoffCheck } from './lib/handoff-check.js'
 import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
@@ -362,9 +363,13 @@ export function apply(ctx, config) {
   // The driver can claim a queued notice and an unrelated new task together.
   // Wait until the final admitted batch. Never append inside session/event.
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
-    const decision = await next()
+    let decision = await next()
     if (decision.kind === 'reject' || signal.aborted) return decision
     const session = agent.session
+    if (decision.messages.some(row => row.source?.guardHandoff)) {
+      const admitted = admitHandoffReceipts(decision.messages, session.id, readState(session).handoff)
+      decision = { ...decision, messages: admitted }
+    }
     const captured = compactTasks.get(session)
     const messages = decision.messages
     const notice = (row) => row.source?.kind === PROBE_SOURCE && row.source.form === 'notice' &&
@@ -559,16 +564,19 @@ export function apply(ctx, config) {
   const requestHandoff = (session, agent) => {
     if (agent === undefined || typeof agent.followup !== 'function') return false
     const state = readState(session)
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-') + '-' + randomUUID().slice(0, 8)
     const draftPath = `${options.handoffDir}/HANDOFF-${stamp}.md`
     try {
-      agent.followup(
-        createInboxMessage({
-          content: [{ type: 'text', text: buildHandoffInstruction(state, { draftPath }) }],
-          source: { kind: PROBE_SOURCE, form: 'notice', summary: '交接单请求' },
-        }),
-      )
-      return true
+      const message = createInboxMessage({
+        content: [{ type: 'text', text: buildHandoffInstruction(state, { draftPath }) }],
+        source: { kind: PROBE_SOURCE, form: 'notice', summary: '交接单请求', guardDraft: session.id, guardDraftPath: draftPath },
+      })
+      if (durableInbox(agent)) message.source.guardDraftSeq = session.seq
+      if (isOwner() && isMainSession(session) && !guestTurns.has(session)) {
+        handoffCheck.track(agent, message, draftPath, state.pins)
+      }
+      agent.followup(message)
+      return message.id
     } catch (error) {
       logger.warn(`dsh-context-guard: cannot ask the model to write a handoff: ${String(error)}`)
       return false
@@ -600,7 +608,7 @@ export function apply(ctx, config) {
             const agent = ctx.agents.get(sessionId)
             if (agent === undefined) return send(404, { ok: false, error: 'session is not live' })
             const requested = requestHandoff(agent.session, agent)
-            return send(requested ? 200 : 500, { ok: requested, decision })
+            return send(requested ? 200 : 500, { ok: Boolean(requested), decision, requestId: requested })
           },
         })
         logger.info('dsh-context-guard: handoff decision endpoint registered')
@@ -805,12 +813,14 @@ export function apply(ctx, config) {
 
   // The red-verdict popup calls this endpoint; it never asks the user to type
   // a command. No webServer? The dock falls back to copying /guard handoff.
+  const handoffCheck = installHandoffCheck(ctx)
   registerHandoffRoute()
 
   // Triggers: a successful compaction means working memory was rewritten;
   // context pressure and the step interval catch long sessions that never
   // compact. All three only decide *when* to test — never how to grade.
   ctx.on('session/event', (session, event) => {
+    handoffCheck.onEvent(session, event)
     const type = event?.type
     if (type === 'agent/inbox/spliced') {
       const pending = pendingAudits.get(session)

@@ -34,6 +34,35 @@ function baseState() {
   return initialGuardState({ cwd })
 }
 
+test('handoff: the newest queued request supersedes old deliveries and receipts', () => {
+  let state = initialGuardState({ cwd, id: 'S' })
+  const notice = { kind: PROBE_SOURCE, form: 'notice' }
+  const request = (id, seq) => ({ id, role: 'user', source: { ...notice, guardDraft: 'S', guardDraftSeq: seq, guardDraftPath: id + '.md' } })
+  const write = (id, seq) => {
+    const data = { name: 'write', callId: id, arguments: JSON.stringify({ file_path: id + '.md', content: 'example' }) }
+    state = applyGuardEvent(state, event('tool/call', data, seq, seq))
+    state = applyGuardEvent(state, event('tool/result', { message: { callId: id } }, seq + 1, seq + 1))
+  }
+  const checked = id => ({ id: 'reply', role: 'user',
+    source: { ...notice, guardHandoff: { session: 'S', id, callId: id, status: 'verified' } } })
+  const queue = (seq, row) => {
+    state = applyGuardEvent(state, event('agent/inbox/spliced', { target: 'next-turn', inserted: [row] }, seq, seq))
+  }
+  queue(1, request('A', 1))
+  write('A', 2)
+  queue(4, checked('A'))
+  assert.equal(state.handoff.status, 'verified')
+  queue(5, request('B', 5))
+  assert.match(buildStatusText(state), /尚无核验回执/)
+  state = applyGuardEvent(state, event('user/message', request('A', 1), 6, 6))
+  queue(7, checked('A'))
+  queue(8, request('A', 1))
+  assert.deepEqual(buildView(state).handoff, { id: 'B', status: 'requested' })
+  write('B', 9)
+  queue(11, checked('B'))
+  assert.equal(state.handoff.status, 'verified')
+})
+
 function event(type, data, seq, time = seq * 1000) {
   return { type, data, seq, time }
 }
@@ -293,7 +322,7 @@ test('view is stable for unchanged state', () => {
   const second = buildView(state)
   assert.notEqual(first, second) // buildView returns a fresh object; the plugin caches it by state
   assert.equal(first.headline, second.headline)
-  assert.equal(first.v, 10)
+  assert.equal(first.v, 11)
   assert.throws(() => stateSchema.parse({ ...state, v: 7 }), /unsupported/)
 })
 
