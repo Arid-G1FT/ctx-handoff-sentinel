@@ -79,3 +79,20 @@ class ContextTests(unittest.TestCase):
         card = self.ask("guard card")
         self.assertIn("部署前须批准", card)
         self.assertNotIn("OUTDATED", card)
+
+    def test_find_by_source_then_read_active_id(self):
+        import re
+        self.ask("目标：核对索引 BAN-184")
+        self.ask("禁止发布 HOLD-184", turn_id="ticket-177")
+        before = self.state()
+        hits = self.ask("guard find TICKET-177")
+        self.assertNotIn("BAN-184", hits)
+        self.assertIn("HOLD-184", hits)
+        key = re.search(r"\[([a-f0-9]{16})\]", hits)[1]
+        self.assertIn("HOLD-184", self.ask("guard read " + key))
+        self.assertIn("未命中", self.ask("guard find .*"))
+        self.assertIn("用法", self.ask("guard read ../../"))
+        self.assertEqual(before, self.state())
+        self.ask("新任务：B")
+        self.assertIn("未命中", self.ask("guard read " + key))
+        self.assertNotIn("HOLD-184", self.ask("guard find HOLD"))

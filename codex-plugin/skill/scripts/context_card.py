@@ -97,5 +97,20 @@ def entries(state):
 
 def show(state, command):
     rows = list(entries(state))
+    action, _, query = command.partition(" ")
+    action, query = action.lower(), query.strip().casefold()
+    if action in ("find", "read"):
+        if not 1 <= len(query) <= 96 or (action == "read" and not re.fullmatch("[0-9a-f]{16}", query)):
+            return "用法 guard find 关键词 或 guard read 16位条目编号"
+        hits = []
+        for row in rows:
+            key = pin_key(row)[:16]
+            value = json.dumps(row, ensure_ascii=False)
+            if action == "read" and query == key:
+                return NOTICE + "\n" + value
+            if action == "find" and any(query in str(v).casefold() for v in row.values()):
+                hits.append(f"[{key}] " + value[:180] + ("… 仅预览，使用 guard read 查看" if len(value) > 180 else ""))
+        return NOTICE + "\n" + ("\n".join(hits[:10]) or "当前有效条目未命中") + (
+            f"\n另有 {len(hits)-10} 条，请缩小检索范围" if len(hits) > 10 else "")
     return NOTICE + "\n当前任务卡 · " + (sessions.effective_pins(state)[1]["phase"] or "阶段未确认") + "\n" + (
         "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) or "缺少任务依据，待核验")
