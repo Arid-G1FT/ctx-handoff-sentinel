@@ -133,10 +133,18 @@ def shareable(state, key):
     return None
 
 
-def share(state, args, cwd):
+def share(state, args, cwd, turn):
+    seen = state.setdefault("shareTurns", [])
+    valid = isinstance(turn, str) and 0 < len(turn) <= 160 and turn.strip()
+    if valid and turn in seen:
+        return "已处理过该共享请求。"
+    if valid:
+        seen.append(turn)
     if args == "cancel":
         state.pop("sharedEntry", None)
         return "已取消未送达的共享。"
+    if not valid:
+        return "缺少可核验的用户消息编号，未共享。"
     match = re.fullmatch(r"([a-zA-Z0-9_.-]{1,128}) ([a-f0-9]{16})", args)
     if (not match or state.get("pending") or state.get("closed") or not same_scope(state, cwd)
             or not shareable(state, match[2])):

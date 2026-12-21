@@ -283,7 +283,8 @@ def handle(payload, state_dir=None):
                         recovery.observe_shell(state, arguments, response, tool_cwd, tool_id)
                 if tool_id:
                     state["seenTools"] = (state["seenTools"] + [tool_id])[-512:]
-                    if agent and (sent := context_card.consume(state, agent, tool_cwd)):
+                    if (agent and isinstance(payload.get("tool_use_id"), str) and payload["tool_use_id"].strip()
+                            and (sent := context_card.consume(state, agent, tool_cwd))):
                         return context(event, sent)
                 if (not agent and not state.get("closed") and not state["pending"]
                         and state.get("restoreAfterReport") == state["epoch"]
@@ -336,7 +337,7 @@ def handle(payload, state_dir=None):
             if not state or sessions.canonical(tool_cwd) != state["root"]:
                 return context(event, "当前会话范围未确认，未共享。")
             return sessions.mutate(session_id, root, lambda s: context(
-                event, context_card.share(s, share[1] or "", tool_cwd)), state_dir)
+                event, context_card.share(s, share[1] or "", tool_cwd, payload.get("turn_id"))), state_dir)
         if query:
             if state and state["pending"]:
                 return context(event, "先完成首报，再查看当前任务材料。")
