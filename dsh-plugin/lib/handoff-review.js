@@ -85,7 +85,8 @@ export async function reviewDraft(ctx, job, draft, signal) {
   const { users, route } = job
   if (!users.length || containsCredential(draft) || users.some(containsCredential) ||
       Buffer.byteLength(users.join('\n')) > 16384) return { detail: 'privacy' }
-  const current = job.agent.model?.current?.()
+  let current
+  try { current = job.agent.model?.current?.() } catch { return { detail: 'route' } }
   if (!route?.provider || !route.model || route.provider !== current?.provider || route.model !== current?.model ||
       signal.aborted || job.cancelled || !job.current()) return { detail: 'route' }
   const input = { protocol: 'CTX_GUARD_SEMANTIC_V1', users: indexed(users, 'u'), draft: indexed(draft.split('\n'), 'd') }

@@ -71,7 +71,18 @@ const inactive = /(?:(?<!没有|未)(?:撤销|撤回|取消|废止|废除|过期
 
 // Exact rows establish presence. A mention elsewhere, even in a quote, is
 // never a reason to reinsert a missing row over a possible correction.
-function checkPins(pins, rows, document) {
+function clearSource(section, action) {
+  // Consult original lines too. Markdown continuations and indented
+  // qualifications are not themselves eligible active constraint rows.
+  return section.every(raw => {
+    const line = raw.normalize('NFKC').replace(/[\x60*_~\p{Cf}]/gu, '')
+    return !inactive.test(line) &&
+      !/^\s*>|历史记录|历史要求|历史约束|历史指令|历史禁令|旧要求|旧指令|旧约束|曾经|此前的|原文摘录|引用|举例|反例|示例|样例|仅供|失效|已撤|已废|已取消|不再|\b(?:history|quoted?|previous|example)\b/iu.test(line) &&
+      !(compact(line).includes(action) && /授权|特批|同意|批准|允许|可以|例外|改为|豁免|\b(?:approve|authorize|allow|may)\b/iu.test(line))
+  })
+}
+
+function checkPins(pins, rows, document, originals) {
   const missing = []
   const active = new Set(rows.filter(r => r.active && !r.historical).map(r => r.text))
   const mentions = compact(document)
@@ -85,16 +96,21 @@ function checkPins(pins, rows, document) {
     if (!action) return { detail: 'conflict' }
     if (rows.some(row => row.text !== text && row.key.includes(action) &&
         (row.key === action || inactive.test(row.plain) ||
-        /(?:撤销|已取消|作废|失效|解除|不再|忽略|取消|可以|(?<!不)允许|批准|同意|改为|无需|例外|(?:^|[：: ])(?:请|现在|直接|立即)|\b(?:may|can|allowed?|instead|ignore|revoked|obsolete|now|go ahead)\b)/iu.test(row.plain)))) {
+        /(?:撤销|已取消|作废|失效|解除|不再|忽略|取消|可以|(?<!不)允许|授权|特批|批准|同意|改为|无需|例外|(?:^|[：: ])(?:请|现在|直接|立即)|\b(?:may|can|allowed?|instead|ignore|revoked|obsolete|now|go ahead)\b)/iu.test(row.plain)))) {
       return { detail: 'conflict' }
     }
-    if (active.has(text)) continue
+    if (active.has(text) && !direct) continue
     // The owner can state an unpinned restriction under the authority
     // heading. Only a trailing Chinese full stop is optional. Never relax
     // the required locations or literal spelling of a pinned instruction.
-    if (direct && safeBan(text) && rows.some(row =>
-      (row.active || row.section === 1) && !row.historical &&
-      row.text.replace(/。$/u, '') === text.replace(/。$/u, ''))) continue
+    if (direct && safeBan(text)) {
+      const matches = rows.filter(row => (row.active || row.section === 1) &&
+        row.text.replace(/。$/u, '') === text.replace(/。$/u, ''))
+      const sections = new Set(matches.map(row => row.section))
+      if (matches.some(row => row.historical) ||
+          [...sections].some(i => !clearSource(originals[i], action))) return { detail: 'conflict' }
+      if (matches.length) continue
+    }
     if (mentions.includes(action)) return { detail: 'conflict' }
     if (!restore || !safeBan(text)) return { detail: 'missing' }
     missing.push('- ' + text)
@@ -126,7 +142,9 @@ export function inspectHandoff(text, pins, marker, prose) {
   let insert = -1
   let historical = false
   const rows = []
+  const originals = [[]]
   for (const [index, original] of body.entries()) {
+    originals[section].push(original)
     let line = original
     const ticks = /^ {0,3}(\x60{3,}|~{3,})(.*)$/u.exec(line)
     if (fence) {
@@ -145,6 +163,8 @@ export function inspectHandoff(text, pins, marker, prose) {
       if ((section && !filled) || section >= sections.length || +heading[1] !== section + 1 ||
           !heading[2].includes(sections[section])) return pending('structure')
       historical = false
+      originals[section].pop()
+      originals.push([original])
       section++
       if (section === 9) insert = index + 1
       filled = false
@@ -163,7 +183,7 @@ export function inspectHandoff(text, pins, marker, prose) {
   const intro = rows.filter(r => r.section === 0).map(r => r.text).join('\n')
   if (fence || section !== sections.length || !filled || !intro.includes('用途') ||
       !intro.includes('当前最重要的事实')) return pending('structure')
-  const { missing, detail } = checkPins(pins, rows, text)
+  const { missing, detail } = checkPins(pins, rows, text, originals)
   if (detail) return pending(detail)
   if (!spill && !missing.length) return { status: 'verified' }
   body.splice(insert, 0, ...missing)
