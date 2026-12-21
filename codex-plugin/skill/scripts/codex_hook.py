@@ -164,7 +164,9 @@ def handle(payload, state_dir=None):
     command = None
     query = None
     share = None
+    budget = None
     if event == "UserPromptSubmit" and isinstance(payload.get("prompt"), str):
+        budget = re.fullmatch(r"(?:/?guard|\$ctx-guard) budget(?: (.*))?", payload["prompt"].strip(), re.I)
         share = re.fullmatch(r"(?:/?guard|\$ctx-guard) share(?: (.*))?", payload["prompt"].strip(), re.I)
         # An explicit project note belongs to a separate store. It must never
         # flow through task_request, a recall answer, or automatic recovery.
@@ -333,6 +335,13 @@ def handle(payload, state_dir=None):
                 if not request:
                     return {}
                 source = "prompt"
+        if budget:
+            if not state or state.get("closed") or state.get("pending") or not context_card.same_scope(state, tool_cwd):
+                return context(event, "当前任务范围或首报尚未确认，未计算摘要用量。")
+            if budget[1] is None:
+                return context(event, context_card.budget(state))
+            return sessions.mutate(session_id, root, lambda s: context(
+                event, context_card.budget(s, budget[1])), state_dir)
         if share:
             if not state or sessions.canonical(tool_cwd) != state["root"]:
                 return context(event, "当前会话范围未确认，未共享。")
