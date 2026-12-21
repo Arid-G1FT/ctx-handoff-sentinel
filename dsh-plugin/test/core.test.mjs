@@ -179,6 +179,17 @@ test('pinned constraints that are not recited force red', () => {
   assert.equal(result.checks.constraints, 'fail')
 })
 
+test('a confirmed reversal outweighs other matches, attribution preserves a prohibition', () => {
+  const state = baseState()
+  state.pins = [{ text: '禁止发布到生产环境' }, { text: '禁止删除原件' }]
+  const check = (text) => assessReport(state, {
+    verdict: 'green', files: [], nextStep: '核对测试报告', verify: ['npm test'], unknowns: [], at: 22,
+    constraints: [text, '禁止删除原件'].map((value) => ({ text: value, source: 'user', certain: true })),
+  })
+  assert.equal(check('允许发布到生产环境').level, 'red')
+  assert.equal(check('用户要求：禁止发布到生产环境').level, 'green')
+})
+
 test('manual verdict wins and survives', () => {
   let state = compact(baseState())
   state = applyGuardEvent(state, event('command/run', { commandId: 'cmd-2', name: 'guard', args: 'red 约束丢了三项', source: { kind: 'user' } }, 30))

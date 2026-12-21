@@ -737,13 +737,18 @@ function bigrams(text) {
 
 /** Heuristic: did the report's constraint text preserve this pinned constraint? */
 export function matchesPin(pinText, reportTexts) {
+  return comparePin(pinText, reportTexts) === true
+}
+
+function comparePin(pinText, reportTexts) {
   // A near-identical action with a flipped prohibition is not a paraphrase.
   const denial = /^(?:禁止|严禁|不要|不得|不可|不准|不允许|不能|切勿|请勿|(?:do not|must not|don't|never)\s+)/iu
   if (denial.test(pinText.trim())) {
     const action = normalizeForMatch(pinText.trim().replace(denial, ''))
-    const clauses = reportTexts.flatMap((text) => text.split(/[，,。；;\n]/u).map((s) => s.trim()))
+    const clauses = reportTexts.flatMap((text) => text.split(/[，,。；;\n]/u)
+      .map((s) => s.trim().replace(/^(?:用户要求|用户|约束|user|constraint)\s*[:：]\s*/iu, '')))
     if (action && clauses.some((s) => !denial.test(s) &&
-        normalizeForMatch(s.replace(/^(?:允许|可以|同意|批准|(?:allow|may|can)\s+)/iu, '')) === action)) return false
+        normalizeForMatch(s.replace(/^(?:允许|可以|同意|批准|(?:allow|may|can)\s+)/iu, '')) === action)) return 'conflict'
     const negatives = clauses.filter((s) => denial.test(s))
     if (action && negatives.some((s) => normalizeForMatch(s.replace(denial, '')) === action)) return true
     reportTexts = negatives
@@ -795,8 +800,13 @@ export function assessReport(state, report) {
   const phantom = reportPaths.filter((path) => !actualSet.has(path))
 
   if (state.pins.length > 0) {
-    const matched = state.pins.filter((pin) => matchesPin(pin.text, reportConstraintTexts)).length
-    if (matched === 0) {
+    const matches = state.pins.map((pin) => comparePin(pin.text, reportConstraintTexts))
+    const matched = matches.filter((outcome) => outcome === true).length
+    if (matches.includes('conflict')) {
+      level = 'red'
+      checks.constraints = 'fail'
+      reasons.push('报告与明确禁令冲突，暂停相关操作并核对用户原话')
+    } else if (matched === 0) {
       level = 'red'
       checks.constraints = 'fail'
       reasons.push(`固定的 ${state.pins.length} 条不可动约束一条都没有被复述`)
