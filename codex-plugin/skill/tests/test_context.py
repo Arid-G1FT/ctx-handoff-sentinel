@@ -163,3 +163,27 @@ class ContextTests(unittest.TestCase):
         self.assertIn("已撤销", memory("revoke api"))
         self.assertNotIn("BASE-184", memory("read api"))
         self.assertIn("已删除", memory("delete api"))
+
+    def test_share_one_current_record_only_to_named_agent(self):
+        import re
+        self.ask("目标：整理样本 A-771\n进度：私有记录 PRIVATE-8")
+        key = re.search(r"\[([0-9a-f]{16})\]", self.ask("guard find A-771"))[1]
+
+        def child(agent, tool_id):
+            return self.event("PostToolUse", agent_id=agent, tool_use_id=tool_id, tool_name="noop")
+
+        self.assertFalse(child("worker", "old"))
+        self.assertIn("待送达", self.ask(f"guard share worker {key}"))
+        self.assertFalse(child("worker", "old"))
+        self.assertFalse(child("someone-else", "new"))
+        result = child("worker", "new")
+        self.assertIn("A-771", result)
+        self.assertNotIn("PRIVATE-8", result)
+        self.assertIn("不授予权限", result)
+        self.assertFalse(child("worker", "more"))
+        self.ask(f"guard share worker {key}")
+        self.ask("guard share cancel")
+        self.assertFalse(child("worker", "end"))
+        self.ask(f"guard share worker {key}")
+        self.ask("新任务：测试隔离")
+        self.assertFalse(child("worker", "later"))

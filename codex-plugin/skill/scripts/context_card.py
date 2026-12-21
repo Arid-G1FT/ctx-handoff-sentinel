@@ -124,6 +124,38 @@ def pack(state, limit=2048):
     return NOTICE + warning + "".join(lines)
 
 
+def shareable(state, key):
+    for row in entries(state):
+        if (pin_key(row)[:16] == key and row["kind"] in ("目标", "进度")
+                and row["source"] == "UserPromptSubmit" and len(row["text"]) <= 160
+                and not GRANT.search(row["text"]) and "已隐藏" not in row["text"]):
+            return row
+    return None
+
+
+def share(state, args, cwd):
+    if args == "cancel":
+        state.pop("sharedEntry", None)
+        return "已取消未送达的共享。"
+    match = re.fullmatch(r"([a-zA-Z0-9_.-]{1,128}) ([a-f0-9]{16})", args)
+    if (not match or state.get("pending") or state.get("closed") or not same_scope(state, cwd)
+            or not shareable(state, match[2])):
+        return "仅能共享当前用户任务目标或进度。用法 guard share 子代理ID 条目编号"
+    state["sharedEntry"] = {"agent": match[1], "key": match[2], "epoch": state["epoch"]}
+    return "已登记一条共享，待送达。仅发给同会话指定子代理的下一次工具回执，可用 guard share cancel 取消。"
+
+
+def consume(state, agent, cwd):
+    target = state.get("sharedEntry")
+    if not target or target["agent"] != agent:
+        return ""
+    state.pop("sharedEntry")
+    if state["pending"] or state["epoch"] != target["epoch"] or not same_scope(state, cwd):
+        return ""
+    row = shareable(state, target["key"])
+    return NOTICE + "\n用户点名共享的单条材料 " + json.dumps(row, ensure_ascii=False) if row else ""
+
+
 def show(state, command):
     if command.lower() == "pack":
         return pack(state)
