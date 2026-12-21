@@ -159,6 +159,16 @@ function compactionFailed(data) {
 
 export const resumesTask = (text) => /^(?:继续|请继续|继续执行|继续推进|下一步|continue|proceed)[。.!！]?$/iu.test(text.trim())
 
+function expireAudit(state) {
+  const patch = { auditRevision: state.auditRevision + 1 }
+  if (state.report?.inbox) {
+    patch.report = null
+    // A newer compaction or foreground probe owns its own lifecycle.
+    if (state.probe.status === 'answered' && state.probe.answerSeq === state.report.seq) patch.probe = emptyProbe()
+  }
+  return patch
+}
+
 function foldNotice(state, source, event, time) {
   const machine = source[REPORT_FIELD]
   if (typeof machine !== 'string' || !machine.trim()) return state
@@ -170,7 +180,10 @@ function foldNotice(state, source, event, time) {
     state.lastCompaction?.seq ?? null,
   )
   if (report === null) return state
-  if (source.guardInbox !== undefined) report.inbox = true
+  if (source.guardInbox !== undefined) {
+    report.inbox = true
+    report.project = source.guardInbox.project
+  }
   report.assessment = assessReport(state, report, source.guardCardCheck)
   return touch(state, {
     probe: {
@@ -314,8 +327,10 @@ export function applyGuardEvent(state, event) {
     case 'user/message': {
       const sourceKind = isObject(data.source) ? stringOr(data.source.kind) : ''
       if (sourceKind === 'user' && (data.source.principal !== undefined || !resumesTask(textOfContent(data.content)))) {
-        const expired = state.report?.inbox ? { report: null, probe: emptyProbe() } : {}
-        state = touch(state, { ...expired, auditRevision: state.auditRevision + 1 }, time)
+        state = touch(state, expireAudit(state), time)
+      } else if (sourceKind === 'user' && state.report?.inbox) {
+        // Re-evaluate the live branch at the view boundary even on a plain continuation.
+        state = touch(state, {}, time)
       }
       if (sourceKind === RECOVERY_SOURCE) return state
       if (sourceKind === PROBE_SOURCE) {
@@ -414,7 +429,7 @@ function applyGuardCommand(state, args, resultText, time, seq, pendingCommands) 
   const command = parseGuardCommand(args)
   let patch = { pendingCommands }
   if (['pin', 'unpin', 'verdict', 'reset'].includes(command.verb)) {
-    patch.auditRevision = state.auditRevision + 1
+    patch = { ...patch, ...expireAudit(state) }
   }
   if (command.verb === 'verdict') {
     patch = {

@@ -157,12 +157,21 @@ function normalizeOptions(config) {
   }
 }
 
+// Keep the log fold deterministic. Check the current Git scope only at read
+// boundaries, including restored snapshots and live projection updates.
+function scopedState(state) {
+  if (!state.report?.inbox || state.report.project === projectScope({ header: { cwd: state.cwd } })) return state
+  const probe = state.probe.answerSeq === state.report.seq
+    ? { ...state.probe, status: '历史自检，当前任务待核验' } : state.probe
+  return { ...state, report: null, probe }
+}
+
 function cacheView(state) {
-  let view = VIEW_CACHE.get(state)
-  if (view === undefined) {
-    view = buildView(state)
-    VIEW_CACHE.set(state, view)
-  }
+  const visible = scopedState(state)
+  const cached = VIEW_CACHE.get(state)
+  if (cached && cached.report === visible.report) return cached.view
+  const view = buildView(visible)
+  VIEW_CACHE.set(state, { report: visible.report, view })
   return view
 }
 
@@ -217,7 +226,7 @@ export function apply(ctx, config) {
   /** Read the guard projection state; never throw into a command or event handler. */
   const readState = (session) => {
     try {
-      return ctx.sessionProjections.stateOf(session, 'contextGuard') ?? initialGuardState(session.header)
+      return scopedState(ctx.sessionProjections.stateOf(session, 'contextGuard') ?? initialGuardState(session.header))
     } catch (error) {
       logger.warn(`dsh-context-guard: cannot read projection state: ${String(error)}`)
       return initialGuardState(session.header)
@@ -483,6 +492,17 @@ export function apply(ctx, config) {
     }
   }
 
+  const durableInbox = (agent) => {
+    const session = agent.session
+    if (!agent.inbox || !session.id || session.header?.id !== session.id || !Number.isSafeInteger(session.seq)) return false
+    try {
+      const inbox = ctx.sessionProjections.stateOf(session, 'inbox')
+      return Array.isArray(inbox?.['next-turn']) && Array.isArray(inbox?.['next-step'])
+    } catch {
+      return false
+    }
+  }
+
   /**
    * Fold one background verdict back into the session.
    *
@@ -508,8 +528,8 @@ export function apply(ctx, config) {
     // Bind the notice to this insertion, not to a future model turn. Older
     // hosts without a durable inbox keep the user/message delivery path.
     const session = agent.session
-    if (agent.inbox && session.header?.id === session.id && Number.isSafeInteger(session.seq)) {
-      message.source.guardInbox = { session: session.id, seq: session.seq, id: message.id }
+    if (durableInbox(agent)) {
+      message.source.guardInbox = { session: session.id, seq: session.seq, id: message.id, project: outcome.scope.project }
     }
     // Preserve the existing red wake-up policy. Quiet reports cost no extra turn.
     const red = outcome.assessment !== null && outcome.assessment !== undefined && outcome.assessment.level === 'red'
@@ -989,6 +1009,9 @@ export function apply(ctx, config) {
               ].join('\n'),
             }
           }
+          const epoch = state.lastCompaction?.seq ?? null
+          if (activeAudits.get(session) === epoch) return failure('当前会话已有后台自检正在运行，请等待本次结果。')
+          activeAudits.set(session, epoch)
           try {
             const compaction = latestCompaction(session)
             const target = auditTarget(session)
@@ -1011,6 +1034,8 @@ export function apply(ctx, config) {
           } catch (error) {
             logger.warn(`dsh-context-guard: background self-check failed: ${String(error)}`)
             return { kind: 'error', text: `后台自检失败：${String(error)}` }
+          } finally {
+            if (activeAudits.get(session) === epoch) activeAudits.delete(session)
           }
         }
         try {
