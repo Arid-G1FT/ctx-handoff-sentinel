@@ -26,7 +26,8 @@ class ProjectNotesTests(unittest.TestCase):
         return project_notes.execute(command, {"root": str(root or self.root)}, store or self.store)
 
     def test_scoped_labels_are_sensitive(self):
-        for key in ("API_TOKEN", "CLIENT_SECRET", "DEFAULT_PASSWORD", "SECRET_KEY"):
+        for key in ("API_TOKEN", "CLIENT_SECRET", "DEFAULT_PASSWORD", "SECRET_KEY",
+                    "SERVICE_API_KEY", "DEV_SSH_KEY", "ADMIN_OTP"):
             self.assertIn("拒绝", self.run_note("save cfg " + key + "=DEMO_ONLY"))
 
     def test_scoped_worktree_is_part_of_identity(self):

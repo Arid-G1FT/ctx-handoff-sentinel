@@ -176,10 +176,10 @@ def handle(payload, state_dir=None):
             if state.get("pending") or state.get("closed"):
                 return {"systemMessage": "请在首报完成后的当前主会话中查询项目记忆。"}
             return {"systemMessage": execute(memory[1] or "", state, state_dir)}
-        query = re.fullmatch(r"(?:/?guard|\$ctx-guard) (card|pack|(?:find|read)(?: .*)?)", payload["prompt"].strip(), re.I)
-        match = re.fullmatch(r"(?:/?guard|\$ctx-guard)(?:\s+(status|状态|show|check))?",
         if re.search(r"(?:\bguard|\$ctx-guard)\s+memory\b", payload["prompt"], re.I):
             return {"systemMessage": "项目记忆命令须单独输入。未处理或加入任务卡。"}
+        query = re.fullmatch(r"(?:/?guard|\$ctx-guard) (card|pack|(?:find|read)(?: .*)?)", payload["prompt"].strip(), re.I)
+        match = re.fullmatch(r"(?:/?guard|\$ctx-guard)(?:\s+(status|状态|show|check))?",
                              payload["prompt"].strip(), re.IGNORECASE)
         if match:
             command = (match[1] or "status").casefold()

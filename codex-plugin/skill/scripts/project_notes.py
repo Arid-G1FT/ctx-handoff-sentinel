@@ -23,9 +23,8 @@ MAX_STORE = 384 * 1024
 KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}", re.ASCII)
 TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", re.ASCII)
 SENSITIVE = re.compile(
-    r"(?:^|[_\W])(?:password|passwd|secret|token|bearer|credentials?|authorization)(?=[_\W]|$)|"
-    r"\S+@\S+\.\S+|\b(?:password|passwd|secret|token|bearer|credentials?|authorization|"
-    r"api[_ -]?key|otp|ssh[_ -]?key)\b|\b(?:sk-|gh[porsu]_|github_pat_|AKIA)[a-z0-9_\-]{8,}|"
+    r"\S+@\S+\.\S+|(?:^|[_\W])(?:password|passwd|secret|token|bearer|credentials?|authorization|"
+    r"api[_ -]?key|otp|ssh[_ -]?key)(?=[_\W]|$)|\b(?:sk-|gh[porsu]_|github_pat_|AKIA)[a-z0-9_\-]{8,}|"
     r"\bpin\s*[:=]?\s*\d{4,}|private key|密码|口令|密钥|凭据|令牌|验证码", re.I
 )
 INSTRUCTION = re.compile(
