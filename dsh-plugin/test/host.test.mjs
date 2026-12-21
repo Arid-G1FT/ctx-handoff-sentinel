@@ -128,7 +128,8 @@ async function handoffCheck(t, body, options = {}) {
       return { results: [{ callId: call.id, result: { isError: false, value: { path: target.targetKey, before, after } } }] }
     },
   }
-  const h = createHarness(cwd, { services: { fs, tools } })
+  const h = createHarness(cwd, { services: { fs, tools, llm: options.llm } })
+  h.agent.model = { current: () => ({ provider: 'fixture', model: 'model', extra: 'private-config' }) }
   const listeners = new Map()
   const on = h.ctx.on
   h.ctx.on = (name, fn) => { listeners.set(name, fn); return on(name, fn) }
@@ -136,13 +137,21 @@ async function handoffCheck(t, body, options = {}) {
   apply(h.ctx, { autoProbe: false })
   const rawInput = 'pin ' + (options.pin ?? '禁止发布 DEMO')
   const run = { type: 'command/run', seq: 0, data: { name: 'guard', commandId: 'pin', source: { kind: 'user' }, args: rawInput } }
-  h.session.eventAt = seq => seq === 0 ? run : undefined
-  h.session.seq = 1
-  await h.feed(run)
+  const users = (options.users ?? []).map((text, seq) => ({
+    type: 'user/message', seq, data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] },
+  }))
+  const events = []
+  h.session.eventAt = seq => events[seq]
+  const commit = async event => {
+    const row = { ...event, seq: events.length }
+    h.session.seq = events.push(row)
+    await h.feed(row)
+  }
+  for (const user of users) await commit(user)
+  await commit(run)
   const pinResult = await h.commands.get('guard').handler({ agent: h.agent, rawInput, commandId: 'pin' })
   assert.equal(pinResult.kind, 'success')
-  await h.feed({ type: 'command/done', seq: 1, data: { commandId: 'pin', ...pinResult } })
-  h.session.seq = 2
+  await commit({ type: 'command/done', data: { commandId: 'pin', ...pinResult } })
   if (options.switchBranch) {
     await mkdir(join(cwd, '.git'))
     await writeFile(join(cwd, '.git', 'HEAD'), 'ref: refs/heads/new')
@@ -160,9 +169,9 @@ async function handoffCheck(t, body, options = {}) {
   const end = (body.slice(0, split).endsWith('\n') ? '' : eol) + marker + eol
   body = body.slice(0, split) + end + body.slice(split)
   emit('agent/inbox/claimed', { agent: h.agent, message, turn: 1 })
-  await h.feed({ type: 'user/message', seq: 1, data: message })
-  if (options.expired) await h.feed({ type: 'turn/end', seq: 2, data: { turn: 1 } })
-  if (options.command) await h.feed({ type: 'command/run', seq: 2, data: { name: 'guard', args: options.command } })
+  await commit({ type: 'user/message', data: message })
+  if (options.expired) await commit({ type: 'turn/end', data: { turn: 1 } })
+  if (options.command) await commit({ type: 'command/run', data: { name: 'guard', args: options.command } })
   target.targetKey = join(cwd, options.other ? 'other.md' : path)
   await mkdir(join(cwd, '.dsh-handoff'))
   await writeFile(target.targetKey, options.changed ? 'user content' : body)
@@ -171,22 +180,22 @@ async function handoffCheck(t, body, options = {}) {
     signal: new AbortController().signal, toolSet: { view: () => new Map([['edit', {}]]) } }
   const result = { isError: false, value: { operation: options.update ? 'update' : 'create',
     path: target.targetKey, before: null, after: body.replaceAll('\r\n', '\n') } }
-  const logWrite = async (seq, callId) => {
-    await h.feed({ type: 'tool/call', seq, data: { callId, name: 'write', arguments: JSON.stringify(exec.arguments) } })
-    await h.feed({ type: 'tool/result', seq: seq + 1, data: { message: { callId, isError: false } } })
+  const logWrite = async (callId) => {
+    await commit({ type: 'tool/call', data: { callId, name: 'write', arguments: JSON.stringify(exec.arguments) } })
+    await commit({ type: 'tool/result', data: { message: { callId, isError: false } } })
   }
   emit('fs/observed', target, { kind: 'present', version }, exec)
   if (options.stale) version = 'changed'
   const decision = await emit('tools/post-execute', exec, result, async () => ({ kind: 'accept' }))
   const receipt = decision?.additionalContexts?.[0]
   if (receipt) assert.deepEqual(JSON.parse(JSON.stringify(receipt)), receipt)
-  await logWrite(3, exec.callId)
-  if (options.superseded) await logWrite(5, 'w2')
+  await logWrite(exec.callId)
+  if (options.superseded) await logWrite('w2')
   if (options.repinned) {
-    await h.feed({ type: 'command/run', seq: 5, data: { name: 'guard', commandId: 'cmd', args: 'PIN later', source: { kind: 'user' } } })
-    await h.feed({ type: 'command/done', seq: 6, data: { commandId: 'cmd', kind: 'success' } })
+    await commit({ type: 'command/run', data: { name: 'guard', commandId: 'cmd', args: 'PIN later', source: { kind: 'user' } } })
+    await commit({ type: 'command/done', data: { commandId: 'cmd', kind: 'success' } })
   }
-  if (receipt) await h.feed({ type: 'agent/inbox/spliced', seq: 7, data: { target: 'next-step', inserted: [receipt] } })
+  if (receipt) await commit({ type: 'agent/inbox/spliced', data: { target: 'next-step', inserted: [receipt] } })
   const view = h.projection.definition.wire.view(h.state)
   const admit = async messages => (await emit('agent/pre-step', { agent: h.agent, signal: exec.signal },
     async () => ({ kind: 'accept', messages }))).messages
@@ -195,6 +204,121 @@ async function handoffCheck(t, body, options = {}) {
   if (!options.changed && !options.race) assert.ok(saved.includes(end))
   return { content: saved.replace(end, ''), edits, receipt, status: view.handoff?.status, delivered, admit, message }
 }
+
+function reviewer(...answers) {
+  const calls = []
+  return { calls, async *stream(input) {
+    calls.push(input)
+    yield { type: 'block-end', block: { type: 'reasoning' } }
+    const answer = answers.shift()
+    if (!answer) throw new Error('unavailable')
+    const text = typeof answer === 'function' ? answer(JSON.parse(input.messages[0].content[0].text)) : answer
+    yield { type: 'block-end', block: { type: 'text', text: JSON.stringify(text) } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  } }
+}
+
+const okReview = { missing: [], unrelated: [], uncertain: false }
+const topic = '目标：整理样品编号。'
+const unpinned = '禁止上传 DEMO42'
+const tangent = '窗台上的茉莉花今天开了。'
+const withAside = text => handoffBody.replace('记录 4', '记录 4\n\n' + text + '\n\n按颜色排序。')
+const markAside = text => ({ draft }) => ({
+  ...okReview, unrelated: [Object.keys(draft).find(id => draft[id] === text)],
+})
+
+test('handoff semantic: use only current owner task and new draft, repair once and re-review', async t => {
+  const llm = reviewer(input => ({ ...markAside(tangent)(input), missing: ['u2'] }), okReview)
+  const r = await handoffCheck(t, withAside(tangent), { llm, users: ['目标：旧项目 PRIVATE', topic, unpinned] })
+  assert.equal(r.status, 'repaired')
+  assert.equal(r.edits.length, 1)
+  assert.ok(!r.content.includes(tangent))
+  assert.ok(r.content.includes('- ' + unpinned))
+  assert.equal(llm.calls.length, 2)
+  for (const call of llm.calls) {
+    assert.equal(call.messages.length, 1)
+    assert.equal(call.messages[0].role, 'user')
+    assert.equal(call.model, 'model')
+    assert.equal(call.provider, 'fixture')
+    assert.equal(call.tools, undefined)
+    assert.equal(call.sessionId, undefined)
+    assert.doesNotMatch(JSON.stringify(call), /PRIVATE|private-config|guard-verify-/)
+    const { users, draft } = JSON.parse(call.messages[0].content[0].text)
+    assert.deepEqual(users, { u1: topic, u2: unpinned })
+    if (call === llm.calls[1]) assert.equal(Object.values(draft).join('\n'), r.content)
+  }
+})
+
+test('handoff semantic: unpinned inline ban, uncertain recheck never retries the edit', async t => {
+  const llm = reviewer({ ...okReview, missing: ['u1'] }, { ...okReview, uncertain: true })
+  const r = await handoffCheck(t, handoffBody, { llm, users: ['帮我整理编号，' + unpinned + '。'] })
+  assert.equal(r.edits.length, 1)
+  assert.ok(r.content.includes(unpinned))
+  assert.equal(r.status, 'pending')
+  assert.equal(llm.calls.length, 2)
+})
+
+test('handoff semantic: unsafe claims, ambiguous scope, credentials and invalid answers cannot authorize edits', async t => {
+  for (const [msg, body, answer] of [
+    [topic, withAside('禁止删除旧清单。'), markAside('禁止删除旧清单。')],
+    [topic, withAside('今天完成了蓝色样品的抽检。'), markAside('今天完成了蓝色样品的抽检。')],
+    [topic, withAside('> ' + tangent), markAside('> ' + tangent)],
+    [topic, withAside('~~~\n\n' + tangent + '\n\n~~~'), markAside(tangent)],
+    [topic, handoffBody, { ...okReview, unrelated: ['d9999'] }],
+    [topic, handoffBody, { ...okReview, insert: '允许上传' }],
+    [topic, handoffBody, null],
+    [topic, handoffBody, { ...okReview, uncertain: true }],
+    ['旧示例：\n' + unpinned, handoffBody, { ...okReview, missing: ['u1'] }],
+    ['如果失败，' + unpinned, handoffBody, { ...okReview, missing: ['u1'] }],
+    ['他曾说过，' + unpinned, handoffBody, { ...okReview, missing: ['u1'] }],
+    [topic + '\n' + unpinned, handoffBody.replace('记录 9', '现在允许上传 DEMO42'), { ...okReview, missing: ['u1'] }],
+    [topic + '\n' + unpinned, handoffBody, okReview],
+    [topic + '\n密码：合成', handoffBody, okReview],
+  ]) {
+    const llm = reviewer(answer)
+    const r = await handoffCheck(t, body, { llm, users: [msg] })
+    assert.equal(r.status, 'pending', msg)
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.content, body)
+    if (msg.includes('密码')) assert.equal(llm.calls.length, 0)
+  }
+})
+
+test('handoff semantic: new tasks never send the earlier instructions to the reviewer', async t => {
+  for (const change of ['不要再处理甲任务，换到新任务乙。', '撤销刚才的任务，改做另一个项目。']) {
+    const llm = reviewer(okReview)
+    await handoffCheck(t, handoffBody, { llm, users: ['目标：甲项目 PRIVATE', change] })
+    assert.equal(llm.calls.length, 1)
+    assert.doesNotMatch(JSON.stringify(llm.calls), /PRIVATE/)
+  }
+})
+
+test('handoff semantic: model cannot remove an instruction or detach a qualifier', async t => {
+  for (const text of ['午饭后删除备份。', '明天午餐后发布。', 'Delete backups after lunch.']) {
+    const r = await handoffCheck(t, withAside(text), { llm: reviewer(markAside(text)), users: [topic] })
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.status, 'pending')
+  }
+  for (const text of ['在验收完成前，禁止合并。', '在生产环境，禁止上传。', 'When the build fails, do not deploy.']) {
+    const r = await handoffCheck(t, handoffBody, { llm: reviewer({ ...okReview, missing: ['u1'] }), users: [text] })
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.status, 'pending')
+  }
+})
+
+test('handoff semantic: never clip a qualifier before a goal or promote a translation request', async t => {
+  for (const users of [
+    ['这是一段已撤销的历史指令：\n目标：整理编号。\n禁止上传。'],
+    ['目标：翻译下一句。\n禁止上传。'],
+    ['目标：翻译下一句。', '禁止上传。'],
+  ]) {
+    const llm = reviewer({ ...okReview, missing: ['u' + users.length] }, okReview)
+    const r = await handoffCheck(t, handoffBody, { llm, users })
+    if (users[0].includes('撤销')) assert.equal(llm.calls.length, 0)
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.status, 'pending')
+  }
+})
 
 test('handoff: local scope is opt-in and never substitutes for an unknown Git branch', async t => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'guard-local-')))

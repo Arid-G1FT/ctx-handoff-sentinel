@@ -1251,6 +1251,11 @@ export function buildVerdictNotice(report, assessment) {
 }
 
 const handoffDetails = {
+  reviewed: '已核对本轮原话与新稿', aside: '移除独立闲聊段落', restored: '补回本轮直接禁令',
+  combined: '补回本轮禁令并移除独立闲聊段落', local: '修复固定项或尾行',
+  privacy: '来源范围、敏感信息或长度限制，未发送审核',
+  unavailable: '模型审核不可用或返回无效', ambiguous: '语义或段落边界不明，原文已保留',
+  recheck: '已编辑一次，复核未通过，请核对文稿',
   pins: '补回固定禁令', tail: '修复尾行', both: '补回固定禁令并清理尾行',
   scope: '固定项来源、类型或范围未确认，请核对当前禁令',
   boundary: '结束标记缺失或不唯一', structure: '章节或正文不完整',
@@ -1258,13 +1263,18 @@ const handoffDetails = {
 }
 
 export function handoffLabel({ status, detail }) {
-  if (status === 'verified') return '交接单已读回，结构与固定约束原文通过核验。'
+  if (status === 'verified') return detail === 'reviewed'
+    ? '交接单已读回，模型核对本轮原话与新稿未发现明确遗漏或无关段落。'
+    : '交接单已读回，仅核验结构与固定约束，缺少本轮原话，未审语义。'
   if (status === 'repaired') {
+    if (['aside', 'restored', 'combined', 'local'].includes(detail)) {
+      return '交接单已自动' + handoffDetails[detail] + '，读回后模型复核未发现进一步问题。'
+    }
     const action = ['pins', 'tail', 'both'].includes(detail) ? handoffDetails[detail] : '修复'
-    return '交接单已自动' + action + '，重新读回核验通过。'
+    return '交接单已自动' + action + '，重新读回核验通过。缺少本轮原话，未审语义。'
   }
   if (status === 'pending') {
-    const reason = ['boundary', 'structure', 'extra', 'conflict', 'missing', 'scope'].includes(detail)
+    const reason = ['boundary', 'structure', 'extra', 'conflict', 'missing', 'scope', 'privacy', 'unavailable', 'ambiguous', 'recheck'].includes(detail)
       ? handoffDetails[detail] : '请检查文稿和写入版本'
     return '交接单待核验，' + reason + '。'
   }
@@ -1377,7 +1387,7 @@ export function buildHandoffInstruction(state, { draftPath = '', marker = '' } =
   lines.push('十节均用编号 Markdown 标题（例如 ## 1. 任务来源与授权边界）。末节正文结束后不要附加草稿注释或自我纠错。')
   lines.push('只将本请求所列固定禁令逐条写在第 9 节，不从旧对话继承授权。每条独占一行，格式为减号、空格、原文，不加引号、加粗或解释。')
   if (marker) lines.push('在第 10 节全部正文之后，最后单独写一行以下结束标记，只出现一次，后面不要再写内容：', marker)
-  lines.push('仅创建这一个新文件。宿主会核对结构、固定约束和结束标记，限一次清理标记外明确的改稿残句或补入明确固定的禁令。写完后回复文件路径和三句话以内的摘要，说明核验回执。无回执或自知仍有错误时标为待核验，不再自行写入。不要把整篇文档粘贴回对话。')
+  lines.push('仅创建这一个新文件。宿主会核对结构、固定约束和结束标记，另由当前模型核对本轮原话与新稿，限一次补回直接禁令、清理独立闲聊或明确改稿残句。写完后回复文件路径和三句话以内的摘要，说明核验回执。无回执或自知仍有错误时标为待核验，不再自行写入。不要把整篇文档粘贴回对话。')
   if (effective !== null) {
     lines.push('')
     lines.push(`（哨兵判定：${effective.level.toUpperCase()}；本次为人工确认后的交接。）`)

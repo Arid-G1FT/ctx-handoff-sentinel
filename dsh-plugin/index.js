@@ -15,6 +15,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { admitHandoffReceipts, installHandoffCheck, safeBan } from './lib/handoff-check.js'
+import { reviewScope } from './lib/handoff-review.js'
 import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
@@ -294,7 +295,9 @@ export function apply(ctx, config) {
     return null
   }
 
+  const review = reviewScope(safeBan)
   const observeTask = (session, event) => {
+    review.observe(session, event)
     if (typeof session.eventAt !== 'function' || !Number.isSafeInteger(event.seq)) return
     const committed = session.eventAt(event.seq)
     if (committed === undefined || committed.seq < (session.inheritedEventCount ?? 0)) return
@@ -597,7 +600,13 @@ export function apply(ctx, config) {
         }
         const current = () => !guestTurns.has(session) && currentTask(session) === task &&
           session.header.cwd === state.cwd && projectScope(session, { localDirectory: true }) === project
-        handoffCheck.track(agent, message, draftPath, { pins, marker, current, uncertain })
+        const users = review.capture(session, project)
+        let route
+        try {
+          const selected = agent.model?.current?.()
+          if (selected) route = { provider: selected.provider, model: selected.model }
+        } catch { /* unavailable */ }
+        handoffCheck.track(agent, message, draftPath, { pins, marker, current, uncertain, users, route })
       }
       agent.followup(message)
       return message.id
@@ -1170,7 +1179,7 @@ export function apply(ctx, config) {
           return {
             kind: 'success',
             text: [
-              '已把写交接单的请求交给模型。',
+              '已把写交接单的请求交给模型。当前模型将另行审核本轮用户原话与新稿，可能经云端并计费。',
               '它会按十段框架写一份完整文档（授权边界 / 目标与验收 / 进度盘点 / 决策与被否决 / 文件清单 / 坑与失败 / 卡点 / 下一步 / 约束 / 复跑命令），完成后回复文件路径。',
               '想要不依赖模型的确定性草稿，用 `/guard handoff draft`。',
             ].join('\n'),
