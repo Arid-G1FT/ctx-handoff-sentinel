@@ -114,6 +114,9 @@ test('only show verification for the requested handoff', async (t) => {
   assert.match(status('R', 'pending'), /待核验/)
   assert.match(status('R', 'repaired'), /自动修复尾行/)
   assert.match(status('R', 'verified'), /结构与固定约束/)
+  assert.match(status('R', 'verified', 'reviewed'), /文稿.*不授予执行权限/)
+  assert.match(status('R', 'repaired', 'restored'), /不授予执行权限/)
+  assert.match(status('R', 'pending', 'unsupported'), /授权或完成.*不授予执行权限/)
 })
 
 test('later dismisses only one verdict, including after a remount', async (t) => {

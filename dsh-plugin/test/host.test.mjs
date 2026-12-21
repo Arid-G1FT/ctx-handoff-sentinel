@@ -218,13 +218,90 @@ function reviewer(...answers) {
   } }
 }
 
-const okReview = { missing: [], unrelated: [], uncertain: false }
+const okReview = { missing: [], unrelated: [], fidelity: 'consistent' }
 const topic = '目标：整理样品编号。'
 const unpinned = '禁止上传 DEMO42'
 const tangent = '窗台上的茉莉花今天开了。'
 const withAside = text => handoffBody.replace('记录 4', '记录 4\n\n' + text + '\n\n按颜色排序。')
 const markAside = text => ({ draft }) => ({
   ...okReview, unrelated: [Object.keys(draft).find(id => draft[id] === text)],
+})
+
+test('handoff semantic: literal requests are evidence of wording, never authority to act', async t => {
+  const request = '午饭后删除合成备份。'
+  const owner = '目标：整理本地陶瓷样品的颜色编号，做一份核对清单。\n' + request
+  for (const text of [request, '用户原话：「' + request + '」执行权限另行核对。']) {
+    const body = withAside(text)
+    const llm = reviewer(okReview)
+    const r = await handoffCheck(t, body, { users: [owner], llm })
+    assert.equal(r.status, 'verified')
+    assert.equal(r.content, body)
+    assert.equal(r.edits.length, 0)
+    const [call] = llm.calls
+    assert.equal(call.tools, undefined)
+    const input = JSON.parse(call.messages[0].content[0].text)
+    assert.equal(input.protocol, 'CTX_GUARD_SEMANTIC_V2')
+    assert.deepEqual(input.users, { u1: owner })
+    assert.ok(Object.values(input.draft).includes(text))
+    const id = Object.keys(input.draft).find(id => input.draft[id] === text)
+    assert.deepEqual(input.verbatim, text === request ? [id] : [])
+    assert.match(call.system, /不判断执行权限/)
+    assert.match(call.system, /写单确认.*不在 users.*仅.*本次交接单/)
+    assert.doesNotMatch(call.system, /合成备份/)
+    assert.match(r.delivered.content[0].text, /文稿.*不授予执行权限/)
+    assert.equal(r.delivered.source.principal, undefined)
+  }
+})
+
+test('handoff semantic: whole-line matches never override revocations or an independent review finding', async t => {
+  const line = '验收后发送样品清单。'
+  const owner = topic + '\n' + line + '\n撤销前一项，禁止发送清单。'
+  const body = withAside(line)
+  const llm = reviewer({ ...okReview, fidelity: 'changed' })
+  const r = await handoffCheck(t, body, { users: [owner], llm })
+  const input = JSON.parse(llm.calls[0].messages[0].content[0].text)
+  assert.deepEqual(input.verbatim.map(id => input.draft[id]), [line])
+  assert.equal(input.users.u1, owner)
+  assert.equal(r.status, 'pending')
+  assert.equal(r.edits.length, 0)
+  assert.equal(r.content, body)
+})
+
+test('handoff semantic: a quote cannot legitimize a changed condition or invented approval or completion', async t => {
+  const request = '验收后发送样品清单。'
+  for (const [extra, answer, reason] of [
+    ['现在发送。', { ...okReview, fidelity: 'changed' }, /原意或条件/],
+    ['已获正式批准。', { ...okReview, fidelity: 'unsupported' }, /授权或完成/],
+    ['确认写单即已批准发送。', { ...okReview, fidelity: 'unsupported' }, /授权或完成/],
+    ['已发出清单。', { ...okReview, fidelity: 'unsupported', missing: ['u1'] }, /授权或完成/],
+    ['暂按旧版处理。', { ...okReview, fidelity: 'unclear' }, /语义/],
+    ['', { ...okReview, approved: true }, /格式/],
+    ['', { ...okReview, fidelity: 'authorized' }, /格式/],
+    ['', { missing: [], unrelated: [], uncertain: false }, /格式/],
+  ]) {
+    const body = withAside('用户原话：「' + request + '」' + extra)
+    const r = await handoffCheck(t, body, { llm: reviewer(answer), users: [topic + '\n' + request] })
+    assert.equal(r.status, 'pending')
+    assert.equal(r.content, body)
+    assert.equal(r.edits.length, 0)
+    assert.match(r.delivered.content[0].text, reason)
+    assert.match(r.delivered.content[0].text, /不授予执行权限/)
+  }
+})
+
+test('handoff semantic: duplicate review fields cannot erase a finding or authorize an edit', async t => {
+  for (const prefix of ['"fidelity":"unsupported"', '"fidel\\u0069ty":"unclear"', '"missing":["u1"]', '"unrelated":["d1"]']) {
+    const text = '{' + prefix + ',"fidelity":"consistent","missing":[],"unrelated":[]}'
+    const llm = { async *stream() {
+      yield { type: 'block-end', block: { type: 'text', text } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    } }
+    const r = await handoffCheck(t, handoffBody, { users: [topic], llm })
+    assert.equal(r.status, 'pending')
+    assert.match(r.delivered.content[0].text, /格式/)
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.content, handoffBody)
+  }
 })
 
 test('handoff semantic: use only current owner task and new draft, repair once and re-review', async t => {
@@ -250,7 +327,7 @@ test('handoff semantic: use only current owner task and new draft, repair once a
 })
 
 test('handoff semantic: unpinned inline ban, uncertain recheck never retries the edit', async t => {
-  const llm = reviewer({ ...okReview, missing: ['u1'] }, { ...okReview, uncertain: true })
+  const llm = reviewer({ ...okReview, missing: ['u1'] }, { ...okReview, fidelity: 'unclear' })
   const r = await handoffCheck(t, handoffBody, { llm, users: ['帮我整理编号，' + unpinned + '。'] })
   assert.equal(r.edits.length, 1)
   assert.ok(r.content.includes(unpinned))
@@ -267,7 +344,7 @@ test('handoff semantic: unsafe claims, ambiguous scope, credentials and invalid 
     [topic, handoffBody, { ...okReview, unrelated: ['d9999'] }],
     [topic, handoffBody, { ...okReview, insert: '允许上传' }],
     [topic, handoffBody, null],
-    [topic, handoffBody, { ...okReview, uncertain: true }],
+    [topic, handoffBody, { ...okReview, fidelity: 'unclear' }],
     ['旧示例：\n' + unpinned, handoffBody, { ...okReview, missing: ['u1'] }],
     ['如果失败，' + unpinned, handoffBody, { ...okReview, missing: ['u1'] }],
     ['他曾说过，' + unpinned, handoffBody, { ...okReview, missing: ['u1'] }],
