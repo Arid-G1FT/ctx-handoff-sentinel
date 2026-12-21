@@ -5,6 +5,8 @@ import {
   PROBE_MARKER,
   PROBE_SOURCE,
   REPORT_FIELD,
+  matchesPin,
+  stateSchema,
   adviceFor,
   buildAdviceMessage,
   applyGuardEvent,
@@ -269,7 +271,15 @@ test('view is stable for unchanged state', () => {
   const second = buildView(state)
   assert.notEqual(first, second) // buildView returns a fresh object; the plugin caches it by state
   assert.equal(first.headline, second.headline)
-  assert.equal(first.v, 7)
+  assert.equal(first.v, 8)
+  assert.throws(() => stateSchema.parse({ ...state, v: 7 }), /unsupported/)
+})
+
+test('explicit polarity reversal cannot pass by sharing words', () => {
+  assert.equal(matchesPin('禁止发布到生产环境', ['允许发布到生产环境']), false)
+  assert.equal(matchesPin('禁止发布到生产环境', ['不得发布到生产环境']), true)
+  assert.equal(matchesPin('禁止发布到生产环境', ['禁止发布到生产环境', '允许发布到生产环境']), false)
+  assert.equal(matchesPin('Do not deploy to production', ['Deploy to production']), false)
 })
 
 test('status text is readable', () => {

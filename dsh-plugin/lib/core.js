@@ -30,7 +30,7 @@ export const ADVICE_MARKER = '[[DSH-CONTEXT-GUARD:ADVICE]]'
  */
 export const REPORT_FIELD = 'guardReport'
 /** Wire/state semantic version. Bump when the fold semantics change. */
-export const STATE_VERSION = 7
+export const STATE_VERSION = 8
 
 const MAX_FILES = 200
 const MAX_PINS = 20
@@ -737,6 +737,17 @@ function bigrams(text) {
 
 /** Heuristic: did the report's constraint text preserve this pinned constraint? */
 export function matchesPin(pinText, reportTexts) {
+  // A near-identical action with a flipped prohibition is not a paraphrase.
+  const denial = /^(?:禁止|严禁|不要|不得|不可|不准|不允许|不能|切勿|请勿|(?:do not|must not|don't|never)\s+)/iu
+  if (denial.test(pinText.trim())) {
+    const action = normalizeForMatch(pinText.trim().replace(denial, ''))
+    const clauses = reportTexts.flatMap((text) => text.split(/[，,。；;\n]/u).map((s) => s.trim()))
+    if (action && clauses.some((s) => !denial.test(s) &&
+        normalizeForMatch(s.replace(/^(?:允许|可以|同意|批准|(?:allow|may|can)\s+)/iu, '')) === action)) return false
+    const negatives = clauses.filter((s) => denial.test(s))
+    if (action && negatives.some((s) => normalizeForMatch(s.replace(denial, '')) === action)) return true
+    reportTexts = negatives
+  }
   const haystack = reportTexts.join('\n')
   const normalizedPin = normalizeForMatch(pinText)
   if (normalizedPin.length === 0) return true

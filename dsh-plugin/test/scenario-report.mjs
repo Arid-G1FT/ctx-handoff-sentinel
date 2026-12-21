@@ -10,6 +10,7 @@
 
 import {
   PROBE_SOURCE,
+  adviceFor,
   applyGuardEvent,
   buildHandoffMarkdown,
   buildProbePrompt,
@@ -130,7 +131,7 @@ function scenario(label, build) {
     console.log(`| 证据 | 实际写入 ${counts.actualFiles}，报告列出 ${counts.reportedFiles}，漏报 ${counts.missing}，未记录 ${counts.phantom}，约束命中 ${counts.pinsMatched}/${counts.pins} |`)
     console.log(`| 原因 | ${reportState.assessment.reasons.join('；') || '无'} |`)
   }
-  console.log(`| 建议 | ${effective === null ? '尚无' : effective.level === 'green' ? '🟢 可继续，可扩范围' : effective.level === 'yellow' ? '🟡 只做当前子目标，不扩范围' : '🔴 立即 /guard handoff'} |`)
+  console.log(`| 建议 | ${adviceFor(effective?.level)} |`)
   return state
 }
 
