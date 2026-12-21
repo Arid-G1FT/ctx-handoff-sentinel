@@ -7,6 +7,15 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { apply } from '../index.js'
 import { PROBE_SOURCE, REPORT_FIELD } from '../lib/core.js'
 
+// CI checks out a detached merge commit. Make the branch contract explicit.
+async function project(t, ref = 'ref: refs/heads/main') {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'guard-beta-')))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  await mkdir(join(cwd, '.git'))
+  await writeFile(join(cwd, '.git', 'HEAD'), ref + '\n')
+  return cwd
+}
+
 function harness(cwd, options = {}, header = {}, inherited = []) {
   const projections = new Map()
   const events = [...inherited]
@@ -62,7 +71,7 @@ function harness(cwd, options = {}, header = {}, inherited = []) {
 test('panel and retrieval use only owned, authenticated user inputs and pins', async (t) => {
   const inherited = [{ seq: 0, type: 'user/message', data: { role: 'user', source: { kind: 'user' },
     content: [{ type: 'text', text: '目标：父会话私有' }] } }]
-  const h = harness(process.cwd(), {}, { isSeeded: true }, inherited)
+  const h = harness(await project(t), {}, { isSeeded: true }, inherited)
   t.after(h.close)
   await h.user('目标：用户目标\n禁止部署\n需要[验收]：回执')
   await h.user('目标：伪造提示', { kind: 'tool' })
@@ -80,7 +89,7 @@ test('panel and retrieval use only owned, authenticated user inputs and pins', a
 })
 
 test('guest cannot read owner material or pin a constraint in a root session', async (t) => {
-  const h = harness(process.cwd())
+  const h = harness(await project(t))
   t.after(h.close)
   await h.user('目标：主用户私有')
   h.ctx.invocation = { peer: { principal: { kind: 'guest' } } }
@@ -94,7 +103,7 @@ test('guest cannot read owner material or pin a constraint in a root session', a
 })
 
 test('an old audit does not settle the new compaction or inject a reference', async (t) => {
-  const h = harness(process.cwd())
+  const h = harness(await project(t))
   t.after(h.close)
   await h.user('目标：合成目标\n禁止部署')
   await h.session.append('compaction/end', { compactionId: 'a' })
@@ -115,7 +124,7 @@ test('an old audit does not settle the new compaction or inject a reference', as
 
 test('an identical committed compaction event does not schedule another self-check', async (t) => {
   let started = 0
-  const h = harness(process.cwd(), { probeDelayMs: 0, services: {
+  const h = harness(await project(t), { probeDelayMs: 0, services: {
     subagents: { startActivation: () => {
       started++
       return { result: Promise.resolve({ stopReason: 'completed', output: 'DSH_GUARD_JSON: {"verdict":"green"}' }) }
@@ -132,7 +141,7 @@ test('an identical committed compaction event does not schedule another self-che
 })
 
 test('native compression recovery is bounded, waits until the first audit and deduplicates', async (t) => {
-  const h = harness(process.cwd(), { recoveryMaxBytes: 560 })
+  const h = harness(await project(t), { recoveryMaxBytes: 560 })
   t.after(h.close)
   await h.user(`目标：${'合成目标'.repeat(270)}\n禁止部署`)
   await h.session.append('compaction/summary', { compactionId: 'c1', summary: [], shadowedSeqs: [0] })
@@ -191,7 +200,7 @@ test('recovery does not carry a previous task or branch into the current task', 
 })
 
 test('recovery evaluates corrections and fulfilled requirements made while the first audit was pending', async (t) => {
-  const h = harness(process.cwd())
+  const h = harness(await project(t))
   t.after(h.close)
   await h.user('目标：合成任务\n禁止部署甲\n禁止覆盖原件\n需要[验收]：旧回执')
   await h.session.append('compaction/summary', { compactionId: 'current', summary: [], shadowedSeqs: [0] })
@@ -206,7 +215,7 @@ test('recovery evaluates corrections and fulfilled requirements made while the f
 })
 
 test('the last explicit goal in one input sets the task boundary for the panel and recovery', async (t) => {
-  const h = harness(process.cwd())
+  const h = harness(await project(t))
   t.after(h.close)
   await h.user('目标：任务甲\n需要[甲]：私有资料\n禁止修改甲\n目标：任务乙\n禁止部署乙')
   const panel = await h.execute('panel')
@@ -221,7 +230,7 @@ test('the last explicit goal in one input sets the task boundary for the panel a
 })
 
 test('correction advice requires repeated confirmed stale content, and missing facts stay step-local', async (t) => {
-  const h = harness(process.cwd())
+  const h = harness(await project(t))
   t.after(h.close)
   await h.user('目标：审阅草案\n不要部署 A\n需要[验收]：原回执\n需要[归档]：文件清单')
   await h.user('纠正 u0-2：不要部署 B\n已提供[验收]：原回执')
@@ -240,7 +249,7 @@ test('correction advice requires repeated confirmed stale content, and missing f
 })
 
 test('handoff advice counts only audits bound to the current compaction', async (t) => {
-  const h = harness(process.cwd())
+  const h = harness(await project(t))
   t.after(h.close)
   await h.user('目标：审阅草案\n禁止部署 A')
   await h.session.append('compaction/end', { compactionId: 'old' })
@@ -259,7 +268,7 @@ test('handoff advice counts only audits bound to the current compaction', async 
 })
 
 test('panel reports 64 native write receipts and five summary rows as coverage', async (t) => {
-  const h = harness(process.cwd())
+  const h = harness(await project(t))
   t.after(h.close)
   const files = Array.from({ length: 64 }, (_, i) => ({ path: `src/${i}.js`, reason: 'synthetic fixture' }))
   for (const file of files) {
@@ -273,4 +282,18 @@ test('panel reports 64 native write receipts and five summary rows as coverage',
   const result = await h.execute('panel')
   assert.match(result.text, /写入 64 · 报告 5 · 漏报 59；仅表示报告覆盖/)
   assert.doesNotMatch(result.text, /原件丢失|建议由用户判断是否交接/)
+})
+
+test('a detached checkout cannot resume a branch task', async (t) => {
+  const h = harness(await project(t, 'a'.repeat(40)))
+  t.after(h.close)
+  await h.user('目标：私有条目')
+  assert.doesNotMatch((await h.execute('panel')).text, /私有条目/)
+})
+
+test('the only goal in a message keeps leading prohibitions', async (t) => {
+  const h = harness(await project(t))
+  t.after(h.close)
+  await h.user('禁止上传资料\n目标：核对任务')
+  assert.match((await h.execute('panel')).text, /禁止上传资料/)
 })

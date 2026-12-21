@@ -46,7 +46,10 @@ export function explicitCommand(session, { commandId, rawInput }) {
 export function taskBoundary(text) {
   const lines = text.split(/\r?\n/u).map((entry) => entry.trim())
   const line = lines.findLastIndex((entry) => goalLine.test(entry))
-  if (line >= 0) return { kind: 'start', line }
+  if (line >= 0) {
+    const bansOnly = lines.slice(0, line).every((entry) => entry === '' || prohibition.test(entry))
+    return { kind: 'start', line: bansOnly ? 0 : line }
+  }
   return { kind: lines.every((entry) => entry === '' || prohibition.test(entry) || continuingLines.test(entry)) ? 'same' : 'unknown' }
 }
 
