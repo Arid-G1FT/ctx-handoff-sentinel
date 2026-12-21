@@ -160,7 +160,10 @@ function comparable(source, target) {
   const terms = text => text.replace(/([早午晚])饭/gu, '$1餐').replace(/拍照|照相/gu, '摄影')
     .replace(/开始|结束|之后|之前|随后|然后|以后|以前|完成|安排|[请先再把将才就等在]/gu, ' ')
   const original = terms(source)
-  return parts.every(part => [...anchors(terms(part), 2)].some(word => !word.includes(' ') && original.includes(word)))
+  const fragments = parts.map(part => anchors(terms(part), 2))
+  return fragments.every((words, i) => [...words].some(word =>
+    !word.includes(' ') && original.includes(word) &&
+    !fragments.some((other, j) => i !== j && other.has(word))))
 }
 
 function aligned(source, target) {

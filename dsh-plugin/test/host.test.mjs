@@ -367,6 +367,7 @@ test('handoff alignment: even a valid selection cannot replace protected context
 test('handoff alignment: preserve approvals, attributed text and independent clauses even on a bad selection', async t => {
   for (const [owner, text] of [
     [firstLine, '午餐开始前将琉璃色板入盒，登记交接箱号。'],
+    [firstLine, '午餐开始前将琉璃色板入盒，登记色板编号。'],
     ['等展会结束再将琉璃色板入盒。', '结束身份验证后，将琉璃色板入盒。'],
     ['等展会结束再将琉璃色板入盒。', '结束设备检测后，将琉璃色板入盒。'],
     ['请将展板背景设为白色。', '请将展板背景设为红色再打样。'],
