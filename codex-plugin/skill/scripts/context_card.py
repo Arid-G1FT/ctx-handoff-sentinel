@@ -81,12 +81,16 @@ def entries(state):
         if kind not in LABELS:
             continue
         text = item["text"]
-        if GRANT.search(text) and not re.search(r"禁止|不得|未经|不许|撤销|不允许|never |do not ", text, re.I):
+        if kind not in ("constraint", "critical") and GRANT.search(text) and not re.search(
+                r"禁止|不得|未经|不许|撤销|不允许|[须需].*(?:批准|许可|授权)|never |do not |requires? approval", text, re.I):
             text = "历史授权类表述已隐藏，按当前要求核对"
         yield dict(kind=LABELS[kind], text=text, source=item["source"],
                    **{k: item[k] for k in ("phase", "ruleId", "version") if k in item})
     for item in state.get("contextHints", []):
-        yield dict(item, kind=LABELS[item["kind"]])
+        if item["kind"] == "next" and GRANT.search(item["text"]):
+            yield dict(kind="待核验", text="下一步涉及授权，先核对", source=item["source"])
+        else:
+            yield dict(item, kind=LABELS[item["kind"]])
     if state.get("hintOverflow"):
         yield dict(kind="待核验", text="候选记录已达上限，继续前请核对限制", source="scope")
 

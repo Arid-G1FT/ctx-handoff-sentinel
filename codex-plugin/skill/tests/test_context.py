@@ -72,3 +72,10 @@ class ContextTests(unittest.TestCase):
             dict(text="OTHER-956", source="user:legacy")), self.store)
         self.ask("目标：检查部署")
         self.assertNotIn("OTHER-956", self.ask("guard card"))
+
+    def test_approval_boundary_is_not_a_grant(self):
+        self.ask("下一步允许发布 OUTDATED")
+        sessions.pin("one", self.root, "部署前须批准", "user:4", self.store, kind="critical")
+        card = self.ask("guard card")
+        self.assertIn("部署前须批准", card)
+        self.assertNotIn("OUTDATED", card)
