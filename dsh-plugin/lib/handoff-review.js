@@ -56,9 +56,23 @@ const instruction = [
 
 const indexed = (items, prefix) => Object.fromEntries(items.map((text, i) => [prefix + (i + 1), text]))
 
-async function ask(llm, options) {
+async function ask(llm, options, current) {
   let text
   let finished = false
+  const { provider, model, maxTokens, signal } = options
+  // Some provider bridges advertise "off" but reject it on auxiliary
+  // calls. Resolve a supported reasoning level on this exact model.
+  if (typeof llm.prepareCall === 'function') {
+    const call = await llm.prepareCall({ provider, model, maxTokens }, signal, (controls, info) => {
+      const effort = ['high', 'medium'].find(id => info.reasoning?.efforts?.some(entry => entry.id === id))
+      return effort ? { ...controls, reasoningEffort: effort } : { ...controls }
+    })
+    if (signal.aborted || call.config.provider !== provider || call.config.model !== model) return { detail: 'route' }
+    if (call.config.reasoningEffort) options.reasoningEffort = call.config.reasoningEffort
+    llm = call
+  }
+  // Preparing the provider can yield to a model, owner or task change.
+  if (signal.aborted || !current()) return { detail: 'route' }
   for await (const chunk of llm.stream(options)) {
     if (chunk.type === 'usage') continue
     if (options.signal.aborted || finished || chunk.type === 'error' || chunk.type === 'tool-call-delta') return { detail: 'incomplete' }
@@ -68,6 +82,9 @@ async function ask(llm, options) {
       text = chunk.block.text
     }
     if (chunk.type === 'finish') {
+      if (chunk.reason?.kind === 'max-tokens') return { detail: 'limit' }
+      if (chunk.reason?.kind === 'aborted') return { detail: 'interrupted' }
+      if (chunk.reason?.kind === 'error') return { detail: 'provider' }
       if (chunk.reason?.kind !== 'stop') return { detail: 'incomplete' }
       finished = true
     }
@@ -85,10 +102,14 @@ export async function reviewDraft(ctx, job, draft, signal) {
   const { users, route } = job
   if (!users.length || containsCredential(draft) || users.some(containsCredential) ||
       Buffer.byteLength(users.join('\n')) > 16384) return { detail: 'privacy' }
-  let current
-  try { current = job.agent.model?.current?.() } catch { return { detail: 'route' } }
-  if (!route?.provider || !route.model || route.provider !== current?.provider || route.model !== current?.model ||
-      signal.aborted || job.cancelled || !job.current()) return { detail: 'route' }
+  const current = () => {
+    try {
+      const live = job.agent.model?.current?.()
+      return route?.provider && route.model && route.provider === live?.provider && route.model === live?.model &&
+        !signal.aborted && !job.cancelled && job.current()
+    } catch { return false }
+  }
+  if (!current()) return { detail: 'route' }
   const input = { protocol: 'CTX_GUARD_SEMANTIC_V1', users: indexed(users, 'u'), draft: indexed(draft.split('\n'), 'd') }
   const text = JSON.stringify(input)
   if (Buffer.byteLength(text) > 96 * 1024) return { detail: 'privacy' }
@@ -102,11 +123,12 @@ export async function reviewDraft(ctx, job, draft, signal) {
       ask(ctx.get('llm', false), {
         provider: route.provider, model: route.model, system: instruction, maxTokens: 4096,
         messages: [{ role: 'user', content: [{ type: 'text', text }] }], signal: controller.signal,
-      }),
+      }, current),
       new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true })),
     ])
     if (controller.signal.aborted) return { detail: 'timeout' }
-    if (result?.detail === 'incomplete') return result
+    if (!current()) return { detail: 'route' }
+    if (result?.detail) return result
     const valid = (ids, rows) => Array.isArray(ids) && ids.length <= 3 && new Set(ids).size === ids.length &&
       ids.every(id => typeof id === 'string' && Object.hasOwn(rows, id))
     if (!result || !valid(result.missing, input.users) || !valid(result.unrelated, input.draft)) return { detail: 'format' }

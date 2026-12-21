@@ -5,6 +5,12 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.11 · local candidate
+
+- Resolve a supported reasoning level for semantic checks on the current route. Distinguish interrupted responses, output limits and provider failures.
+- Recognize a literal unpinned prohibition after an explicit current label on the same line. Verify quoted task and scope against the same live owner message.
+- Prefer a standalone layout for new drafts. No package release. Automated results are not human-verified.
+
 ### DSH 0.4.10 · local candidate
 
 - Recognize live unpinned prohibitions in the authority section even if the final Chinese full stop is omitted. Preserve stricter checks for pins.

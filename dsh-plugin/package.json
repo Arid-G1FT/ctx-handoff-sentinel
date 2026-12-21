@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-context-guard",
-  "version": "0.4.10",
+  "version": "0.4.11",
   "private": true,
   "type": "module",
   "description": "上下文交接哨兵：配合 dsh-context，在每次压缩后做三项行为自检（约束 / 已改文件 / 下一步+验证命令），判定 🟢🟡🔴 并生成交接单。Context handoff guard for DeepSeek Harness.",

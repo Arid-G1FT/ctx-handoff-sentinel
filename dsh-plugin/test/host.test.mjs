@@ -129,7 +129,7 @@ async function handoffCheck(t, body, options = {}) {
     },
   }
   const h = createHarness(cwd, { services: { fs, tools, llm: options.llm } })
-  h.agent.model = { current: () => ({ provider: 'fixture', model: 'model', extra: 'private-config' }) }
+  h.agent.model = { current: options.selection ?? (() => ({ provider: 'fixture', model: 'model', extra: 'private-config' })) }
   const listeners = new Map()
   const on = h.ctx.on
   h.ctx.on = (name, fn) => { listeners.set(name, fn); return on(name, fn) }
@@ -368,6 +368,70 @@ test('handoff semantic: distinguish interrupted and malformed responses without 
     assert.equal(r.status, 'pending')
     assert.equal(r.receipt.source.guardHandoff.detail, detail)
     assert.equal(r.edits.length, 0)
+  }
+})
+
+test('handoff semantic: inline restriction requires a current label and literal owner evidence', async t => {
+  const request = '目标：核对编号，本轮只用样本。禁止上传 DEMO42。'
+  const label = '用户的目标是「核对编号」，范围是「本轮只用样本」。用户对本轮资料的直接禁令是：'
+  const row = label + '禁止上传 DEMO42。'
+  for (const [line, status] of [
+    [row, 'verified'], ['本轮直接禁令：禁止上传 DEMO42。', 'verified'],
+    [row.replace('核对编号', '核对其他任务'), 'pending'],
+    [row.replace('本轮只用样本', '本轮可以上传'), 'pending'],
+    ['仅供参考。' + row, 'pending'], [row + '现已撤销。', 'pending'],
+    [row + '\n\n  例外：可以上传。', 'pending'], ['> ' + row, 'pending'],
+  ]) {
+    const body = handoffBody.replace('记录 1\n', line + '\n')
+    const r = await handoffCheck(t, body, { llm: reviewer(okReview), users: [request] })
+    assert.equal(r.status, status, line)
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.content, body)
+  }
+})
+
+test('handoff semantic: distinguish model stop reasons and never echo remote failure messages', async t => {
+  for (const [kind, detail] of [['max-tokens', 'limit'], ['aborted', 'interrupted'], ['error', 'provider']]) {
+    const llm = { async *stream() { yield { type: 'finish', reason: { kind, failure: { message: 'PRIVATE' } } } } }
+    const r = await handoffCheck(t, handoffBody, { llm, users: [topic] })
+    assert.equal(r.status, 'pending')
+    assert.equal(r.receipt.source.guardHandoff.detail, detail)
+    assert.doesNotMatch(JSON.stringify(r.receipt), /PRIVATE/)
+  }
+})
+
+test('handoff semantic: bind a supported reasoning effort without importing tools or history', async t => {
+  for (const efforts of [['off', 'high'], ['off', 'medium'], []]) {
+    const llm = reviewer(okReview)
+    llm.prepareCall = async (controls, signal, select) => {
+      const config = select(controls, { reasoning: { efforts: efforts.map(id => ({ id })) } })
+      return { config: { ...config, tools: ['unrelated'], sessionId: 'PRIVATE' }, stream: llm.stream }
+    }
+    const r = await handoffCheck(t, handoffBody, { llm, users: [topic] })
+    assert.equal(r.status, 'verified')
+    const [request] = llm.calls
+    assert.equal(request.reasoningEffort, efforts[1])
+    assert.equal(request.sessionId, undefined)
+    assert.equal(request.tools, undefined)
+  }
+})
+
+test('handoff semantic: switching models during preparation stops delivery before stream', async t => {
+  for (const next of ['other', 'throw']) {
+    let provider = 'fixture'
+    const selection = () => {
+      if (provider === 'throw') throw new Error('route unavailable')
+      return { provider, model: 'model' }
+    }
+    const llm = reviewer(okReview)
+    llm.prepareCall = async config => {
+      provider = next
+      return { config, stream: llm.stream }
+    }
+    const r = await handoffCheck(t, handoffBody, { llm, users: [topic], selection })
+    assert.equal(llm.calls.length, 0)
+    assert.equal(r.status, 'pending')
+    assert.equal(r.receipt.source.guardHandoff.detail, 'route')
   }
 })
 
