@@ -11,6 +11,25 @@ const labels = {
   pending: '交接单待核验。未能确认结构、固定约束或写入版本，不要宣称通过。',
 }
 
+function receiptContent(status) {
+  return [{ type: 'text', text: labels[status] + ' 回复时说明此结果。不要再次写入或另建文件。' }]
+}
+
+// Tools in the same batch can change the document after a check but before
+// its receipt reaches the model. Bind delivery to the final projection.
+export function admitHandoffReceipts(messages, sessionId, latest) {
+  const changed = messages.some(row => row.source?.guardDraft || row.source?.kind === 'user')
+  return messages.flatMap(row => {
+    const check = row.source?.guardHandoff
+    if (row.source?.kind !== PROBE_SOURCE || !check) return [row]
+    if (changed || !latest || row.source.form !== 'notice' || row.source.principal !== undefined ||
+        check.session !== sessionId || check.id !== latest.id || !latest.callId || check.callId !== latest.callId) return []
+    const status = check.status === latest.status && ['verified', 'repaired'].includes(latest.status)
+      ? latest.status : 'pending'
+    return [{ ...row, source: { ...row.source, guardHandoff: { ...check, status } }, content: receiptContent(status) }]
+  })
+}
+
 // Only an isolated, unindented self-correction with a stray closing brace is
 // eligible. Do not trim prose, examples, code, quotes or a whole unknown tail.
 export function inspectHandoff(text, pins) {
@@ -176,7 +195,7 @@ export function installHandoffCheck(ctx) {
       role: 'user', id: randomUUID(),
       source: { kind: PROBE_SOURCE, form: 'notice', summary: '交接单核验',
         guardHandoff: { id: job.id, session: exec.agent.session.id, callId: exec.callId, status } },
-      content: [{ type: 'text', text: labels[status] + ' 回复时说明此结果。不要再次写入或另建文件。' }],
+      content: receiptContent(status),
     }
     return { ...decision, additionalContexts: [...decision.additionalContexts ?? [], receipt] }
   })

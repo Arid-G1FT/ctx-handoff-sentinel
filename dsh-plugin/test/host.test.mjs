@@ -164,7 +164,10 @@ async function handoffCheck(t, body, options = {}) {
   }
   if (receipt) await h.feed({ type: 'agent/inbox/spliced', seq: 7, data: { target: 'next-step', inserted: [receipt] } })
   const view = h.projection.definition.wire.view(h.state)
-  return { content: await readFile(target.targetKey, 'utf8'), edits, receipt, status: view.handoff?.status }
+  const admit = async messages => (await emit('agent/pre-step', { agent: h.agent, signal: exec.signal },
+    async () => ({ kind: 'accept', messages }))).messages
+  const delivered = receipt ? (await admit([receipt]))[0] : undefined
+  return { content: await readFile(target.targetKey, 'utf8'), edits, receipt, status: view.handoff?.status, delivered, admit, message }
 }
 
 test('handoff: actual stray last line is repaired once and the written file rechecked', async (t) => {
@@ -172,6 +175,7 @@ test('handoff: actual stray last line is repaired once and the written file rech
   assert.equal(res.content, handoffBody)
   assert.equal(res.edits.length, 1)
   assert.equal(res.status, 'repaired')
+  assert.match(res.delivered.content[0].text, /重新读回核验通过/)
   assert.doesNotMatch(JSON.stringify(res.receipt), /禁止发布 DEMO|Oops/)
   const bare = await handoffCheck(t, handoffBody + stray, { bare: true })
   assert.equal(bare.status, 'repaired')
@@ -235,6 +239,19 @@ test('handoff: a late check cannot certify a later write or changed pins', async
   for (const options of [{ superseded: true }, { repinned: true }]) {
     const res = await handoffCheck(t, handoffBody, options)
     assert.equal(res.status, 'pending')
+    assert.match(res.delivered.content[0].text, /待核验/)
+    assert.doesNotMatch(res.delivered.content[0].text, /核验通过/)
+    assert.equal(res.delivered.source.guardHandoff.status, 'pending')
+  }
+})
+
+test('handoff: do not deliver another request’s receipt to the model', async t => {
+  const { receipt, admit, message } = await handoffCheck(t, handoffBody)
+  const other = { ...message, id: 'next' }
+  assert.deepEqual(await admit([receipt, other]), [other])
+  for (const stale of [{ session: 'other' }, { id: 'previous' }, { callId: 'another' }]) {
+    const source = { ...receipt.source, guardHandoff: { ...receipt.source.guardHandoff, ...stale } }
+    assert.deepEqual(await admit([{ ...receipt, source }]), [])
   }
 })
 function end(seq, id = 'comp-1') {

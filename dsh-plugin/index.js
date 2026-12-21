@@ -14,7 +14,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { installHandoffCheck } from './lib/handoff-check.js'
+import { admitHandoffReceipts, installHandoffCheck } from './lib/handoff-check.js'
 import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
@@ -363,9 +363,13 @@ export function apply(ctx, config) {
   // The driver can claim a queued notice and an unrelated new task together.
   // Wait until the final admitted batch. Never append inside session/event.
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
-    const decision = await next()
+    let decision = await next()
     if (decision.kind === 'reject' || signal.aborted) return decision
     const session = agent.session
+    if (decision.messages.some(row => row.source?.guardHandoff)) {
+      const admitted = admitHandoffReceipts(decision.messages, session.id, readState(session).handoff)
+      decision = { ...decision, messages: admitted }
+    }
     const captured = compactTasks.get(session)
     const messages = decision.messages
     const notice = (row) => row.source?.kind === PROBE_SOURCE && row.source.form === 'notice' &&
