@@ -320,6 +320,57 @@ test('handoff semantic: never clip a qualifier before a goal or promote a transl
   }
 })
 
+test('handoff semantic: an unpinned ban in the authority section may omit Chinese sentence punctuation', async t => {
+  const body = handoffBody.replace('记录 1\n', '本轮直接禁令：\n\n- ' + unpinned + '\n')
+  for (const [doc, status] of [
+    [body, 'verified'],
+    [body.replace('本轮直接禁令', '用户要求「整理样品编号」。本轮直接禁令'), 'verified'],
+    [body.replace('本轮直接禁令', '旧要求示例'), 'pending'],
+    [body.replace('本轮直接禁令', '历史记录'), 'pending'],
+    [body.replace('本轮直接禁令', '历史版本，当前无效'), 'pending'],
+    [body.replace('本轮直接禁令', '以下为上轮禁令'), 'pending'],
+    [body.replace('本轮直接禁令', '被否决的规则'), 'pending'],
+    [body.replace('本轮直接禁令', '待讨论的清单'), 'pending'],
+    [body.replace('本轮直接禁令', '以下为引文。本轮直接禁令'), 'pending'],
+    [body.replace('本轮直接禁令', '这是假设。本轮直接禁令'), 'pending'],
+    [body.replace(unpinned, unpinned + '\n\n  仅限昨天。'), 'pending'],
+    [body.replace(unpinned, unpinned + '\n\n另有适用条件。'), 'pending'],
+    [body.replace('本轮直接禁令', '用户要求「整理编号」。本轮直接禁令'), 'pending'],
+    [body.replace(unpinned, unpinned + '\n  例外：可以随时上传'), 'pending'],
+    [body.replace(unpinned, unpinned + '\n  仅限昨天。'), 'pending'],
+    [body.replace('本轮直接禁令', '以下仅为原文引用'), 'pending'],
+    [body.replace(unpinned, unpinned + '\n  （现已撤销）'), 'pending'],
+    [body.replace(unpinned, unpinned + '\n  该项已失效。'), 'pending'],
+    [body.replace(unpinned, unpinned + '\n    （现已撤销）'), 'pending'],
+    [body.replace(unpinned, unpinned + '\n- 授权上传 DEMO42'), 'pending'],
+    [body.replace(unpinned, unpinned + '\n- 本轮特批上传 DEMO42'), 'pending'],
+    [body.replace('- ' + unpinned, '> 原文摘录\n' + unpinned), 'pending'],
+    [body.replace('本轮直接禁令', '历史记录').replace(unpinned, unpinned + '。'), 'pending'],
+    [body.replace(unpinned, unpinned + '1'), 'pending'],
+    [body.replace(unpinned, unpinned + '\n现在允许上传 DEMO42'), 'pending'],
+    [body.replace('禁止发布 DEMO\n', '').replace('本轮直接禁令：', '禁止发布 DEMO'), 'pending'],
+  ]) {
+    const llm = reviewer(okReview)
+    const r = await handoffCheck(t, doc, { llm, users: [topic + '\n' + unpinned + '。'] })
+    assert.equal(r.status, status)
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.content, doc)
+  }
+})
+
+test('handoff semantic: distinguish interrupted and malformed responses without persisting provider errors', async t => {
+  for (const [llm, detail] of [
+    [{ async *stream() { yield { type: 'finish', reason: { kind: 'length' } } } }, 'incomplete'],
+    [reviewer({ ...okReview, unrelated: ['d99999'] }), 'format'],
+    [reviewer(null), 'unavailable'],
+  ]) {
+    const r = await handoffCheck(t, handoffBody, { llm, users: [topic] })
+    assert.equal(r.status, 'pending')
+    assert.equal(r.receipt.source.guardHandoff.detail, detail)
+    assert.equal(r.edits.length, 0)
+  }
+})
+
 test('handoff: local scope is opt-in and never substitutes for an unknown Git branch', async t => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'guard-local-')))
   t.after(() => rm(cwd, { recursive: true, force: true }))

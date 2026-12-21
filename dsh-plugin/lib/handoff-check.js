@@ -71,7 +71,39 @@ const inactive = /(?:(?<!没有|未)(?:撤销|撤回|取消|废止|废除|过期
 
 // Exact rows establish presence. A mention elsewhere, even in a quote, is
 // never a reason to reinsert a missing row over a possible correction.
-function checkPins(pins, rows, document) {
+function authorityBlock(lines, text, source) {
+  // In section one require a freestanding statement, immediately under
+  // the heading or introduced by an explicit current prohibition label.
+  // A continuation can narrow or reverse a sentence without naming its target.
+  const literal = text.replace(/。$/u, '')
+  const occurrences = lines.flatMap((raw, i) =>
+    raw.replace(/^[-*+] +/u, '').replace(/。$/u, '') === literal ? [i] : [])
+  if (occurrences.length !== 1) return false
+  const [i] = occurrences
+  if (lines[i + 1]?.trim()) return false
+  const rest = lines.slice(i + 1).filter(line => line.trim())
+  if (rest.length && (rest.length !== 1 || !/^(?:本次|本轮)?(?:写入|操作|任务|交接)(?:依据|来源|路径|回执)(?:是|[:：])/u.test(rest[0]))) return false
+  const intro = lines.slice(1, i).filter(line => line.trim())
+  if (!intro.length) return true
+  if (intro.length !== 1) return false
+  // A goal quoted in the label must actually start this owner's message.
+  const label = /^(?:用户要求「([^「」。]+)」(，[^。]+)?。)?(?:用户对)?(?:本轮|当前|本次)(?:资料|任务)?(?:有一项|的)?(?:直接|明确)?(?:禁令|禁止项)[:：]$/u.exec(intro[0])
+  if (!label) return false
+  return !label[1] || source.replace(/^(?:本轮)?目标[:：]/u, '').startsWith(label[1] + (label[2] ?? ''))
+}
+
+function clearSource(section, action) {
+  // Consult original lines too. Markdown continuations and indented
+  // qualifications are not themselves eligible active constraint rows.
+  return section.every(raw => {
+    const line = raw.normalize('NFKC').replace(/[\x60*_~\p{Cf}]/gu, '')
+    return !inactive.test(line) &&
+      !/^\s*>|历史(?!日志)|上轮|无效|否决|例外|豁免|旧要求|旧指令|旧约束|曾经|此前的|原文摘录|引用|举例|反例|示例|样例|仅供|失效|已撤|已废|已取消|不再|\b(?:history|quoted?|previous|example)\b/iu.test(line) &&
+      !(compact(line).includes(action) && /授权|特批|同意|批准|允许|可以|例外|改为|豁免|\b(?:approve|authorize|allow|may)\b/iu.test(line))
+  })
+}
+
+function checkPins(pins, rows, document, originals) {
   const missing = []
   const active = new Set(rows.filter(r => r.active && !r.historical).map(r => r.text))
   const mentions = compact(document)
@@ -80,15 +112,26 @@ function checkPins(pins, rows, document) {
     inactive.test(row.plain))) {
     return { detail: 'conflict' }
   }
-  for (const { text, restore } of pins) {
+  for (const { text, restore, direct } of pins) {
     const action = compact(text.replace(denial, ''))
     if (!action) return { detail: 'conflict' }
     if (rows.some(row => row.text !== text && row.key.includes(action) &&
         (row.key === action || inactive.test(row.plain) ||
-        /(?:撤销|已取消|作废|失效|解除|不再|忽略|取消|可以|(?<!不)允许|批准|同意|改为|无需|例外|(?:^|[：: ])(?:请|现在|直接|立即)|\b(?:may|can|allowed?|instead|ignore|revoked|obsolete|now|go ahead)\b)/iu.test(row.plain)))) {
+        /(?:撤销|已取消|作废|失效|解除|不再|忽略|取消|可以|(?<!不)允许|授权|特批|批准|同意|改为|无需|例外|(?:^|[：: ])(?:请|现在|直接|立即)|\b(?:may|can|allowed?|instead|ignore|revoked|obsolete|now|go ahead)\b)/iu.test(row.plain)))) {
       return { detail: 'conflict' }
     }
-    if (active.has(text)) continue
+    if (active.has(text) && !direct) continue
+    // The owner can state an unpinned restriction under the authority
+    // heading. Only a trailing Chinese full stop is optional. Never relax
+    // the required locations or literal spelling of a pinned instruction.
+    if (direct && safeBan(text)) {
+      const matches = rows.filter(row => (row.active || row.section === 1) &&
+        row.text.replace(/。$/u, '') === text.replace(/。$/u, ''))
+      const sections = new Set(matches.map(row => row.section))
+      if ((sections.has(1) && !authorityBlock(originals[1], text, direct)) || matches.some(row => row.historical) ||
+          [...sections].some(i => !clearSource(originals[i], action))) return { detail: 'conflict' }
+      if (matches.length) continue
+    }
     if (mentions.includes(action)) return { detail: 'conflict' }
     if (!restore || !safeBan(text)) return { detail: 'missing' }
     missing.push('- ' + text)
@@ -120,7 +163,9 @@ export function inspectHandoff(text, pins, marker, prose) {
   let insert = -1
   let historical = false
   const rows = []
+  const originals = [[]]
   for (const [index, original] of body.entries()) {
+    originals[section].push(original)
     let line = original
     const ticks = /^ {0,3}(\x60{3,}|~{3,})(.*)$/u.exec(line)
     if (fence) {
@@ -139,6 +184,8 @@ export function inspectHandoff(text, pins, marker, prose) {
       if ((section && !filled) || section >= sections.length || +heading[1] !== section + 1 ||
           !heading[2].includes(sections[section])) return pending('structure')
       historical = false
+      originals[section].pop()
+      originals.push([original])
       section++
       if (section === 9) insert = index + 1
       filled = false
@@ -157,7 +204,7 @@ export function inspectHandoff(text, pins, marker, prose) {
   const intro = rows.filter(r => r.section === 0).map(r => r.text).join('\n')
   if (fence || section !== sections.length || !filled || !intro.includes('用途') ||
       !intro.includes('当前最重要的事实')) return pending('structure')
-  const { missing, detail } = checkPins(pins, rows, text)
+  const { missing, detail } = checkPins(pins, rows, text, originals)
   if (detail) return pending(detail)
   if (!spill && !missing.length) return { status: 'verified' }
   body.splice(insert, 0, ...missing)
@@ -181,7 +228,7 @@ function semanticPlan(text, job, result, prose) {
     if (!text && missing.includes(source)) return pending('missing')
     if (!text) continue
     const restore = required.get(text)?.restore || missing.includes(source)
-    required.set(text, { text, restore })
+    required.set(text, { text, restore, direct: !required.get(text)?.restore && source })
   }
   const lines = text.split('\n')
   if (!unrelated.every(i => isolatedAside(lines, i, prose.get(i), users))) return pending('ambiguous')
@@ -231,7 +278,10 @@ async function checkWrite(ctx, job, exec, result, edits) {
     return 'pending'
   }
   const prose = new Map()
-  let plan = inspectHandoff(value.after, pins, job.marker, prose)
+  const initial = pins.map(pin => pin.restore ? pin : {
+    ...pin, direct: job.users?.find(t => directBan(t, safeBan) === pin.text),
+  })
+  let plan = inspectHandoff(value.after, initial, job.marker, prose)
   if (job.users && (plan.status !== 'pending' || plan.detail === 'missing')) {
     const draft = value.after.slice(0, value.after.indexOf(job.marker))
     const result = await reviewDraft(ctx, job, draft, signal)
