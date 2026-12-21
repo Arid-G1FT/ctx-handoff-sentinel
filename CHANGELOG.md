@@ -5,6 +5,10 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.14 · local candidate
+
+- Separate fidelity to user instructions from permission to act. Flag changed conditions and unsupported claims of approval or completion. Pass matching line IDs alongside the existing review input and retain the original text on a discrepancy. Handoff receipts grant no authority.
+
 ### DSH 0.4.13 · local candidate
 
 - Separate write authority from task scope when drafting. Classify excluded history access by the clause subject, read restriction and object. Check adjacent live prohibitions individually. Keep double negatives and historical qualifications pending.

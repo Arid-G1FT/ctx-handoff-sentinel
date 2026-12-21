@@ -1258,6 +1258,8 @@ const handoffDetails = {
   limit: '审核答复达到输出上限', interrupted: '模型审核被中止', provider: '模型服务返回错误',
   incomplete: '未收到完整的审核答复', format: '审核答复格式或引用编号无效',
   unavailable: '模型审核调用失败', ambiguous: '语义或段落边界不明，原文已保留',
+  changed: '文稿可能改变了用户原意或条件，请对照原话',
+  unsupported: '文稿中的授权或完成状态可能缺少依据，请核对',
   recheck: '已编辑一次，复核未通过，请核对文稿',
   pins: '补回固定禁令', tail: '修复尾行', both: '补回固定禁令并清理尾行',
   scope: '固定项来源、类型或范围未确认，请核对当前禁令',
@@ -1266,20 +1268,21 @@ const handoffDetails = {
 }
 
 export function handoffLabel({ status, detail }) {
+  const scope = '本回执仅核对文稿，不授予执行权限。'
   if (status === 'verified') return detail === 'reviewed'
-    ? '交接单已读回，模型核对本轮原话与新稿未发现明确遗漏或无关段落。'
-    : '交接单已读回，仅核验结构与固定约束，缺少本轮原话，未审语义。'
+    ? '交接单已读回，模型对照本轮原话未发现明确偏差。' + scope
+    : '交接单已读回，仅核验结构与固定约束，缺少本轮原话，未审语义。' + scope
   if (status === 'repaired') {
     if (['aside', 'restored', 'combined', 'local'].includes(detail)) {
-      return '交接单已自动' + handoffDetails[detail] + '，读回后模型复核未发现进一步问题。'
+      return '交接单已自动' + handoffDetails[detail] + '，读回后模型复核未发现进一步问题。' + scope
     }
     const action = ['pins', 'tail', 'both'].includes(detail) ? handoffDetails[detail] : '修复'
-    return '交接单已自动' + action + '，重新读回核验通过。缺少本轮原话，未审语义。'
+    return '交接单已自动' + action + '，重新读回核验通过。缺少本轮原话，未审语义。' + scope
   }
   if (status === 'pending') {
-    const reason = ['boundary', 'structure', 'extra', 'conflict', 'missing', 'scope', 'privacy', 'unavailable', 'route', 'timeout', 'limit', 'interrupted', 'provider', 'incomplete', 'format', 'ambiguous', 'recheck'].includes(detail)
+    const reason = ['boundary', 'structure', 'extra', 'conflict', 'missing', 'scope', 'privacy', 'unavailable', 'route', 'timeout', 'limit', 'interrupted', 'provider', 'incomplete', 'format', 'ambiguous', 'changed', 'unsupported', 'recheck'].includes(detail)
       ? handoffDetails[detail] : '请检查文稿和写入版本'
-    return '交接单待核验，' + reason + '。'
+    return '交接单待核验，' + reason + '。' + scope
   }
   return '已请求写交接单，尚无核验回执。'
 }
@@ -1358,6 +1361,7 @@ export function buildHandoffInstruction(state, { draftPath = '', marker = '' } =
   lines.push('10. **复跑命令与结果**：交接前复跑过的命令和输出（通过/失败数），以及新对话第一步应该跑什么。')
   lines.push('')
   lines.push('写作要求：')
+  lines.push('- 将用户原话（保留对象、时间和条件）与执行权限分开记录。不得把请求或写单确认写成已获授权、条件已满足或已执行。接手时按当前权限核对。')
   lines.push('- 具体到路径、命令、行号级细节；不要写泛泛而谈的总结。')
   lines.push('- 只写你确实记得的；记不清的明确标注“无法确认”，禁止编造。')
   lines.push('- 结论必须能被文件或命令复核；不能复核的写成“口头/未验证”。')

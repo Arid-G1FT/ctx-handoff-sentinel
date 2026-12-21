@@ -509,6 +509,8 @@ test('handoff instruction demands the full session content', () => {
   assert.match(outline[0], /未固定.*直接禁令.*写入依据/)
   assert.doesNotMatch(outline[0], /用户的大目标/)
   assert.match(outline[1], /目标.*资料范围.*非目标.*授权/)
+  assert.match(prompt, /用户原话.*时间.*条件.*执行权限/)
+  assert.match(prompt, /不得.*已获授权.*已执行/)
   for (const section of [
     '任务来源与授权边界',
     '目标与完成标准',
