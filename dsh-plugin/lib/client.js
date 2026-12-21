@@ -277,7 +277,7 @@ window.__ModuleLoader__.load({
       }
       sections.push(h('div', { className: 'dcg_section', key: 'help' },
         h('div', { className: 'dcg_h' }, '命令'),
-        h('div', { className: 'dcg_muted' }, '/guard check · /guard green|yellow|red [原因] · /guard handoff · /guard pin <约束> · /guard status'),
+        h('div', { className: 'dcg_muted' }, '/guard panel · /guard check · /guard green|yellow|red [原因] · /guard handoff · /guard pin <约束> · /guard status'),
       ))
       return h('div', { className: 'dcg_details' }, sections)
     }
@@ -328,11 +328,11 @@ window.__ModuleLoader__.load({
       const popup = offerVisible
         ? h('div', { className: 'dcg_offer', role: 'dialog', 'aria-label': '是否现在写交接单' },
             h('div', { className: 'dcg_offer_text' },
-              '🔴 上下文已经明显不可靠，建议现在交接。',
+              '🔴 先暂停受影响的步骤，核对当前约束。',
               h('span', { className: 'dcg_offer_meta' },
                 offerError.length > 0
                   ? '发送失败：' + offerError
-                  : '生成一份完整交接单后，新对话读它即可继续，不用重述项目背景。'),
+                  : '用 /guard panel 查看影响。单次告警无法判断是否需要换对话。'),
             ),
             h('div', { className: 'dcg_offer_actions' },
               h('button', {

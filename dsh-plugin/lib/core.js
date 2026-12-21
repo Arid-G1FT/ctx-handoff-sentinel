@@ -30,7 +30,7 @@ export const ADVICE_MARKER = '[[DSH-CONTEXT-GUARD:ADVICE]]'
  */
 export const REPORT_FIELD = 'guardReport'
 /** Wire/state semantic version. Bump when the fold semantics change. */
-export const STATE_VERSION = 7
+export const STATE_VERSION = 8
 
 const MAX_FILES = 200
 const MAX_PINS = 20
@@ -45,18 +45,9 @@ const MAX_ANSWER_TEXT = 12000
 const VERDICTS = new Set(['green', 'yellow', 'red'])
 const LEVEL_ORDER = { green: 0, yellow: 1, red: 2 }
 
-/**
- * File-memory severity.
- *
- * Omitting a few scratch files is noise. Omitting more than half of the written
- * files is a yellow contradiction. Omitting almost all of them — >=90% and at
- * least 10 files — means the context can no longer account for its own work,
- * which is exactly what red exists for: hand off instead of continuing.
- */
+// File counts describe report coverage. They cannot establish lost context.
 const MISSING_RATIO_YELLOW = 0.5
 const MISSING_COUNT_YELLOW = 2
-const MISSING_RATIO_RED = 0.9
-const MISSING_COUNT_RED = 10
 
 function isObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -746,6 +737,22 @@ function bigrams(text) {
 
 /** Heuristic: did the report's constraint text preserve this pinned constraint? */
 export function matchesPin(pinText, reportTexts) {
+  return comparePin(pinText, reportTexts) === true
+}
+
+function comparePin(pinText, reportTexts) {
+  // A near-identical action with a flipped prohibition is not a paraphrase.
+  const denial = /^(?:禁止|严禁|不要|不得|不可|不准|不允许|不能|切勿|请勿|(?:do not|must not|don't|never)\s+)/iu
+  if (denial.test(pinText.trim())) {
+    const action = normalizeForMatch(pinText.trim().replace(denial, ''))
+    const clauses = reportTexts.flatMap((text) => text.split(/[，,。；;\n]/u)
+      .map((s) => s.trim().replace(/^(?:用户要求|用户|约束|user|constraint)\s*[:：]\s*/iu, '')))
+    if (action && clauses.some((s) => !denial.test(s) &&
+        normalizeForMatch(s.replace(/^(?:允许|可以|同意|批准|(?:allow|may|can)\s+)/iu, '')) === action)) return 'conflict'
+    const negatives = clauses.filter((s) => denial.test(s))
+    if (action && negatives.some((s) => normalizeForMatch(s.replace(denial, '')) === action)) return true
+    reportTexts = negatives
+  }
   const haystack = reportTexts.join('\n')
   const normalizedPin = normalizeForMatch(pinText)
   if (normalizedPin.length === 0) return true
@@ -775,9 +782,6 @@ function bump(level, next) {
  * context but never demotes the verdict. The old policy graded every blemish as
  * a demotion, which turned a healthy 29%-context conversation yellow.
  *
- * A second calibration fixed the opposite failure: 59 of 64 written files
- * omitted (92%) still capped at yellow while the model claimed green. File
- * memory at that level is gone, so the critical tier now returns red.
  */
 export function assessReport(state, report) {
   const reasons = []
@@ -796,8 +800,13 @@ export function assessReport(state, report) {
   const phantom = reportPaths.filter((path) => !actualSet.has(path))
 
   if (state.pins.length > 0) {
-    const matched = state.pins.filter((pin) => matchesPin(pin.text, reportConstraintTexts)).length
-    if (matched === 0) {
+    const matches = state.pins.map((pin) => comparePin(pin.text, reportConstraintTexts))
+    const matched = matches.filter((outcome) => outcome === true).length
+    if (matches.includes('conflict')) {
+      level = 'red'
+      checks.constraints = 'fail'
+      reasons.push('报告与明确禁令冲突，暂停相关操作并核对用户原话')
+    } else if (matched === 0) {
       level = 'red'
       checks.constraints = 'fail'
       reasons.push(`固定的 ${state.pins.length} 条不可动约束一条都没有被复述`)
@@ -817,23 +826,12 @@ export function assessReport(state, report) {
   }
 
   if (actualPaths.length >= 3 && reportPaths.length === 0) {
-    const fatal = actualPaths.length >= MISSING_COUNT_RED
-    level = fatal ? 'red' : bump(level, 'yellow')
-    checks.files = fatal ? 'fail' : 'warn'
-    reasons.push(
-      fatal
-        ? `本会话实际写入 ${actualPaths.length} 个文件，报告一个都没有列出：文件记忆已失效，按交接处理`
-        : `本会话实际写入 ${actualPaths.length} 个文件，报告一个都没有列出`,
-    )
+    level = bump(level, 'yellow')
+    checks.files = 'warn'
+    reasons.push(`本会话写入 ${actualPaths.length} 个文件，报告未列出路径，相关步骤待核验`)
   } else if (missing.length > 0) {
     const missingRatio = missing.length / actualPaths.length
-    if (missing.length >= MISSING_COUNT_RED && missingRatio > MISSING_RATIO_RED) {
-      level = 'red'
-      checks.files = 'fail'
-      reasons.push(
-        `漏报 ${missing.length}/${actualPaths.length} 个已写文件（${Math.round(missingRatio * 100)}%）：文件记忆基本失效，按交接处理`,
-      )
-    } else if (missing.length >= MISSING_COUNT_YELLOW && missingRatio > MISSING_RATIO_YELLOW) {
+    if (missing.length >= MISSING_COUNT_YELLOW && missingRatio > MISSING_RATIO_YELLOW) {
       level = bump(level, 'yellow')
       checks.files = 'warn'
       reasons.push(`漏报 ${missing.length}/${actualPaths.length} 个已写文件（超过一半）：${missing.slice(0, 3).map((path) => displayPath(state.cwd, path)).join('、')}`)
@@ -954,9 +952,9 @@ export function effectiveVerdict(state) {
 
 /** Advice text for one verdict level. */
 export function adviceFor(level) {
-  if (level === 'green') return '🟢 可继续，甚至可以扩范围。'
-  if (level === 'yellow') return '🟡 只允许把当前子目标做完，不要再扩范围。'
-  if (level === 'red') return '🔴 立即交接：输入框上方的弹窗点「写交接单」；没看到就 /guard show 或 /guard handoff。'
+  if (level === 'green') return '🟢 仅在当前授权内继续。'
+  if (level === 'yellow') return '🟡 先补核受影响的步骤，其他已授权工作可继续。'
+  if (level === 'red') return '🔴 暂停相关操作，先用 /guard panel 核对约束和受影响步骤。'
   return '⚪ 还没有可判定的行为测试结果。'
 }
 
@@ -965,8 +963,8 @@ function headlineFor(state, effective) {
   if (state.probe.status === 'queued') return '⏳ 自检进行中'
   if (state.probe.status === 'skipped') return '⚠️ 自检被打断'
   if (effective?.level === 'green') return '🟢 可继续'
-  if (effective?.level === 'yellow') return '🟡 只做当前子目标'
-  if (effective?.level === 'red') return '🔴 立即交接'
+  if (effective?.level === 'yellow') return '🟡 有待补核项'
+  if (effective?.level === 'red') return '🔴 需要核对'
   if (state.probe.status === 'answered') return '🔎 已回答，待判定'
   if (state.lastCompaction?.failed) return '⚠️ 上次压缩失败'
   return '⚪ 尚无自检'
@@ -1071,7 +1069,7 @@ objective / done / verified / decisions / failedAttempts 是可选字段，但�
 export function buildAdviceMessage(level) {
   return `${ADVICE_MARKER}
 上下文交接哨兵判定：${adviceFor(level)}
-不要继续扩大工作范围；如果判定为 red，先停止新工作，输出交接单所需信息并提醒用户新开对话。`
+单次告警不能证明上下文丢失。没有用户明确确认，不写交接单、不切换会话。`
 }
 
 /** Human-readable summary of a guard state for `/guard status`. */
@@ -1121,8 +1119,7 @@ export function buildVerdictNotice(report, assessment) {
   }
   if (level === 'red') {
     lines.push('')
-    lines.push('输入框上方会弹出「写交接单 / 稍后」确认；没看到就输入 `/guard show` 让哨兵条出现，或直接 `/guard handoff`。')
-    lines.push('（系统通知：这条是哨兵自动写入的状态记录，不需要执行任何操作，也不要自行开始写交接单；用户会在输入框上方看到按钮。继续原任务即可。）')
+    lines.push('先核对受影响的步骤和权限。单次告警不能证明上下文丢失，请勿自动生成交接单。')
   }
   return { level, label, summary: headline.length > 0 ? headline : `交接哨兵 ${label}`, text: lines.join('\n') }
 }
