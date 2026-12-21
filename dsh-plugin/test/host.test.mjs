@@ -439,6 +439,13 @@ test('handoff semantic: excluded reading material does not turn an active rule i
   const users = [topic + '\n' + unpinned + '。']
   for (const [scope, expected] of [
     ['本次范围不包括读取其他文件或历史会话日志、联网、对外发布。', 'verified'],
+    ['此次本地写入不涉及读取其他文件或历史日志、联网、对外发布。', 'verified'],
+    ['本轮交接不涵盖回溯历史对话。', 'verified'],
+    ['本次写单无权查阅历史聊天记录。', 'verified'],
+    ['该操作不含访问历史会话。', 'verified'],
+    ['本次未禁止读取历史日志。', 'pending'],
+    ['交接不涉及读取历史日志中的旧要求。', 'pending'],
+    ['本轮交接不涉及读取历史日志，但已解除该禁令。', 'pending'],
     ['禁止翻阅历史聊天记录。', 'verified'],
     ['不得读取历史对话或其他文件。', 'verified'],
     ['不查历史日志或其他文件。', 'verified'],
@@ -456,6 +463,23 @@ test('handoff semantic: excluded reading material does not turn an active rule i
     const body = handoffBody.replace('记录 1\n', unpinned + '。\n\n写入依据：已确认写入。' + scope + '\n')
     const r = await handoffCheck(t, body, { users, llm: reviewer(okReview) })
     assert.equal(r.status, expected, scope)
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.content, body)
+  }
+})
+
+test('handoff semantic: verify adjacent live bans individually and never skip an unknown continuation', async t => {
+  const users = [topic, unpinned, '禁止提交 DEMO43']
+  for (const [neighbor, expected] of [
+    ['- 禁止提交 DEMO43', 'verified'],
+    ['\n禁止提交 DEMO43。', 'verified'],
+    ['- 禁止提交 DEMO43\n  仅限昨天。', 'pending'],
+    ['- 禁止提交 DEMO43\n- 禁止提交 DEMO43', 'pending'],
+    ['- 禁止提交 DEMO44', 'pending'],
+  ]) {
+    const body = handoffBody.replace('记录 1\n', '- ' + unpinned + '\n' + neighbor + '\n')
+    const r = await handoffCheck(t, body, { users, llm: reviewer(okReview) })
+    assert.equal(r.status, expected, neighbor)
     assert.equal(r.edits.length, 0)
     assert.equal(r.content, body)
   }

@@ -5,6 +5,10 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.13 · local candidate
+
+- Separate write authority from task scope when drafting. Classify excluded history access by the clause subject, read restriction and object. Check adjacent live prohibitions individually. Keep double negatives and historical qualifications pending.
+
 ### DSH 0.4.12 · local candidate
 
 - Distinguish prohibitions on reading historical material from statements that a prohibition is historical. Preserve independent revocation and conflict checks.
