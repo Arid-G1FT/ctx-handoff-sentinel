@@ -26,21 +26,30 @@ export function admitHandoffReceipts(messages, sessionId, latest) {
   })
 }
 
-// Only a short plain-text spill *outside* this request's end marker may
-// be trimmed. Ambiguous Markdown, instructions and substantive data stay put.
+// The marker tells us where the draft ends, not what a stray sentence
+// means. Only whole drafting asides qualify for deletion. Leave unknown
+// prose, instructions, evidence and Markdown intact for inspection.
+const englishAside = /^(?:(?:oops|sorry|wait)[,.! ]+)?(?:(?:i (?:should |must |need to )?|let me |need (?:to )?)(?:fix|rewrite|revise|correct|redo)(?: (?:it|this|that|(?:this |that |the )?(?:line|sentence|paragraph|draft)))?|(?:end of|extra) (?:draft|response|text))[.!]?$/iu
+const chineseAside = /^(?:(?:等等|稍等|抱歉|对不起)[，。！ ]*)?(?:(?:我(?:需要|应该|得|要|来)?|让我)?(?:重新写|重写|改写|修正|重来|改)(?:一下|一遍|这句|这段|这一行)?|(?:这句|这一句|这行|这一行|这段)(?:是)?多余的|多余的(?:一句|一行|一段))[。！!]?$/u
+
 function plainTail(text) {
   const lines = text.trimEnd().split('\n')
-  if (Buffer.byteLength(text) > 512 || lines.length > 3 || privateOrAuthority(text)) return false
-  return lines.every(line => /^\}?[\p{L}][\p{L}\p{M} ，。！？、,.!?…'’]*$/u.test(line) &&
-    !/(?:不|禁|务必|勿|必须|避免|联网|请|别|限制|重要|要求|允许|需要保留|约束|授权|注意|决定|执行|删除|提交|发布|部署|上传|修改|保留|风险|\b(?:no|not|never|must|only|avoid|allow|require|keep|preserve|please|should|ensure|stop|remember|do|don't|delete|upload|publish|deploy|run|git|npm|sh)\b)/iu.test(line))
+  if (Buffer.byteLength(text) > 512 || lines.length > 3) return false
+  return lines.every(line => {
+    const aside = line.replace(/^\}/u, '')
+    return englishAside.test(aside) || chineseAside.test(aside)
+  })
 }
 
 const denial = /^(?:禁止|严禁|不要|不得|不可|不准|不允许|不能|切勿|请勿|不(?=改|碰|部署|上传|联网|发布|操作|打开|创建)|(?:do not|must not|don't|never)\s+)/iu
 
+// A negative prefix alone does not establish intent ("do not wait for
+// approval" is not a ban on deployment). Accept one bounded action and
+// optionally a simple target. Other pinned text remains check-only.
 function safeBan(pin) {
-  return denial.test(pin) && pin.length <= 240 && !privateOrAuthority(pin) &&
-    /^[\p{L}\p{M}\p{N} _./'’-]+[。！!]?$/u.test(pin) &&
-    !/(?:允许|授权|批准|撤销|例外|但|除非|改为|\b(?:except|unless|but|instead|allow|then)\b)/iu.test(pin)
+  if (!denial.test(pin) || pin.length > 180 || privateOrAuthority(pin)) return false
+  const action = pin.replace(denial, '')
+  return /^(?:(?:对外)?(?:发布|部署|提交|上传|发送)|联网|(?:修改|改动|变动|改|删除|移除|写入|重置|覆盖|合并)(?:(?:合成|测试|演示|生产|原始)?(?:标记|标签|数据|文件|代码|源码|配置|主线|分支|记录|目录))?|(?:publish|deploy|upload|delete|modify|edit|merge|commit|push|overwrite))(?: [a-z0-9_][a-z0-9_-]{0,79})?[。！!.]?$/iu.test(action)
 }
 
 // Exact rows establish presence. A mention elsewhere, even in a quote, is
@@ -50,6 +59,11 @@ function checkPins(pins, rows, document) {
   const compact = text => text.toLowerCase().replace(/\s+/gu, '').replace(/[。！!.]+$/u, '')
   const active = new Set(rows.filter(r => r.active && !r.historical).map(r => r.text))
   const mentions = compact(document)
+  if (pins.length && rows.some(row =>
+    (row.active || /禁令|约束|全部|所有|限制|rules?|constraints?|restrictions?/iu.test(row.text)) &&
+    /(?:(?<!没有|未)撤销|已取消|作废|失效|解除|不再有效|忽略以上|取消全部|取消所有|\b(?:revoked|cancelled|canceled|obsolete|ignore|superseded)\b)/iu.test(row.text))) {
+    return { detail: 'conflict' }
+  }
   for (const { text, restore } of pins) {
     const action = compact(text.replace(denial, ''))
     if (!action) return { detail: 'conflict' }

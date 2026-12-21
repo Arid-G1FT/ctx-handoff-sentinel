@@ -26,15 +26,25 @@ function boundedText(path) {
   }
 }
 
-export function projectScope(session) {
+export function projectScope(session, { localDirectory = false } = {}) {
   if (!localAbsolute(session.header?.cwd)) return null
   try {
-    let root = realpathSync(session.header.cwd)
+    const cwd = realpathSync(session.header.cwd)
+    let root = cwd
     while (true) {
       const marker = join(root, '.git')
       const stat = lstatSync(marker, { throwIfNoEntry: false })
       if (stat === undefined) {
-        if (root === dirname(root)) return null
+        if (root === dirname(root)) {
+          // Only the live handoff may use a confirmed non-repository cwd.
+          // Errors, detached HEAD and malformed Git data never fall back.
+          if (!localDirectory) return null
+          const dir = lstatSync(cwd, { bigint: true })
+          if (!dir.isDirectory() || dir.ino === 0n) return null
+          return createHash('sha256').update(JSON.stringify([
+            cwd, null, String(dir.dev), String(dir.ino), String(dir.birthtimeNs),
+          ])).digest('hex')
+        }
         root = dirname(root)
         continue
       }

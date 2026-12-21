@@ -8,7 +8,7 @@ until they diverge.
 ### DSH 0.4.5 · local candidate
 
 - Delimit generated handoffs per request. Check the outline, pinned rows and explicit task bans, leaving ambiguous content pending.
-- Permit a single host edit for short trailing prose outside the boundary and missing, still applicable owner-pinned prohibitions. Verify the final bytes and report the change or uncertainty. Projection version 12.
+- Permit a single host edit for standalone drafting asides outside the boundary and missing, still applicable owner-pinned prohibitions. Verify the final bytes and report the change or uncertainty. Projection version 12.
 
 ### DSH 0.4.4 · local candidate
 

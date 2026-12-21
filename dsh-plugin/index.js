@@ -577,10 +577,10 @@ export function apply(ctx, config) {
       })
       if (durableInbox(agent)) message.source.guardDraftSeq = session.seq
       if (isOwner() && isMainSession(session) && !guestTurns.has(session)) {
-        const project = projectScope(session)
+        const project = projectScope(session, { localDirectory: true })
         const task = currentTask(session)
         const sources = restorablePins.get(session)
-        const pins = state.pins.map(({ text, seq }) => ({ text, restore: sources?.get(seq) === project }))
+        const pins = state.pins.map(({ text, seq }) => ({ text, restore: project !== null && sources?.get(seq) === project }))
         // Explicit task bans are check-only. Never restore an inferred rule,
         // a probe report, or a project memory as if it were an owner pin.
         if (task) {
@@ -589,7 +589,7 @@ export function apply(ctx, config) {
           }
         }
         const current = () => !guestTurns.has(session) && currentTask(session) === task &&
-          session.header.cwd === state.cwd && projectScope(session) === project
+          session.header.cwd === state.cwd && projectScope(session, { localDirectory: true }) === project
         handoffCheck.track(agent, message, draftPath, { pins, marker, current })
       }
       agent.followup(message)
@@ -871,7 +871,7 @@ export function apply(ctx, config) {
         pins.add(event.seq)
         approvedPins.set(session, pins)
         const sources = restorablePins.get(session) ?? new Map()
-        sources.set(event.seq, projectScope(session))
+        sources.set(event.seq, projectScope(session, { localDirectory: true }))
         restorablePins.set(session, sources)
       }
     }
