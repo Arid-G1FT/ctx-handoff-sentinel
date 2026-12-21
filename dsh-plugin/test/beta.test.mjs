@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { apply } from '../index.js'
-import { PROBE_SOURCE, REPORT_FIELD } from '../lib/core.js'
+import { PROBE_SOURCE, REPORT_FIELD, buildView, initialGuardState, applyGuardEvent } from '../lib/core.js'
 
 // CI checks out a detached merge commit. Make the branch contract explicit.
 async function project(t, ref = 'ref: refs/heads/main') {
@@ -76,6 +76,7 @@ function harness(cwd, options = {}, header = {}, inherited = []) {
   }
   return { execute, user, step, events, session, agent, ctx, injected, followups, replay: (event) => handler(session, event),
     get state() { return projections.get('contextGuard').state },
+    view: () => projections.get('contextGuard').definition.wire.view(projections.get('contextGuard').state),
     close: () => cleanups.forEach((entry) => entry()) }
 }
 
@@ -529,3 +530,219 @@ for (const scenario of ['foreign', 'null', '[]']) {
     }
   })
 }
+
+function desktop(cwd, options = {}) {
+  let verdict = 'yellow'
+  const h = harness(cwd, { autoProbe: false, services: { subagents: {
+    startActivation: () => ({
+      result: Promise.resolve({ stopReason: 'completed', output: 'DSH_GUARD_JSON: ' + JSON.stringify({
+        verdict, constraints: [], files: [], nextStep: '复核', verify: ['git status'],
+      }) }),
+      dispose: options.dispose,
+    }),
+  } }, ...options }, { id: 'test-current' })
+  h.agent.inbox = { nextStep: h.injected, nextTurn: h.followups }
+  const stateOf = h.ctx.sessionProjections.stateOf
+  h.ctx.sessionProjections.stateOf = (session, key) => key === 'inbox'
+    ? { 'next-step': h.injected, 'next-turn': h.followups } : stateOf(session, key)
+  for (const [method, target, queue] of [['inject', 'next-step', h.injected], ['followup', 'next-turn', h.followups]]) {
+    h.agent[method] = (message) => {
+      h.session.append('agent/inbox/spliced', { target, start: queue.length, inserted: [message] })
+      queue.push(message)
+    }
+  }
+  return Object.assign(h, { setVerdict: (level) => { verdict = level } })
+}
+
+test('desktop shows quiet check results before any further model step', async (t) => {
+  const h = desktop(await project(t))
+  t.after(h.close)
+  await h.user('目标：桌面验收')
+  await h.execute('red 手工')
+  for (const level of ['yellow', 'green']) {
+    h.setVerdict(level)
+    assert.match((await h.execute('check')).text, new RegExp(level.toUpperCase()))
+    const view = buildView(h.state)
+    assert.equal(view.effective.level, level)
+    assert.equal(view.report.assessment.level, level)
+    assert.equal(h.followups.length, 0)
+    assert.match((await h.execute('status')).text, new RegExp(level.toUpperCase()))
+    assert.match((await h.execute('panel')).text, new RegExp(level.toUpperCase()))
+  }
+  const green = buildView(h.state).effective
+  await h.step()
+  assert.deepEqual(buildView(h.state).effective, green)
+  assert.deepEqual(buildView(h.events.reduce(applyGuardEvent, initialGuardState(h.session.header))).effective, green)
+})
+
+test('delivery of the same desktop notice cannot undo a manual decision or a reset', async (t) => {
+  const h = desktop(await project(t))
+  t.after(h.close)
+  h.setVerdict('red')
+  await h.execute('check')
+  const first = buildView(h.state).effective
+  assert.equal(first?.level, 'red')
+  const message = h.followups[0]
+  await h.session.append('user/message', message)
+  assert.deepEqual(buildView(h.state).effective, first)
+  await h.execute('green')
+  await h.session.append('user/message', message)
+  assert.equal(buildView(h.state).effective.level, 'green')
+  await h.execute('reset')
+  await h.session.append('user/message', message)
+  assert.equal(buildView(h.state).effective, null)
+})
+
+test('desktop rejects unrelated, inherited, stale and requeued inbox notices', async (t) => {
+  const h = desktop(await project(t))
+  t.after(h.close)
+  await h.user('目标：样本一')
+  await h.execute('check')
+  const splice = h.events.find((e) => e.type === 'agent/inbox/spliced')
+  const initial = initialGuardState(h.session.header)
+  assert.equal(buildView(applyGuardEvent(initial, splice)).effective?.level, 'yellow')
+  for (const state of [initialGuardState({ id: 'other' }), initialGuardState(h.session.header, splice.seq + 1)]) {
+    assert.equal(applyGuardEvent(state, splice), state)
+  }
+  const other = { ...splice.data.inserted[0] }
+  for (const item of [null, { ...other, source: { ...other.source, kind: 'user' } },
+    { ...other, source: { ...other.source, principal: 'guest' } },
+    { ...other, source: { ...other.source, guardCompactionSeq: 8 } }]) {
+    assert.equal(applyGuardEvent(initial, { ...splice, data: { ...splice.data, inserted: [item] } }), initial)
+  }
+  await h.user('目标：样本二')
+  assert.equal(buildView(h.state).effective, null)
+  await h.session.append('agent/inbox/spliced', splice.data)
+  assert.equal(buildView(h.state).effective, null)
+  await h.execute('check')
+  await h.user('继续', { kind: 'user', principal: 'guest' })
+  assert.equal(buildView(h.state).effective, null)
+})
+
+test('background compaction also publishes without an extra model turn', async (t) => {
+  const h = desktop(await project(t), { autoProbe: true, probeDelayMs: 0 })
+  t.after(h.close)
+  await h.session.append('compaction/end', { compactionId: 'c1' })
+  await wait(35)
+  assert.equal(buildView(h.state).effective?.level, 'yellow')
+  assert.equal(h.followups.length, 0)
+  await h.session.append('compaction/end', { compactionId: 'c2' })
+  assert.equal(buildView(h.state).effective, null)
+})
+
+test('a scope change while disposing a background activation prevents delivery', async (t) => {
+  const h = desktop(await project(t), { dispose: () => h.user('目标：另一会话任务') })
+  t.after(h.close)
+  await h.user('目标：原任务')
+  assert.equal((await h.execute('check')).kind, 'error')
+  assert.equal(h.injected.length, 0)
+  assert.equal(buildView(h.state).effective, null)
+})
+
+test('a later manual decision invalidates queued and unfinished checks', async (t) => {
+  const h = desktop(await project(t))
+  t.after(h.close)
+  await h.execute('check')
+  await h.execute('red')
+  const delivered = await h.step()
+  assert.equal(delivered.length, 1)
+  assert.equal(delivered[0].source[REPORT_FIELD], undefined)
+  assert.match(delivered[0].content[0].text, /ADVICE/)
+  assert.equal(buildView(h.state).effective.level, 'red')
+  const other = desktop(await project(t), { dispose: () => other.execute('red') })
+  t.after(other.close)
+  assert.equal((await other.execute('check')).kind, 'error')
+  assert.equal(buildView(other.state).effective.level, 'red')
+})
+
+test('expiring a desktop report preserves the next compaction check', async (t) => {
+  const h = desktop(await project(t), { autoProbe: true, probeDelayMs: 0 })
+  t.after(h.close)
+  h.ctx.get('subagents').rootOf = (agent) => agent
+  await h.user('目标：交付')
+  await h.execute('check')
+  assert.equal(h.state.probe.status, 'answered')
+  await h.session.append('compaction/end', { compactionId: 'after' })
+  assert.equal(h.state.probe.status, 'due')
+  await h.user('需要[交付]：验收回执')
+  assert.equal(h.state.report, null)
+  assert.equal(h.state.probe.status, 'due')
+  await h.session.append('turn/end', {})
+  await wait(35)
+  assert.equal(h.state.probe.status, 'answered')
+  assert.equal(h.state.report.forCompactionSeq, h.state.lastCompaction.seq)
+  assert.equal(h.injected.length, 2)
+})
+
+test('pin changes expire desktop reports without cancelling a queued probe', async (t) => {
+  const h = desktop(await project(t))
+  t.after(h.close)
+  h.setVerdict('green')
+  await h.execute('check')
+  assert.equal(buildView(h.state).effective.level, 'green')
+  await h.execute('pin 禁止发布')
+  assert.equal(buildView(h.state).effective, null)
+  assert.doesNotMatch((await h.execute('status')).text, /GREEN/)
+  assert.deepEqual(await h.step(), [])
+  await h.execute('check')
+  assert.equal(buildView(h.state).effective.level, 'red')
+  await h.user('[[DSH-CONTEXT-GUARD:PROBE:manual]]', { kind: PROBE_SOURCE })
+  assert.equal(h.state.probe.status, 'queued')
+  await h.execute('unpin 1')
+  assert.equal(buildView(h.state).effective, null)
+  assert.equal(h.state.probe.status, 'queued')
+})
+
+test('desktop, status and panel agree when the verified branch changes', async (t) => {
+  const cwd = await project(t)
+  const h = desktop(cwd)
+  t.after(h.close)
+  await h.user('目标：原分支任务')
+  h.setVerdict('green')
+  await h.execute('check')
+  const view = h.view()
+  assert.equal(view.effective.level, 'green')
+  assert.equal(h.view(), view)
+  await writeFile(join(cwd, '.git', 'HEAD'), 'ref: refs/heads/new-branch\n')
+  assert.equal(h.view().effective, null)
+  assert.deepEqual(await h.step(), [])
+  assert.equal(h.view().report, null)
+  assert.doesNotMatch((await h.execute('status')).text, /GREEN/)
+  assert.doesNotMatch((await h.execute('panel')).text, /GREEN/)
+})
+
+test('manual and automatic checks share a single activation per session and compression', async (t) => {
+  for (const automatic of [false, true]) {
+    const h = desktop(await project(t), { autoProbe: automatic, probeDelayMs: 0 })
+    t.after(h.close)
+    const jobs = []
+    h.ctx.get('subagents').startActivation = () => ({
+      result: new Promise((resolve) => jobs.push(resolve)),
+    })
+    const first = automatic ? h.session.append('compaction/end', { compactionId: 'c' }) : h.execute('check')
+    await wait(20)
+    assert.equal(jobs.length, 1)
+    const duplicate = h.execute('check')
+    await wait(10)
+    assert.equal(jobs.length, 1)
+    assert.equal((await duplicate).kind, 'error')
+    jobs[0]({ stopReason: 'completed', output: 'DSH_GUARD_JSON: {"verdict":"yellow"}' })
+    await first
+    await wait(10)
+    assert.equal(h.view().effective.level, 'yellow')
+    assert.equal(h.injected.length, 1)
+    assert.equal(h.followups.length, 0)
+  }
+})
+
+test('an inbox without a durable projection retains legacy message delivery', async (t) => {
+  const h = desktop(await project(t))
+  t.after(h.close)
+  const stateOf = h.ctx.sessionProjections.stateOf
+  h.ctx.sessionProjections.stateOf = (session, key) => key === 'inbox' ? undefined : stateOf(session, key)
+  h.agent.inject = (message) => h.injected.push(message)
+  await h.execute('check')
+  assert.equal(h.view().effective, null)
+  await h.step()
+  assert.equal(h.view().effective.level, 'yellow')
+})

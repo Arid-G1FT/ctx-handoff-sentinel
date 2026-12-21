@@ -20,7 +20,7 @@ import { isAbsolute, resolve } from 'node:path'
 import { reconcileTaskCard } from './lib/card-host.js'
 import { projectScope } from './lib/project-scope.js'
 import { defaultMemoryDir, executeMemory } from './lib/project-memory.js'
-import { explicitCommand, failure, lookupSession, readSessionCard, resumesTask, success, taskBoundary, userText } from './lib/session-card.js'
+import { explicitCommand, failure, lookupSession, readSessionCard, success, taskBoundary, userText } from './lib/session-card.js'
 import { recoveryStatus, recoveryText, latestCompaction, noticeReport, renderPanel } from './lib/session-recovery.js'
 import {
   ADVICE_MARKER,
@@ -28,6 +28,7 @@ import {
   PROBE_SOURCE,
   RECOVERY_SOURCE,
   REPORT_FIELD,
+  resumesTask,
   STATE_VERSION,
   adviceFor,
   applyGuardEvent,
@@ -156,12 +157,21 @@ function normalizeOptions(config) {
   }
 }
 
+// Keep the log fold deterministic. Check the current Git scope only at read
+// boundaries, including restored snapshots and live projection updates.
+function scopedState(state) {
+  if (!state.report?.inbox || state.report.project === projectScope({ header: { cwd: state.cwd } })) return state
+  const probe = state.probe.answerSeq === state.report.seq
+    ? { ...state.probe, status: '历史自检，当前任务待核验' } : state.probe
+  return { ...state, report: null, probe }
+}
+
 function cacheView(state) {
-  let view = VIEW_CACHE.get(state)
-  if (view === undefined) {
-    view = buildView(state)
-    VIEW_CACHE.set(state, view)
-  }
+  const visible = scopedState(state)
+  const cached = VIEW_CACHE.get(state)
+  if (cached && cached.report === visible.report) return cached.view
+  const view = buildView(visible)
+  VIEW_CACHE.set(state, { report: visible.report, view })
   return view
 }
 
@@ -169,9 +179,8 @@ function cacheView(state) {
  * Project one just-finished background verdict into a state snapshot that
  * `buildStatusText` can render.
  *
- * The durable projection only folds the injected verdict message on the next
- * step, so the command would otherwise report the previous state. This snapshot
- * lets `/guard check` return the full status immediately.
+ * Older hosts fold the notice only on the next model step. This snapshot
+ * makes the command response independent of the host's inbox support.
  */
 function withFreshReport(state, outcome) {
   const now = Date.now()
@@ -217,7 +226,7 @@ export function apply(ctx, config) {
   /** Read the guard projection state; never throw into a command or event handler. */
   const readState = (session) => {
     try {
-      return ctx.sessionProjections.stateOf(session, 'contextGuard') ?? initialGuardState(session.header)
+      return scopedState(ctx.sessionProjections.stateOf(session, 'contextGuard') ?? initialGuardState(session.header))
     } catch (error) {
       logger.warn(`dsh-context-guard: cannot read projection state: ${String(error)}`)
       return initialGuardState(session.header)
@@ -316,10 +325,10 @@ export function apply(ctx, config) {
 
   const auditScope = (session) => {
     const task = currentTask(session)
-    return { task, changed: task?.changed, project: projectScope(session) }
+    return { task, changed: task?.changed, project: projectScope(session), revision: readState(session).auditRevision }
   }
   const matchesScope = (session, scope) => {
-    if (!scope || guestTurns.has(session)) return false
+    if (!scope || guestTurns.has(session) || scope.revision !== readState(session).auditRevision) return false
     const task = currentTask(session)
     return scope.task === task && scope.changed === task?.changed && scope.project === projectScope(session)
   }
@@ -483,6 +492,17 @@ export function apply(ctx, config) {
     }
   }
 
+  const durableInbox = (agent) => {
+    const session = agent.session
+    if (!agent.inbox || !session.id || session.header?.id !== session.id || !Number.isSafeInteger(session.seq)) return false
+    try {
+      const inbox = ctx.sessionProjections.stateOf(session, 'inbox')
+      return Array.isArray(inbox?.['next-turn']) && Array.isArray(inbox?.['next-step'])
+    } catch {
+      return false
+    }
+  }
+
   /**
    * Fold one background verdict back into the session.
    *
@@ -492,7 +512,7 @@ export function apply(ctx, config) {
    * human account only.
    */
   const deliverVerdict = (agent, outcome, target) => {
-    if (agent === undefined) return false
+    if (agent === undefined || !matchesScope(agent.session, outcome.scope)) return false
     const notice = buildVerdictNotice(outcome.report, outcome.assessment)
     const message = createInboxMessage({
       content: [{ type: 'text', text: notice.text }],
@@ -505,11 +525,13 @@ export function apply(ctx, config) {
         ...target,
       },
     })
-    // `inject()` only adds model-facing context: it is committed when the next
-    // step runs. A manual `/guard check` usually ends the turn, so an injected
-    // red verdict would sit in the inbox — the projection (and the popup that
-    // reads it) would stay empty. Wake the idle agent for red so the message is
-    // committed immediately; green/yellow stay zero-cost injections.
+    // Bind the notice to this insertion, not to a future model turn. Older
+    // hosts without a durable inbox keep the user/message delivery path.
+    const session = agent.session
+    if (durableInbox(agent)) {
+      message.source.guardInbox = { session: session.id, seq: session.seq, id: message.id, project: outcome.scope.project }
+    }
+    // Preserve the existing red wake-up policy. Quiet reports cost no extra turn.
     const red = outcome.assessment !== null && outcome.assessment !== undefined && outcome.assessment.level === 'red'
     const running = agent.status === 'running'
     pendingAudits.set(agent.session, { scope: outcome.scope, id: message.id, wake: red && !running })
@@ -649,8 +671,8 @@ export function apply(ctx, config) {
           const target = auditTarget(session)
           const compaction = latestCompaction(session)
           const outcome = await runBackgroundProbe(session, agent, reason)
-          if (outcome !== null && matchesAuditCompaction(target, readState(session).lastCompaction)) {
-            deliverVerdict(agent, outcome, target)
+          if (outcome !== null && matchesAuditCompaction(target, readState(session).lastCompaction) &&
+              deliverVerdict(agent, outcome, target)) {
             finishRecovery(session, compaction)
             logger.info(`dsh-context-guard: background verdict delivered for ${session.id} (${reason})`)
             return
@@ -773,7 +795,7 @@ export function apply(ctx, config) {
     key: 'contextGuard',
     stateSchema,
     stateVersion: STATE_VERSION,
-    init: (header) => initialGuardState(header),
+    init: initialGuardState,
     apply: applyGuardEvent,
     wire: {
       viewSchema,
@@ -790,11 +812,17 @@ export function apply(ctx, config) {
   // compact. All three only decide *when* to test — never how to grade.
   ctx.on('session/event', (session, event) => {
     const type = event?.type
+    if (type === 'agent/inbox/spliced') {
+      const pending = pendingAudits.get(session)
+      if (pending && event.data?.inserted?.[0]?.id === pending.id && readState(session).report?.seq === event.seq) {
+        reportedAudits.set(session, { scope: pending.scope, seq: event.seq })
+      }
+    }
     if (type === 'user/message' && isMainSession(session)) {
       observeTask(session, event)
       const pending = pendingAudits.get(session)
       if (pending && pending.id === event.data?.id) {
-        reportedAudits.set(session, { scope: pending.scope, seq: event.seq })
+        if (!event.data.source?.guardInbox) reportedAudits.set(session, { scope: pending.scope, seq: event.seq })
         pendingAudits.delete(session)
       }
       const captured = compactTasks.get(session)
@@ -934,7 +962,7 @@ export function apply(ctx, config) {
           visible = { ...state, report: null, probe: { ...state.probe, status: '历史自检，当前任务待核验' } }
         }
         if (pending || (captured?.waiting && options.autoProbe)) {
-          const label = pending ? '已返回，待入会话' : '本地核对，等待压缩后回合结束再复核'
+          const label = pending ? '已返回，待送达模型' : '本地核对，等待压缩后回合结束再复核'
           visible = { ...visible, probe: { ...state.probe, status: label } }
         }
         return success(renderPanel(session, visible, card, status))
@@ -981,6 +1009,9 @@ export function apply(ctx, config) {
               ].join('\n'),
             }
           }
+          const epoch = state.lastCompaction?.seq ?? null
+          if (activeAudits.get(session) === epoch) return failure('当前会话已有后台自检正在运行，请等待本次结果。')
+          activeAudits.set(session, epoch)
           try {
             const compaction = latestCompaction(session)
             const target = auditTarget(session)
@@ -995,7 +1026,7 @@ export function apply(ctx, config) {
               }
             }
             if (!matchesAuditCompaction(target, readState(session).lastCompaction)) return failure('自检期间发生了新压缩，旧回执未写入。')
-            deliverVerdict(agent, outcome, target)
+            if (!deliverVerdict(agent, outcome, target)) return failure('自检作用域已变更或无法送达，请重新核对。')
             finishRecovery(session, compaction)
             // `/guard check` returns the full state of record: a separate
             // `/guard status` run is no longer needed to see the verdict.
@@ -1003,6 +1034,8 @@ export function apply(ctx, config) {
           } catch (error) {
             logger.warn(`dsh-context-guard: background self-check failed: ${String(error)}`)
             return { kind: 'error', text: `后台自检失败：${String(error)}` }
+          } finally {
+            if (activeAudits.get(session) === epoch) activeAudits.delete(session)
           }
         }
         try {

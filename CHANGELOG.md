@@ -5,6 +5,11 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.3 · local candidate
+
+- Display the completed check when the desktop commits its inbox receipt. Green and yellow do not wake the parent model.
+- Keep the same verdict when the notice enters model history, reject superseded checks and rebuild projection state at version 10.
+
 ### DSH 0.4.2 · local candidate
 
 - Scope dock visibility to each session and handoff prompts to each effective verdict.

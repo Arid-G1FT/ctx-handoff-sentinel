@@ -30,7 +30,7 @@ export const ADVICE_MARKER = '[[DSH-CONTEXT-GUARD:ADVICE]]'
  */
 export const REPORT_FIELD = 'guardReport'
 /** Wire/state semantic version. Bump when the fold semantics change. */
-export const STATE_VERSION = 9
+export const STATE_VERSION = 10
 
 const MAX_FILES = 200
 const MAX_PINS = 20
@@ -89,11 +89,15 @@ function emptyProbe() {
 
 /**
  * Initial projection state.
- * @param {{cwd?: string}} header - the owned session header (init receives it).
+ * @param {{id?: string, cwd?: string}} header - immutable session metadata.
+ * @param {number} inheritedEventCount - length of the fork-inherited prefix.
  */
-export function initialGuardState(header = {}) {
+export function initialGuardState(header = {}, inheritedEventCount = 0) {
   return {
     v: STATE_VERSION,
+    sessionId: stringOr(header.id),
+    inheritedEventCount,
+    auditRevision: 0,
     cwd: stringOr(header?.cwd),
     compactions: 0,
     seenCompactions: [],
@@ -151,6 +155,48 @@ export function matchesAuditCompaction(source, compaction) {
 /** Whether a compaction/end event represents a successful compaction. */
 function compactionFailed(data) {
   return data?.error !== undefined && data?.error !== null
+}
+
+export const resumesTask = (text) => /^(?:继续|请继续|继续执行|继续推进|下一步|continue|proceed)[。.!！]?$/iu.test(text.trim())
+
+function expireAudit(state) {
+  const patch = { auditRevision: state.auditRevision + 1 }
+  if (state.report?.inbox) {
+    patch.report = null
+    // A newer compaction or foreground probe owns its own lifecycle.
+    if (state.probe.status === 'answered' && state.probe.answerSeq === state.report.seq) patch.probe = emptyProbe()
+  }
+  return patch
+}
+
+function foldNotice(state, source, event, time) {
+  const machine = source[REPORT_FIELD]
+  if (typeof machine !== 'string' || !machine.trim()) return state
+  if (!matchesAuditCompaction(source, state.lastCompaction)) return state
+  const report = parseReport(
+    machine.includes('{') ? `DSH_GUARD_JSON: ${machine}` : machine,
+    time,
+    numberOr(event.seq, 0),
+    state.lastCompaction?.seq ?? null,
+  )
+  if (report === null) return state
+  if (source.guardInbox !== undefined) {
+    report.inbox = true
+    report.project = source.guardInbox.project
+  }
+  report.assessment = assessReport(state, report, source.guardCardCheck)
+  return touch(state, {
+    probe: {
+      ...state.probe,
+      status: 'answered',
+      answerSeq: numberOr(event.seq, 0),
+      answerAt: time,
+      answeredForCompactionSeq: state.lastCompaction?.seq ?? state.probe.forCompactionSeq,
+      answerText: '',
+    },
+    ...(report.inbox ? { userVerdict: null } : {}),
+    report,
+  }, time)
 }
 
 /**
@@ -264,35 +310,37 @@ export function applyGuardEvent(state, event) {
       }, time)
     }
 
+    case 'agent/inbox/spliced': {
+      // The desktop host commits a single insertion synchronously on inject/followup.
+      // Dequeues, requeues, inherited prefixes and ordinary messages are not new reports.
+      if ((data.target !== 'next-step' && data.target !== 'next-turn') ||
+          data.removedCount || data.outcome || !Array.isArray(data.inserted) || data.inserted.length !== 1 ||
+          !Number.isSafeInteger(event.seq) || event.seq < state.inheritedEventCount) return state
+      const row = data.inserted[0]
+      const source = row?.source
+      if (row?.role !== 'user' || source?.kind !== PROBE_SOURCE || source.form !== 'notice' ||
+          source.principal !== undefined || !state.sessionId || source.guardInbox?.session !== state.sessionId ||
+          source.guardInbox.seq !== event.seq || typeof row.id !== 'string' || !row.id || source.guardInbox.id !== row.id) return state
+      return foldNotice(state, source, event, time)
+    }
+
     case 'user/message': {
       const sourceKind = isObject(data.source) ? stringOr(data.source.kind) : ''
+      if (sourceKind === 'user' && (data.source.principal !== undefined || !resumesTask(textOfContent(data.content)))) {
+        state = touch(state, expireAudit(state), time)
+      } else if (sourceKind === 'user' && state.report?.inbox) {
+        // Re-evaluate the live branch at the view boundary even on a plain continuation.
+        state = touch(state, {}, time)
+      }
       if (sourceKind === RECOVERY_SOURCE) return state
       if (sourceKind === PROBE_SOURCE) {
         // Background self-check: the fork child answered in its own session, so
         // the host folds the parsed report back by injecting one message whose
         // source carries the raw JSON. Fold it exactly like a turn/end answer.
-        const machine = isObject(data.source) ? data.source[REPORT_FIELD] : undefined
-        if (typeof machine === 'string' && machine.trim().length > 0) {
-          if (!matchesAuditCompaction(data.source, state.lastCompaction)) return state
-          const report = parseReport(
-            machine.includes('{') ? `DSH_GUARD_JSON: ${machine}` : machine,
-            time,
-            numberOr(event.seq, 0),
-            state.lastCompaction?.seq ?? null,
-          )
-          if (report === null) return state
-          report.assessment = assessReport(state, report, data.source.guardCardCheck)
-          return touch(state, {
-            probe: {
-              ...state.probe,
-              status: 'answered',
-              answerSeq: numberOr(event.seq, 0),
-              answerAt: time,
-              answeredForCompactionSeq: state.lastCompaction?.seq ?? state.probe.forCompactionSeq,
-              answerText: '',
-            },
-            report,
-          }, time)
+        // An inbox receipt is already projected. Model admission is not a second check.
+        if (data.source.guardInbox !== undefined) return state
+        if (typeof data.source[REPORT_FIELD] === 'string' && data.source[REPORT_FIELD].trim()) {
+          return foldNotice(state, data.source, event, time)
         }
         const text = textOfContent(data.content)
         if (!text.includes(PROBE_MARKER)) return state // advisory injection
@@ -380,6 +428,9 @@ export function applyGuardEvent(state, event) {
 function applyGuardCommand(state, args, resultText, time, seq, pendingCommands) {
   const command = parseGuardCommand(args)
   let patch = { pendingCommands }
+  if (['pin', 'unpin', 'verdict', 'reset'].includes(command.verb)) {
+    patch = { ...patch, ...expireAudit(state) }
+  }
   if (command.verb === 'verdict') {
     patch = {
       ...patch,
