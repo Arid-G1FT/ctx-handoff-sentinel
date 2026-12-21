@@ -57,7 +57,7 @@ test('handoff: the newest queued request supersedes old deliveries and receipts'
   state = applyGuardEvent(state, event('user/message', request('A', 1), 6, 6))
   queue(7, checked('A'))
   queue(8, request('A', 1))
-  assert.deepEqual(buildView(state).handoff, { id: 'B', status: 'requested' })
+  assert.deepEqual(buildView(state).handoff, { id: 'B', status: 'requested', label: '已请求写交接单，尚无核验回执。' })
   write('B', 9)
   queue(11, checked('B'))
   assert.equal(state.handoff.status, 'verified')
@@ -322,7 +322,7 @@ test('view is stable for unchanged state', () => {
   const second = buildView(state)
   assert.notEqual(first, second) // buildView returns a fresh object; the plugin caches it by state
   assert.equal(first.headline, second.headline)
-  assert.equal(first.v, 11)
+  assert.equal(first.v, 12)
   assert.throws(() => stateSchema.parse({ ...state, v: 7 }), /unsupported/)
 })
 

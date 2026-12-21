@@ -359,11 +359,8 @@ window.__ModuleLoader__.load({
         ? view.handoff.status : 'requested'
       const doneLine =
         offerState === 'done'
-          ? h('div', { className: 'dcg_offer_done' }, ({
-              verified: '交接单已读回，结构与固定约束原文通过核验。',
-              repaired: '交接单已自动修复尾行，重新读回核验通过。',
-              pending: '交接单待核验，请查看写入回执与文稿。',
-            })[checked] || '已请求写交接单，尚无核验回执。')
+          ? h('div', { className: 'dcg_offer_done' }, checked !== 'requested' && view.handoff?.label ||
+              '已请求写交接单，尚无核验回执。')
           : null
       // A hidden dock still shows the red prompt; only the status bar is hidden.
       if (hidden) {

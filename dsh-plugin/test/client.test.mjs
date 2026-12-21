@@ -1,3 +1,4 @@
+import { handoffLabel } from '../lib/core.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
@@ -105,7 +106,10 @@ test('only show verification for the requested handoff', async (t) => {
   const { render } = await loadClient(t)
   t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => ({ ok: true, decision: 'yes', requestId: 'R' }) }))
   await render('A', red).button('写交接单').onClick()
-  const status = (id, status) => render('A', red, null, 0, { id, status }).done
+  const status = (id, status, detail = 'tail') =>
+    render('A', red, null, 0, { id, status, label: handoffLabel({ status, detail }) }).done
+  assert.match(status('R', 'repaired', 'pins'), /补回固定禁令/)
+  assert.match(status('R', 'pending', 'conflict'), /歧义或冲突/)
   assert.match(status('old', 'verified'), /尚无核验回执/)
   assert.match(status('R', 'pending'), /待核验/)
   assert.match(status('R', 'repaired'), /自动修复尾行/)

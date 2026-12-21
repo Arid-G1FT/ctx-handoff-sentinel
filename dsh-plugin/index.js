@@ -222,6 +222,9 @@ export function apply(ctx, config) {
   const guestTurns = new WeakSet()
   const approvedPins = new WeakMap()
   const pinReceipts = new WeakMap()
+  // A pin can remain a check after a restart or a task change, but is no
+  // longer a source for adding text to a new document automatically.
+  const restorablePins = new WeakMap()
   const scheduledCompactions = new WeakMap()
 
   /** Read the guard projection state; never throw into a command or event handler. */
@@ -567,13 +570,27 @@ export function apply(ctx, config) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-') + '-' + randomUUID().slice(0, 8)
     const draftPath = `${options.handoffDir}/HANDOFF-${stamp}.md`
     try {
+      const marker = '<!-- ctx-guard-end:' + stamp.slice(-8) + ' -->'
       const message = createInboxMessage({
-        content: [{ type: 'text', text: buildHandoffInstruction(state, { draftPath }) }],
+        content: [{ type: 'text', text: buildHandoffInstruction(state, { draftPath, marker }) }],
         source: { kind: PROBE_SOURCE, form: 'notice', summary: '交接单请求', guardDraft: session.id, guardDraftPath: draftPath },
       })
       if (durableInbox(agent)) message.source.guardDraftSeq = session.seq
       if (isOwner() && isMainSession(session) && !guestTurns.has(session)) {
-        handoffCheck.track(agent, message, draftPath, state.pins)
+        const project = projectScope(session)
+        const task = currentTask(session)
+        const sources = restorablePins.get(session)
+        const pins = state.pins.map(({ text, seq }) => ({ text, restore: sources?.get(seq) === project }))
+        // Explicit task bans are check-only. Never restore an inferred rule,
+        // a probe report, or a project memory as if it were an owner pin.
+        if (task) {
+          for (const item of readSessionCard(session, [], task).items) {
+            if (item.kind === 'ban' && !pins.some(pin => pin.text === item.text)) pins.push({ text: item.text })
+          }
+        }
+        const current = () => !guestTurns.has(session) && currentTask(session) === task &&
+          session.header.cwd === state.cwd && projectScope(session) === project
+        handoffCheck.track(agent, message, draftPath, { pins, marker, current })
       }
       agent.followup(message)
       return message.id
@@ -830,6 +847,7 @@ export function apply(ctx, config) {
     }
     if (type === 'user/message' && isMainSession(session)) {
       observeTask(session, event)
+      if (event.data?.source?.kind === 'user' && !resumesTask(userText(event))) restorablePins.delete(session)
       const pending = pendingAudits.get(session)
       if (pending && pending.id === event.data?.id) {
         if (!event.data.source?.guardInbox) reportedAudits.set(session, { scope: pending.scope, seq: event.seq })
@@ -852,6 +870,9 @@ export function apply(ctx, config) {
         const pins = approvedPins.get(session) ?? new Set()
         pins.add(event.seq)
         approvedPins.set(session, pins)
+        const sources = restorablePins.get(session) ?? new Map()
+        sources.set(event.seq, projectScope(session))
+        restorablePins.set(session, sources)
       }
     }
     if (isMainSession(session) && (type === 'turn/end' || type === 'user/message')) {

@@ -1,18 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { localAbsolute } from './card-host.js'
-import { PROBE_SOURCE, parseGuardCommand } from './core.js'
+import { privateOrAuthority } from './session-card.js'
+import { PROBE_SOURCE, parseGuardCommand, handoffLabel } from './core.js'
 
 const MAX_BYTES = 64 * 1024
 const sections = ['任务来源', '目标与完成标准', '进度盘点', '关键决策', '涉及文件', '已知坑', '当前卡点', '下一步', '约束', '复跑命令']
-const labels = {
-  verified: '交接单已读回，结构和固定约束原文核验通过。',
-  repaired: '交接单已自动移除文末纠错残句，重新读回核验通过。',
-  pending: '交接单待核验。未能确认结构、固定约束或写入版本，不要宣称通过。',
-}
-
-function receiptContent(status) {
-  return [{ type: 'text', text: labels[status] + ' 回复时说明此结果。不要再次写入或另建文件。' }]
+function receiptContent(status, detail) {
+  const text = handoffLabel({ status, detail }) + ' 只核对结构、标记和已知约束，未核实全文语义。回复时说明此结果。不要再次写入或另建文件。'
+  return [{ type: 'text', text }]
 }
 
 // Tools in the same batch can change the document after a check but before
@@ -26,18 +22,66 @@ export function admitHandoffReceipts(messages, sessionId, latest) {
         check.session !== sessionId || check.id !== latest.id || !latest.callId || check.callId !== latest.callId) return []
     const status = check.status === latest.status && ['verified', 'repaired'].includes(latest.status)
       ? latest.status : 'pending'
-    return [{ ...row, source: { ...row.source, guardHandoff: { ...check, status } }, content: receiptContent(status) }]
+    return [{ ...row, source: { ...row.source, guardHandoff: { ...check, status } }, content: receiptContent(status, latest.detail) }]
   })
 }
 
-// Only an isolated, unindented self-correction with a stray closing brace is
-// eligible. Do not trim prose, examples, code, quotes or a whole unknown tail.
-export function inspectHandoff(text, pins) {
+// Only a short plain-text spill *outside* this request's end marker may
+// be trimmed. Ambiguous Markdown, instructions and substantive data stay put.
+function plainTail(text) {
+  const lines = text.trimEnd().split('\n')
+  if (Buffer.byteLength(text) > 512 || lines.length > 3 || privateOrAuthority(text)) return false
+  return lines.every(line => /^\}?[\p{L}][\p{L}\p{M} ，。！？、,.!?…'’]*$/u.test(line) &&
+    !/(?:不|禁|务必|勿|必须|避免|联网|请|别|限制|重要|要求|允许|需要保留|约束|授权|注意|决定|执行|删除|提交|发布|部署|上传|修改|保留|风险|\b(?:no|not|never|must|only|avoid|allow|require|keep|preserve|please|should|ensure|stop|remember|do|don't|delete|upload|publish|deploy|run|git|npm|sh)\b)/iu.test(line))
+}
+
+const denial = /^(?:禁止|严禁|不要|不得|不可|不准|不允许|不能|切勿|请勿|不(?=改|碰|部署|上传|联网|发布|操作|打开|创建)|(?:do not|must not|don't|never)\s+)/iu
+
+function safeBan(pin) {
+  return denial.test(pin) && pin.length <= 240 && !privateOrAuthority(pin) &&
+    /^[\p{L}\p{M}\p{N} _./'’-]+[。！!]?$/u.test(pin) &&
+    !/(?:允许|授权|批准|撤销|例外|但|除非|改为|\b(?:except|unless|but|instead|allow|then)\b)/iu.test(pin)
+}
+
+// Exact rows establish presence. A mention elsewhere, even in a quote, is
+// never a reason to reinsert a missing row over a possible correction.
+function checkPins(pins, rows, document) {
+  const missing = []
+  const compact = text => text.toLowerCase().replace(/\s+/gu, '').replace(/[。！!.]+$/u, '')
+  const active = new Set(rows.filter(r => r.active && !r.historical).map(r => r.text))
+  const mentions = compact(document)
+  for (const { text, restore } of pins) {
+    const action = compact(text.replace(denial, ''))
+    if (!action) return { detail: 'conflict' }
+    if (rows.some(row => row.text !== text && compact(row.text).includes(action) &&
+        (compact(row.text) === action ||
+        /(?:撤销|已取消|作废|失效|解除|不再|忽略|取消|可以|(?<!不)允许|批准|同意|改为|无需|例外|(?:^|[：: ])(?:请|现在|直接|立即)|\b(?:may|can|allowed?|instead|ignore|revoked|obsolete|now|go ahead)\b)/iu.test(row.text)))) {
+      return { detail: 'conflict' }
+    }
+    if (active.has(text)) continue
+    if (mentions.includes(action)) return { detail: 'conflict' }
+    if (!restore || !safeBan(text)) return { detail: 'missing' }
+    missing.push('- ' + text)
+  }
+  return { missing }
+}
+
+export function inspectHandoff(text, pins, marker) {
+  const pending = detail => ({ status: 'pending', detail })
+  const lines = text.split('\n')
+  const end = lines.indexOf(marker)
+  if (!marker || end < 0 || text.split('ctx-guard-end:').length !== 2) return pending('boundary')
+  const body = lines.slice(0, end)
+  const tail = lines.slice(end + 1).join('\n')
+  const spill = !!tail.trim()
+  if (spill && !plainTail(tail)) return pending('extra')
   let fence = null
   let section = 0
   let filled = false
-  const prose = []
-  for (const line of text.split('\n')) {
+  let insert = -1
+  let historical = false
+  const rows = []
+  for (const [index, line] of body.entries()) {
     const ticks = /^ {0,3}(\x60{3,}|~{3,})(.*)$/u.exec(line)
     if (fence) {
       if (ticks && ticks[1].startsWith(fence) && !ticks[2].trim()) fence = null
@@ -45,33 +89,33 @@ export function inspectHandoff(text, pins) {
     }
     if (ticks) { fence = ticks[1]; continue }
     if (/^(?: {4}|\t| {0,3}>)/u.test(line)) continue
+    if (/<!--|<(?:pre|code|blockquote|table|details|script|style)\b/iu.test(line)) return pending('structure')
     const heading = /^#{1,6}\s+(?:\*\*)?(\d{1,2})[.、．)]\s*(.*)$/u.exec(line)
     if (heading) {
-      if (section && !filled) return 'pending'
-      if (section >= sections.length || +heading[1] !== section + 1 ||
-          !heading[2].includes(sections[section])) return 'pending'
+      if ((section && !filled) || section >= sections.length || +heading[1] !== section + 1 ||
+          !heading[2].includes(sections[section])) return pending('structure')
+      historical = false
       section++
+      if (section === 9) insert = index + 1
       filled = false
-    } else if (line.trim() && !/^#|^\}?(?:oops|sorry)\b/iu.test(line)) filled = true
-    prose.push(line)
-  }
-  const body = prose.join('\n')
-  if (fence || section !== sections.length || !filled || !body.includes('用途') ||
-      !body.includes('当前最重要的事实') || pins.some(pin => !body.includes(pin))) return 'pending'
-  const lines = text.trimEnd().split('\n')
-  const last = lines.pop()
-  if (/^\}(?:oops|sorry)[,.! ]+(?:i )?(?:need (?:to )?fix|let me fix)(?: (?:it|this|that))?[.!]?$/iu.test(last)) {
-    // A lazy continuation can still be part of the preceding quote, list or
-    // table without an explicit prefix of its own. Require plain prose.
-    if (text.indexOf(last) !== text.lastIndexOf(last) || /<!--|<(?:pre|code|blockquote|table)\b/iu.test(text) ||
-        !lines.at(-1)?.trim() || /[:：]\s*$/u.test(lines.at(-1))) return 'pending'
-    for (let i = lines.length - 1; i >= 0 && lines[i].trim(); i--) {
-      if (/^\s*(?:>|[-*+]\s|\d+[.)]\s)|\||^ {4}|^\t/u.test(lines[i])) return 'pending'
+    } else if (line.trim() && !line.startsWith('#')) {
+      if (/^\s*\}?(?:oops\b|sorry\b|wait\b|let me (?:fix|rewrite)|(?:先)?等等|我(?:需要|得)重写)/iu.test(line)) return pending('extra')
+      filled = true
     }
-    return 'repair'
+    if (line.trim()) {
+      if (/(?:撤销|已取消|过期|作废|不再有效|旧要求|历史约束|仅供参考|示例|\b(?:revoked|obsolete|example|superseded)\b)/iu.test(line)) historical = true
+      rows.push({ text: line.trim().replace(/^[-*+] +/u, ''), section, historical, active: section === 0 || section === 9 })
+    }
   }
-  if (!last.trimStart().startsWith('>') && /(?:^\s*|\})(?:oops|sorry)\b/iu.test(last)) return 'pending'
-  return 'verified'
+  const intro = rows.filter(r => r.section === 0).map(r => r.text).join('\n')
+  if (fence || section !== sections.length || !filled || !intro.includes('用途') ||
+      !intro.includes('当前最重要的事实')) return pending('structure')
+  const { missing, detail } = checkPins(pins, rows, text)
+  if (detail) return pending(detail)
+  if (!spill && !missing.length) return { status: 'verified' }
+  body.splice(insert, 0, ...missing)
+  const clean = [...body, marker].join('\n') + (spill ? '\n' : text.slice(text.indexOf(marker) + marker.length))
+  return { status: 'repair', clean, detail: missing.length ? (spill ? 'both' : 'pins') : 'tail' }
 }
 
 async function readBack(fs, observation, path, expected, signal) {
@@ -98,8 +142,12 @@ async function checkWrite(ctx, job, exec, result, edits) {
   const raw = exec.arguments.content
   if (Buffer.from(raw).toString('utf8') !== raw) return 'pending'
   if (!await readBack(fs, original, path, raw, signal)) return 'pending'
-  const status = inspectHandoff(value.after, pins)
-  if (status !== 'repair') return status
+  if (!job.current()) return 'pending'
+  const plan = inspectHandoff(value.after, pins, job.marker)
+  if (plan.status !== 'repair') {
+    job.detail = plan.detail
+    return plan.status
+  }
 
   // Keep the native sandbox, tool admission and stale-version policy. Never
   // fall back to a raw write, a read that refreshes authority or a second edit.
@@ -112,11 +160,17 @@ async function checkWrite(ctx, job, exec, result, edits) {
   // first 4096 characters. Reject cases where it could alter unrelated bytes.
   if (raw.startsWith('\uFEFF') || (crlf && !raw.slice(0, 4096).includes('\r\n'))) return 'pending'
   if (raw.includes('\r') && (!crlf || raw !== text.replaceAll('\n', '\r\n') || text.includes('\r'))) return 'pending'
-  const start = text.lastIndexOf('\n', text.trimEnd().length - 1) + 1
-  const clean = text.slice(0, start)
-  if (inspectHandoff(clean, pins) !== 'verified') return 'pending'
+  const { clean } = plan
+  if (Buffer.byteLength(crlf ? clean.replaceAll('\n', '\r\n') : clean) > MAX_BYTES ||
+      inspectHandoff(clean, pins, job.marker).status !== 'verified') return 'pending'
+  // Anchor one native edit at the first affected line, through the unique
+  // request marker. This also handles a missing pin and a spill together.
+  let start = 0
+  while (text[start] === clean[start] && start < text.length) start++
+  start = text.lastIndexOf('\n', start - 1) + 1
+  start = Math.min(start, text.indexOf(job.marker))
   job.editId = randomUUID()
-  const args = { file_path: path, old_string: text.slice(start), new_string: '' }
+  const args = { file_path: path, old_string: text.slice(start), new_string: clean.slice(start) }
   let batch
   edits.set(job.editId, job)
   try {
@@ -131,6 +185,8 @@ async function checkWrite(ctx, job, exec, result, edits) {
   if (!job.guarded || row?.callId !== job.editId || edit?.isError !== false || edit.value?.path !== path ||
       edit.value.before !== text || edit.value.after !== clean || !job.revision ||
       !await readBack(fs, job.revision, path, crlf ? clean.replaceAll('\n', '\r\n') : clean, signal)) return 'pending'
+  if (!job.current()) return 'pending'
+  job.detail = plan.detail
   return 'repaired'
 }
 
@@ -144,7 +200,7 @@ export function installHandoffCheck(ctx) {
     if (!job) return next()
     const intent = await next()
     const { version, target: created } = job.original
-    if (job.cancelled || job.guarded || actor.agent !== job.agent || actor.name !== 'edit' ||
+    if (job.cancelled || !job.current() || job.guarded || actor.agent !== job.agent || actor.name !== 'edit' ||
         target.targetKey !== created.targetKey || (intent !== undefined && intent?.version !== version)) {
       throw new Error('Handoff edit no longer matches the created file')
     }
@@ -194,13 +250,13 @@ export function installHandoffCheck(ctx) {
     const receipt = {
       role: 'user', id: randomUUID(),
       source: { kind: PROBE_SOURCE, form: 'notice', summary: '交接单核验',
-        guardHandoff: { id: job.id, session: exec.agent.session.id, callId: exec.callId, status } },
-      content: receiptContent(status),
+        guardHandoff: { id: job.id, session: exec.agent.session.id, callId: exec.callId, status, detail: job.detail ?? null } },
+      content: receiptContent(status, job.detail),
     }
     return { ...decision, additionalContexts: [...decision.additionalContexts ?? [], receipt] }
   })
 
-  const track = (agent, message, draftPath, pins) => {
+  const track = (agent, message, draftPath, contract) => {
     const session = agent.session
     const cwd = session.header?.cwd
     if (!localAbsolute(cwd)) return
@@ -208,7 +264,7 @@ export function installHandoffCheck(ctx) {
     const rel = relative(cwd, path)
     if (isAbsolute(rel) || rel.startsWith('..' + sep)) return
     cancel(session)
-    jobs.set(session, { agent, cwd, path, id: message.id, pins: pins.map(pin => pin.text) })
+    jobs.set(session, { agent, cwd, path, id: message.id, ...contract })
   }
   return { track, onEvent }
 }

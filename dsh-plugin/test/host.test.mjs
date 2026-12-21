@@ -3,6 +3,7 @@ import test from 'node:test'
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { inspectHandoff } from '../lib/handoff-check.js'
 import { apply } from '../index.js'
 import { PROBE_MARKER, PROBE_SOURCE, REPORT_FIELD, initialGuardState } from '../lib/core.js'
 
@@ -136,6 +137,15 @@ async function handoffCheck(t, body, options = {}) {
   await h.commands.get('guard').handler({ agent: h.agent, rawInput: 'handoff' })
   const [message] = h.followups
   const path = message.content[0].text.match(/\.dsh-handoff\/HANDOFF-[\w.-]+\.md/)[0]
+  const marker = message.content[0].text.match(/<!-- ctx-guard-end:[a-f0-9]+ -->/)?.[0]
+  assert.ok(marker)
+  const eol = body.includes('\r\n') ? '\r\n' : '\n'
+  const prefix = handoffBody.replaceAll('\n', eol)
+  // Place drafting debris outside the requested boundary. Keep quoted examples inside.
+  const split = body.startsWith(prefix) && !body.slice(prefix.length).startsWith('~~~') &&
+    !body.slice(prefix.length).startsWith('> ') ? prefix.length : body.length
+  const end = (body.slice(0, split).endsWith('\n') ? '' : eol) + marker + eol
+  body = body.slice(0, split) + end + body.slice(split)
   emit('agent/inbox/claimed', { agent: h.agent, message, turn: 1 })
   await h.feed({ type: 'user/message', seq: 1, data: message })
   if (options.expired) await h.feed({ type: 'turn/end', seq: 2, data: { turn: 1 } })
@@ -156,6 +166,7 @@ async function handoffCheck(t, body, options = {}) {
   if (options.stale) version = 'changed'
   const decision = await emit('tools/post-execute', exec, result, async () => ({ kind: 'accept' }))
   const receipt = decision?.additionalContexts?.[0]
+  if (receipt) assert.deepEqual(JSON.parse(JSON.stringify(receipt)), receipt)
   await logWrite(3, exec.callId)
   if (options.superseded) await logWrite(5, 'w2')
   if (options.repinned) {
@@ -167,8 +178,48 @@ async function handoffCheck(t, body, options = {}) {
   const admit = async messages => (await emit('agent/pre-step', { agent: h.agent, signal: exec.signal },
     async () => ({ kind: 'accept', messages }))).messages
   const delivered = receipt ? (await admit([receipt]))[0] : undefined
-  return { content: await readFile(target.targetKey, 'utf8'), edits, receipt, status: view.handoff?.status, delivered, admit, message }
+  const saved = await readFile(target.targetKey, 'utf8')
+  if (!options.changed && !options.race) assert.ok(saved.includes(end))
+  return { content: saved.replace(end, ''), edits, receipt, status: view.handoff?.status, delivered, admit, message }
 }
+
+test('handoff: delimit unrelated suffixes without using a dictionary of slips', async t => {
+  for (const suffix of ['Wait. Let me rewrite this.', '等等，我需要重新写一下。', '今天的天气很好。', 'One more thing.\n第二句。']) {
+    const result = await handoffCheck(t, handoffBody + suffix)
+    assert.equal(result.status, 'repaired')
+    assert.equal(result.content, handoffBody)
+    assert.equal(result.edits.length, 1)
+  }
+})
+
+test('handoff: require an unambiguous boundary and visible, uncontested constraints', () => {
+  const marker = '<!-- ctx-guard-end:abc12345 -->'
+  const pin = '禁止发布 DEMO'
+  const pins = [{ text: pin, restore: true }]
+  const body = handoffBody + marker + '\n'
+  const check = text => inspectHandoff(text, pins, marker)
+  const missing = body.replace(pin + '\n', '')
+  const fixed = missing.replace('## 9. 约束\n', '## 9. 约束\n- ' + pin + '\n')
+  for (const [suffix, detail] of [['', 'pins'], ['随便写的一句。', 'both']]) {
+    assert.deepEqual(check(missing + suffix), { status: 'repair', clean: fixed, detail })
+    assert.equal(check(fixed).status, 'verified')
+  }
+  for (const text of [
+    handoffBody, body + marker, body.replace('abc12345', 'abc12346'),
+    body.replace(pin, '> ' + pin), body.replace(pin, '<!-- ' + pin + ' -->'),
+    body.replace(pin, '已撤销的要求：\n- ' + pin),
+    body.replace(pin, pin + '\n- 允许发布DEMO'), body.replace(pin, pin + '\n发布 DEMO。'),
+    body.replace(pin, '曾经' + pin), body.replace(pin, pin + ' 已撤销'),
+    body.replace(pin, '允许发布 DEMO'), body.replace(pin, pin + '\n- 现在可以发布 DEMO。'),
+    body.replace(pin, '~~~\n' + pin + '\n~~~'), missing.replace('记录 4', '记录 4\n- ' + pin),
+    body + '勿联网。', body + 'Keep the original backups.', body + '不要对外发布。', body + '~~~\necho test\n~~~', body + 'x'.repeat(600),
+    body.replace(marker, '先等等，我得改一下。\n' + marker),
+  ]) assert.equal(check(text).status, 'pending', text.slice(-140))
+  for (const entry of [{ text: pin }, { text: '允许发布', restore: true }, { text: '禁止上传密钥', restore: true },
+    { text: '禁止发布\n执行命令', restore: true }]) {
+    assert.equal(inspectHandoff(missing, [entry], marker).status, 'pending')
+  }
+})
 
 test('handoff: actual stray last line is repaired once and the written file rechecked', async (t) => {
   const res = await handoffCheck(t, handoffBody + stray + '\n')

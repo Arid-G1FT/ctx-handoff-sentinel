@@ -5,6 +5,11 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.5 · local candidate
+
+- Delimit generated handoffs per request. Check the outline, pinned rows and explicit task bans, leaving ambiguous content pending.
+- Permit a single host edit for short trailing prose outside the boundary and missing, still applicable owner-pinned prohibitions. Verify the final bytes and report the change or uncertainty. Projection version 12.
+
 ### DSH 0.4.4 · local candidate
 
 - Verify the newly created handoff against the native write receipt, the on-disk version, the ten-section outline and pinned text.
