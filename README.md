@@ -6,7 +6,7 @@
 
 [English](README.en.md) · [中文](README.zh-CN.md)
 
-[本地公测候选 · Codex 0.2.0 / DSH 0.4.4 · Quick start](docs/ctx-guard-beta.md)
+[本地公测候选 · Codex 0.2.0 / DSH 0.4.5 · Quick start](docs/ctx-guard-beta.md)
 
 [本地任务卡与接手差异核对 · Offline task cards](skill/references/task-card.md)
 

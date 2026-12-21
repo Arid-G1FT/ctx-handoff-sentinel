@@ -14,7 +14,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { admitHandoffReceipts, installHandoffCheck } from './lib/handoff-check.js'
+import { admitHandoffReceipts, installHandoffCheck, safeBan } from './lib/handoff-check.js'
 import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
@@ -222,6 +222,9 @@ export function apply(ctx, config) {
   const guestTurns = new WeakSet()
   const approvedPins = new WeakMap()
   const pinReceipts = new WeakMap()
+  // Keep live scope proof separate from the persistent pin list. Loss of
+  // proof requires confirmation, never propagation of an old permission.
+  const restorablePins = new WeakMap()
   const scheduledCompactions = new WeakMap()
 
   /** Read the guard projection state; never throw into a command or event handler. */
@@ -567,13 +570,32 @@ export function apply(ctx, config) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-') + '-' + randomUUID().slice(0, 8)
     const draftPath = `${options.handoffDir}/HANDOFF-${stamp}.md`
     try {
+      const marker = '<!-- ctx-guard-end:' + stamp.slice(-8) + ' -->'
+      const project = projectScope(session, { localDirectory: true })
+      const sources = restorablePins.get(session)
+      const active = state.pins.filter(pin => project !== null && sources?.get(pin.seq) === project && safeBan(pin.text))
+      const uncertain = active.length !== state.pins.length
+      // Do not let report text reintroduce suppressed pins in the prompt.
+      const report = state.report && { ...state.report, constraints: [] }
+      const draft = { ...state, pins: active, report }
       const message = createInboxMessage({
-        content: [{ type: 'text', text: buildHandoffInstruction(state, { draftPath }) }],
+        content: [{ type: 'text', text: buildHandoffInstruction(draft, { draftPath, marker }) }],
         source: { kind: PROBE_SOURCE, form: 'notice', summary: '交接单请求', guardDraft: session.id, guardDraftPath: draftPath },
       })
       if (durableInbox(agent)) message.source.guardDraftSeq = session.seq
       if (isOwner() && isMainSession(session) && !guestTurns.has(session)) {
-        handoffCheck.track(agent, message, draftPath, state.pins)
+        const task = currentTask(session)
+        const pins = active.map(({ text }) => ({ text, restore: true }))
+        // Explicit task bans are check-only. Never restore an inferred rule,
+        // a probe report, or a project memory as if it were an owner pin.
+        if (task) {
+          for (const item of readSessionCard(session, [], task).items) {
+            if (item.kind === 'ban' && !pins.some(pin => pin.text === item.text)) pins.push({ text: item.text })
+          }
+        }
+        const current = () => !guestTurns.has(session) && currentTask(session) === task &&
+          session.header.cwd === state.cwd && projectScope(session, { localDirectory: true }) === project
+        handoffCheck.track(agent, message, draftPath, { pins, marker, current, uncertain })
       }
       agent.followup(message)
       return message.id
@@ -830,6 +852,7 @@ export function apply(ctx, config) {
     }
     if (type === 'user/message' && isMainSession(session)) {
       observeTask(session, event)
+      if (event.data?.source?.kind === 'user' && !resumesTask(userText(event))) restorablePins.delete(session)
       const pending = pendingAudits.get(session)
       if (pending && pending.id === event.data?.id) {
         if (!event.data.source?.guardInbox) reportedAudits.set(session, { scope: pending.scope, seq: event.seq })
@@ -852,6 +875,9 @@ export function apply(ctx, config) {
         const pins = approvedPins.get(session) ?? new Set()
         pins.add(event.seq)
         approvedPins.set(session, pins)
+        const sources = restorablePins.get(session) ?? new Map()
+        sources.set(event.seq, projectScope(session, { localDirectory: true }))
+        restorablePins.set(session, sources)
       }
     }
     if (isMainSession(session) && (type === 'turn/end' || type === 'user/message')) {

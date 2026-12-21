@@ -30,7 +30,7 @@ export const ADVICE_MARKER = '[[DSH-CONTEXT-GUARD:ADVICE]]'
  */
 export const REPORT_FIELD = 'guardReport'
 /** Wire/state semantic version. Bump when the fold semantics change. */
-export const STATE_VERSION = 11
+export const STATE_VERSION = 12
 
 const MAX_FILES = 200
 const MAX_PINS = 20
@@ -343,7 +343,8 @@ export function applyGuardEvent(state, event) {
           state.handoff.id === check.id && state.handoff.status === 'requested' &&
           state.handoff.callId && state.handoff.callId === check.callId &&
           ['pending', 'verified', 'repaired'].includes(check.status)) {
-        return touch(state, { handoff: { ...state.handoff, status: check.status } }, time)
+        const detail = Object.hasOwn(handoffDetails, check.detail) ? check.detail : null
+        return touch(state, { handoff: { ...state.handoff, status: check.status, detail } }, time)
       }
       if (row?.role !== 'user' || source?.kind !== PROBE_SOURCE || source.form !== 'notice' ||
           source.principal !== undefined || !state.sessionId || source.guardInbox?.session !== state.sessionId ||
@@ -1125,7 +1126,7 @@ export function buildView(state) {
     },
     effective,
     headline: headlineFor(state, effective),
-    handoff: state.handoff ? { id: state.handoff.id, status: state.handoff.status } : null,
+    handoff: state.handoff ? { id: state.handoff.id, status: state.handoff.status, label: handoffLabel(state.handoff) } : null,
     advice: adviceText(state, effective),
     report: report === null
       ? null
@@ -1245,13 +1246,31 @@ export function buildVerdictNotice(report, assessment) {
   return { level, label, summary: headline.length > 0 ? headline : `交接哨兵 ${label}`, text: lines.join('\n') }
 }
 
+const handoffDetails = {
+  pins: '补回固定禁令', tail: '修复尾行', both: '补回固定禁令并清理尾行',
+  scope: '固定项来源、类型或范围未确认，请核对当前禁令',
+  boundary: '结束标记缺失或不唯一', structure: '章节或正文不完整',
+  extra: '疑似多写，原文已保留', conflict: '约束存在歧义或冲突', missing: '缺少可核实的约束原文',
+}
+
+export function handoffLabel({ status, detail }) {
+  if (status === 'verified') return '交接单已读回，结构与固定约束原文通过核验。'
+  if (status === 'repaired') {
+    const action = ['pins', 'tail', 'both'].includes(detail) ? handoffDetails[detail] : '修复'
+    return '交接单已自动' + action + '，重新读回核验通过。'
+  }
+  if (status === 'pending') {
+    const reason = ['boundary', 'structure', 'extra', 'conflict', 'missing', 'scope'].includes(detail)
+      ? handoffDetails[detail] : '请检查文稿和写入版本'
+    return '交接单待核验，' + reason + '。'
+  }
+  return '已请求写交接单，尚无核验回执。'
+}
+
 export function buildStatusText(state) {
   const effective = effectiveVerdict(state)
   const lines = ['上下文交接哨兵']
-  if (state.handoff) lines.push('- 最近交接单：' + ({
-    verified: '已读回，结构与固定约束原文通过', repaired: '已修复尾行并读回核验',
-    pending: '待核验', requested: '已请求，尚无核验回执',
-  })[state.handoff.status])
+  if (state.handoff) lines.push('- 最近交接单：' + handoffLabel(state.handoff))
   lines.push(`- 判定：${effective === null ? '尚无' : `${effective.level.toUpperCase()}（来源：${effective.source}）`}`)
   lines.push(`- 建议：${adviceFor(effective?.level ?? null)}`)
   if (state.lastCompaction === null) {
@@ -1300,7 +1319,7 @@ function formatTime(ms) {
  * plugin asks the model to write the document, with the framework and the
  * deterministic data as supporting material, instead of writing a sparse file.
  */
-export function buildHandoffInstruction(state, { draftPath = '' } = {}) {
+export function buildHandoffInstruction(state, { draftPath = '', marker = '' } = {}) {
   const effective = effectiveVerdict(state)
   const report = state.report
   const lines = []
@@ -1328,7 +1347,7 @@ export function buildHandoffInstruction(state, { draftPath = '' } = {}) {
   lines.push('- 用中文写；代码/命令保持原样。')
   lines.push('')
   if (state.pins.length > 0) {
-    lines.push('用户固定的不可动约束（必须原样继承）：')
+    lines.push('当前固定禁令（原文列出，不继承操作权限）：')
     for (const pin of state.pins) lines.push(`- ${pin.text}`)
     lines.push('')
   }
@@ -1352,7 +1371,9 @@ export function buildHandoffInstruction(state, { draftPath = '' } = {}) {
   }
   lines.push(`把文件写到工作目录的 \`${draftPath || '.dsh-handoff/HANDOFF-<日期>.md'}\`（用 write 工具，目录不存在就创建）。`)
   lines.push('十节均用编号 Markdown 标题（例如 ## 1. 任务来源与授权边界）。末节正文结束后不要附加草稿注释或自我纠错。')
-  lines.push('仅创建这一个新文件。宿主会尝试核验并限一次修复明确的尾行残句。写完后回复文件路径和三句话以内的摘要，说明核验回执。无回执或自知仍有错误时标为待核验，不再自行写入。不要把整篇文档粘贴回对话。')
+  lines.push('只将本请求所列固定禁令逐条写在第 9 节，不从旧对话继承授权。每条独占一行，格式为减号、空格、原文，不加引号、加粗或解释。')
+  if (marker) lines.push('在第 10 节全部正文之后，最后单独写一行以下结束标记，只出现一次，后面不要再写内容：', marker)
+  lines.push('仅创建这一个新文件。宿主会核对结构、固定约束和结束标记，限一次清理标记外明确的改稿残句或补入明确固定的禁令。写完后回复文件路径和三句话以内的摘要，说明核验回执。无回执或自知仍有错误时标为待核验，不再自行写入。不要把整篇文档粘贴回对话。')
   if (effective !== null) {
     lines.push('')
     lines.push(`（哨兵判定：${effective.level.toUpperCase()}；本次为人工确认后的交接。）`)
