@@ -55,7 +55,11 @@ export function projectScope(session) {
       }
       const branch = /^ref: refs\/heads\/([^\r\n]+)$/u.exec(boundedText(join(git, 'HEAD')))?.[1]
       if (branch === undefined) return null
-      return createHash('sha256').update(JSON.stringify([root, branch])).digest('hex')
+      const identity = lstatSync(git, { bigint: true })
+      if (!identity.isDirectory() || identity.ino === 0n) return null
+      return createHash('sha256').update(JSON.stringify([
+        root, branch, String(identity.dev), String(identity.ino), String(identity.birthtimeNs),
+      ])).digest('hex')
     }
   } catch {
     return null

@@ -19,6 +19,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { reconcileTaskCard } from './lib/card-host.js'
 import { projectScope } from './lib/project-scope.js'
+import { defaultMemoryDir, executeMemory } from './lib/project-memory.js'
 import { explicitCommand, failure, lookupSession, readSessionCard, success, taskBoundary, userText } from './lib/session-card.js'
 import { createRecovery, latestCompaction, noticeReport, renderPanel } from './lib/session-recovery.js'
 import {
@@ -135,6 +136,7 @@ function normalizeOptions(config) {
     cooldownMs: numberOption(raw.cooldownMs, DEFAULTS.cooldownMs, 0, 24 * 60 * 60 * 1000),
     rootsOnly: boolOption(raw.rootsOnly, DEFAULTS.rootsOnly),
     taskCardDir: typeof raw.taskCardDir === 'string' ? raw.taskCardDir : null,
+    memoryDir: typeof raw.memoryDir === 'string' ? raw.memoryDir : defaultMemoryDir,
     recoveryMaxBytes: Math.floor(numberOption(raw.recoveryMaxBytes, DEFAULTS.recoveryMaxBytes, 384, 12_000)),
     injectAdvice: boolOption(raw.injectAdvice, DEFAULTS.injectAdvice),
     handoffDir:
@@ -777,7 +779,7 @@ export function apply(ctx, config) {
     description:
       '上下文交接哨兵：压缩后做三项行为自检（约束 / 已改文件 / 下一步+验证命令），判定 🟢🟡🔴 并生成交接单',
     input: {
-      hint: '[panel|find <文本>|read <id>|status|check|reconcile|pin <约束>|handoff|reset]',
+      hint: '[panel|find <文本>|read <id>|memory|status|check|reconcile|pin <约束>|handoff|reset]',
     },
     handler: async (invocation) => {
       const { agent, rawInput } = invocation
@@ -802,6 +804,11 @@ export function apply(ctx, config) {
       }
       const state = readState(session)
 
+      if (command.verb === 'memory') {
+        const source = ownerCommand(agent, invocation)
+        if (source === null) return failure('项目记忆只接受当前主会话的所有者命令。')
+        return executeMemory(options.memoryDir, session, invocation, command.text, source)
+      }
       if (command.verb === 'panel' || command.verb === 'find' || command.verb === 'read') {
         if (ownerCommand(agent, invocation) === null) return failure('会话资料只接受当前主会话的所有者命令。')
         const pins = trustedPins(session, state)
@@ -820,6 +827,7 @@ export function apply(ctx, config) {
           '',
           '用法：',
           '- `/guard panel`：显示任务卡、自检、缺口和受影响步骤',
+          '- `/guard memory save|list|find|read|revoke|delete`：显式管理当前项目分支的本地事实，删除不清除宿主命令日志。',
           '- `/guard find <文本>` 或 `/guard read <id>`：检索当前会话用户材料',
           '- `/guard check`：立即触发一次三项行为自检',
           '- `/guard reconcile`：手动核对本地任务卡',
