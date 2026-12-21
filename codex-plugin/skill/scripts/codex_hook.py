@@ -164,7 +164,7 @@ def handle(payload, state_dir=None):
     command = None
     query = None
     if event == "UserPromptSubmit" and isinstance(payload.get("prompt"), str):
-        query = re.fullmatch(r"(?:/?guard|\$ctx-guard) (card|(?:find|read)(?: .*)?)", payload["prompt"].strip(), re.I)
+        query = re.fullmatch(r"(?:/?guard|\$ctx-guard) (card|pack|(?:find|read)(?: .*)?)", payload["prompt"].strip(), re.I)
         match = re.fullmatch(r"(?:/?guard|\$ctx-guard)(?:\s+(status|状态|show|check))?",
                              payload["prompt"].strip(), re.IGNORECASE)
         if match:
