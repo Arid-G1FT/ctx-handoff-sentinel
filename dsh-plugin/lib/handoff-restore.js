@@ -163,9 +163,13 @@ function comparable(source, target) {
     if (parts.length !== 2 || !sequence.test(source)) return false
     // A single before/after instruction can be restated as two ordered
     // clauses. Keep evidence for both, including the first action.
-    const first = /先(\p{Script=Han})/u.exec(parts[0])
-    if (!/[前后]$/u.test(parts[0]) && !(first && source.includes(first[1]) &&
-        /[前后]/u.test(source) && /再/u.test(parts[1]))) return false
+    const first = /^(\p{Script=Han}{4,32})先(?!生)(\p{Script=Han})/u.exec(parts[0])
+    if (!/[前后]$/u.test(parts[0])) {
+      if (!first || !/[前后]/u.test(source) || !parts[1].includes('再')) return false
+      const [, subject, verb] = first
+      const at = source.indexOf(subject)
+      if (at < 1 || !source.slice(Math.max(0, at - 2), at).includes(verb)) return false
+    }
   }
   if (parts.length === 1) return true
   // Each clause needs its own textual support. A shared connective or

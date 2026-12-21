@@ -280,6 +280,8 @@ test('handoff alignment: distinguish an inspection request and a noun modifier f
   assert.equal(r.content, withAside(owner.join('\n\n')))
   assert.equal(r.edits.length, 1)
   for (const [user, line] of [
+    ['请在整理生产记录前核对回执。', '王先生整理生产记录，再核对回执。'],
+    ['请在整理生产记录前核对回执。', '王某先整理生产记录，再核对回执。'],
     [owner[0], '折叠画架已确认卡扣牢固。'],
     [owner[0], '折叠画架先交给租客，等组长确认后再检查卡扣。'],
     [owner[0], '折叠画架先交给租客，登记租用日期。'],
