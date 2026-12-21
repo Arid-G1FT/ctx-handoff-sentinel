@@ -48,7 +48,7 @@ class RuntimeStatusTests(unittest.TestCase):
             'trusted_hash = ""\n'
             '[hooks.state."ctx-guard@other-marketplace:hooks/hooks.json:session_start:0:0"]\n'
             'trusted_hash = "other"\n', encoding="utf-8")
-        with patch.dict(os.environ, {"CODEX_HOME": str(self.home)}):
+        with patch.object(os, "environ", {**os.environ, "CODEX_HOME": str(self.home)}):
             info = runtime_status.inspect_runtime({"events": []})
         self.assertEqual(info["installedVersion"], "0.1.19")
         self.assertTrue(info["enabled"])

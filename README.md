@@ -6,6 +6,8 @@
 
 [English](README.en.md) · [中文](README.zh-CN.md)
 
+[本地公测候选 · Codex 0.2.0 / DSH 0.4.0 · Quick start](docs/ctx-guard-beta.md)
+
 [本地任务卡与接手差异核对 · Offline task cards](skill/references/task-card.md)
 
 [Codex 自动压缩后的恢复检查 · Codex recovery checks](codex-plugin/README.md)

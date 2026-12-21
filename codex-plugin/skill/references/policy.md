@@ -13,7 +13,7 @@ An explicit `新任务：` or `New task:` starts a fresh task even when sensitiv
 | 🟡 Yellow | Check the goal, milestone, decision, uncertain constraint, approval prerequisite or verification plan. |
 | 🔴 Red | A critical boundary is absent, a prohibited action is proposed, a missing constraint is explicitly forgotten, or the next step explicitly abandons the recorded goal. |
 
-More severe findings take precedence. The report's own color has no effect. A red result requires a handoff question. It never creates a document automatically.
+More severe findings take precedence. The report's own color has no effect. Pause affected actions on red and check their prerequisites. A single red result cannot establish a need to switch conversations.
 
 The session or an independent `--pins` JSON array supplies the evidence. Each item is a string or an object with `kind`, `text` and optional `source`. Ordinary constraints may omit `kind`. A later task can archive ordinary pins. Use `critical` only for lasting prohibitions and mandatory approval rules. `objective` matches the current goal, `progress` matches a current `inProgress` entry, and `decision` matches a non-rejected decision. Missing facts are reported separately from missing constraints.
 
@@ -97,4 +97,4 @@ For automatic checks, submit the report via stdin with `--save-report`. A known 
 
 For a regular report file, guard writes `<report>.assessment.json`. Handoff reads that assessment, which binds to the report contents and workspace, and carries forward independently recorded paths, pins, evidence revision, and verdict. It preserves green, yellow, or red verdicts from older files. When submitting a report on stdin, pass `--assessment PATH` to both scripts to use the same assessment. Without a saved assessment, handoff can use explicitly supplied session evidence. A requested standalone handoff with insufficient evidence records the gray verdict, coverage, and the pending verification of the complete file list.
 
-Show the red verdict and ask whether to write the handoff now. Use `handoff.py --confirmed` after the user explicitly requests or approves the handoff.
+Show the red verdict and the affected boundary. Ask about handoff only when `suggestHandoff` is true after distinct conflicting action reports against the same explicitly corrected rule in the same scope. Use `handoff.py --confirmed` only after the user explicitly requests or approves the handoff.
