@@ -969,6 +969,7 @@ export function effectiveVerdict(state) {
       source: 'user',
       reason: state.userVerdict.reason,
       at: state.userVerdict.at,
+      seq: state.userVerdict.seq,
     }
   }
   if (reportCurrent && reportLevel !== null) {
@@ -977,6 +978,7 @@ export function effectiveVerdict(state) {
       source: 'report',
       reason: state.report.assessment.reasons[0] ?? '',
       at: reportAt,
+      seq: state.report.seq,
     }
   }
   return null

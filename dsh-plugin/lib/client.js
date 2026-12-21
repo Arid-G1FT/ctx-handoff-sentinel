@@ -73,17 +73,17 @@ window.__ModuleLoader__.load({
      */
     const HIDDEN_EPOCH_KEY = 'dsh-context-guard.dockHiddenEpoch'
 
-    function readHiddenEpoch() {
+    function readHiddenEpoch(key) {
       try {
-        return window.localStorage.getItem(HIDDEN_EPOCH_KEY)
+        return window.localStorage.getItem(key)
       } catch (e) {
         return null
       }
     }
 
-    function writeHiddenEpoch(epoch) {
+    function writeHiddenEpoch(key, epoch) {
       try {
-        window.localStorage.setItem(HIDDEN_EPOCH_KEY, epoch)
+        window.localStorage.setItem(key, epoch)
       } catch (e) {
         // storage may be unavailable in a sandboxed frame; hiding still applies for this render tree
       }
@@ -91,11 +91,11 @@ window.__ModuleLoader__.load({
 
     /** Host endpoint the red-verdict popup calls (registered by the host half). */
     const HANDOFF_ROUTE = '/api/dsh-context-guard/handoff'
-    /** Per-report dismissal: ask once per red verdict, not once per render. */
+    /** Manual verdicts can have no report or share an old one. Use the effective event. */
     const OFFER_DISMISS_PREFIX = 'dsh-context-guard.handoffOffer.'
 
-    function offerKey(sessionId, reportAt) {
-      return OFFER_DISMISS_PREFIX + String(sessionId) + '.' + String(reportAt)
+    function offerKey(sessionId, verdict) {
+      return OFFER_DISMISS_PREFIX + JSON.stringify([sessionId, verdict.source, verdict.seq, verdict.at])
     }
 
     function readDismissed(key) {
@@ -132,7 +132,10 @@ window.__ModuleLoader__.load({
         }
         throw new Error(detail)
       }
-      return response.json().catch(() => ({}))
+      const receipt = await response.json().catch(() => null)
+      if (receipt?.ok !== true || receipt.decision !== decision) {
+        throw new Error('未收到匹配回执，请先核对会话记录')
+      }
     }
 
     function toneOf(view) {
@@ -285,9 +288,10 @@ window.__ModuleLoader__.load({
     function ContextGuardDock(props) {
       const view = props.useProjection('contextGuard')
       const [open, setOpen] = useState(false)
-      const [hiddenEpoch, setHiddenEpoch] = useState(readHiddenEpoch)
-      const [offerState, setOfferState] = useState('idle')
-      const [offerError, setOfferError] = useState('')
+      const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
+      const hiddenKey = HIDDEN_EPOCH_KEY + '.' + sessionId
+      const [hiddenEpoch, setHiddenEpoch] = useState(() => readHiddenEpoch(hiddenKey))
+      const [offer, setOffer] = useState(null)
       if (view === undefined || view === null) return null
       // `×` hides the status bar, not the red-verdict handoff prompt: the
       // prompt is the one thing a user must see even after dismissing the dock.
@@ -303,25 +307,25 @@ window.__ModuleLoader__.load({
       const tone = toneOf(view)
       const showCheck = view.probe.status === 'due' || view.probe.status === 'skipped' || (view.probe.status === 'answered' && view.effective === null)
       const showHandoff = view.effective !== null && view.effective.level !== 'green'
-      const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
-      const reportAt = view.report !== null && view.report !== undefined && typeof view.report.at === 'number' ? view.report.at : 0
-      const dismissedKey = sessionId ? offerKey(sessionId, reportAt) : ''
-      const red =
-        view.effective !== null &&
-        view.effective !== undefined &&
-        view.effective.level === 'red'
+      const red = view.effective?.level === 'red'
+      const dismissedKey = red ? offerKey(sessionId, view.effective) : ''
+      const current = offer?.key === dismissedKey ? offer : null
+      const offerState = current?.state ?? 'idle'
+      const offerError = current?.error ?? ''
       const offerVisible = red && offerState !== 'done' && offerState !== 'dismissed' && !readDismissed(dismissedKey)
 
       const decide = async (decision) => {
-        setOfferError('')
-        setOfferState('sending')
+        const pending = { key: dismissedKey, state: 'sending' }
+        setOffer(pending)
+        // A new verdict may already have its own request when this one returns.
+        const finish = (state, error) => setOffer((latest) =>
+          latest === pending ? { key: dismissedKey, state, error } : latest)
         try {
           await decideHandoff(sessionId, decision)
           writeDismissed(dismissedKey)
-          setOfferState(decision === 'yes' ? 'done' : 'dismissed')
+          finish(decision === 'yes' ? 'done' : 'dismissed')
         } catch (error) {
-          setOfferError(String(error && error.message ? error.message : error))
-          setOfferState('idle')
+          finish('idle', String(error && error.message ? error.message : error))
         }
       }
 
@@ -383,7 +387,7 @@ window.__ModuleLoader__.load({
               title: '关闭哨兵条（后台自检继续；用 /guard show 恢复）',
               'aria-label': '关闭哨兵条',
               onClick: () => {
-                writeHiddenEpoch(dockEpoch)
+                writeHiddenEpoch(hiddenKey, dockEpoch)
                 setHiddenEpoch(dockEpoch)
                 setOpen(false)
               },

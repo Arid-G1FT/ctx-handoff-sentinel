@@ -5,6 +5,12 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.2 · local candidate
+
+- Scope dock visibility to each session and handoff prompts to each effective verdict.
+- Clear stale confirmations and prevent late or mismatched replies from dismissing new alerts.
+- Older global visibility and ambiguous dismissal keys are ignored on upgrade. An existing red verdict may prompt once again.
+
 ### DSH 0.4.1 · local candidate
 
 - Adapt root identity and background activation to the DSH 0.2.2 host.

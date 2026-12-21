@@ -143,6 +143,7 @@ test('turn end parses the JSON report and assesses it', () => {
   assert.ok(state.report !== null)
   assert.equal(state.report.assessment.level, 'green')
   assert.equal(state.report.forCompactionSeq, 11)
+  assert.equal(buildView(state).effective.seq, 16)
   assert.equal(effectiveVerdict(state).level, 'green')
 })
 
@@ -213,6 +214,7 @@ test('new compaction invalidates the old verdict', () => {
   state = applyGuardEvent(state, event('command/run', { commandId: 'cmd-3', name: 'guard', args: 'green', source: { kind: 'user' } }, 30))
   state = applyGuardEvent(state, event('command/done', { commandId: 'cmd-3', kind: 'success', text: 'ok' }, 31))
   assert.equal(effectiveVerdict(state).level, 'green')
+  assert.equal(buildView(state).effective.seq, 31)
   state = applyGuardEvent(state, event('compaction/summary', { compactionId: 'c2', shadowedTokenCount: 5000 }, 40))
   state = applyGuardEvent(state, event('compaction/end', { compactionId: 'c2', turn: 1 }, 41))
   assert.equal(state.probe.status, 'due')
