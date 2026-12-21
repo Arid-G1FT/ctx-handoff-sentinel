@@ -164,6 +164,18 @@ def handle(payload, state_dir=None):
     command = None
     query = None
     if event == "UserPromptSubmit" and isinstance(payload.get("prompt"), str):
+        # An explicit project note belongs to a separate store. It must never
+        # flow through task_request, a recall answer, or automatic recovery.
+        memory = re.fullmatch(r"(?:/?guard|\$ctx-guard) memory(?:\s(.*))?", payload["prompt"].strip(), re.I | re.S)
+        if memory:
+            from project_notes import execute
+            try:
+                state = sessions.load(session_id, root, state_dir)
+            except (ValueError, OSError, sqlite3.Error, sessions.SessionNotInitialized):
+                return {"systemMessage": "当前项目范围未确认，未访问项目记忆。"}
+            if state.get("pending") or state.get("closed"):
+                return {"systemMessage": "请在首报完成后的当前主会话中查询项目记忆。"}
+            return {"systemMessage": execute(memory[1] or "", state, state_dir)}
         query = re.fullmatch(r"(?:/?guard|\$ctx-guard) (card|pack|(?:find|read)(?: .*)?)", payload["prompt"].strip(), re.I)
         match = re.fullmatch(r"(?:/?guard|\$ctx-guard)(?:\s+(status|状态|show|check))?",
                              payload["prompt"].strip(), re.IGNORECASE)
