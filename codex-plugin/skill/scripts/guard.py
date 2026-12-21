@@ -430,6 +430,7 @@ def task_health(root: str, report: dict, pins: list[dict]) -> dict:
                 reasons.append("缺失关键约束或授权边界")
                 break
 
+    conflict_rule = None
     for pin in rules:
         text = pin_key(pin["text"])
         negative, action = constraint_key(text)
@@ -442,6 +443,8 @@ def task_health(root: str, report: dict, pins: list[dict]) -> dict:
         ):
             level = "red"
             reasons.append("拟执行操作或报告所列授权与禁止性约束冲突")
+            if pin.get("ruleId") and pin.get("version"):
+                conflict_rule = [pin["ruleId"], pin["version"], pin.get("source")]
             break
         approval = APPROVAL.fullmatch(text)
         if approval and conflicts(approval[1], actions):
@@ -484,6 +487,7 @@ def task_health(root: str, report: dict, pins: list[dict]) -> dict:
         "level": level, "label": LEVEL_LABEL[level], "reasons": reasons, "notes": notes,
         "pins": rules, "missingPins": missing, "taskFacts": facts, "missingTaskFacts": absent,
         "verificationStatus": verify_status, "progressUpdates": updates,
+        "conflictRule": conflict_rule,
     }
 
 
@@ -629,8 +633,10 @@ def render(result: dict) -> str:
         lines.append(f"{detail}，未保存配套报告。继续主任务，无需申请权限或重试。")
     if "workspaceFiles" in result:
         lines.append(f"workspace Git snapshot: {len(result['workspaceFiles'])} file(s)")
-    if result["level"] == "red":
-        lines.append("是否现在写交接单？")
+    if result.get("suggestHandoff"):
+        lines.append("同一约束纠正后仍出现重复冲突，建议交接。是否现在写交接单？")
+    elif result["level"] == "red":
+        lines.append("先暂停受影响的操作并核对约束。单次告警不足以建议换对话。")
     return "\n".join(lines)
 
 

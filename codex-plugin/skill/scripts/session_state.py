@@ -316,6 +316,23 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
                 raise ValueError("session evidence changed during the check; retry with a fresh recall report")
             revision, file_revision = evidence_revision, checked_files
         checked = delivery.attach(state, result, delivery_stop)
+        # Count distinct conflicting reports against one explicitly corrected
+        # rule. Replays, version changes and a clean check cannot escalate it.
+        conflict = checked.get("conflictRule")
+        previous = (last or {}).get("result", {})
+        corrected = conflict and any(p.get("ruleId") == conflict[0] and p.get("replacedBy") == conflict[1]
+                                     for p in state.get("replacedPins", []))
+        if corrected:
+            from context_card import same_scope
+            if same_scope(state, state["root"]):
+                checked["correctionScope"] = [len(state.get("archivedAudits", [])),
+                                              state.get("phaseSource"), state["cardBranch"]]
+        checked["suggestHandoff"] = bool(
+            corrected and checked.get("level") == previous.get("level") == "red"
+            and checked.get("correctionScope") and checked["correctionScope"] == previous.get("correctionScope")
+            and conflict == previous.get("conflictRule") and checked.get("reportDigest")
+            and previous.get("reportDigest") and checked["reportDigest"] != previous["reportDigest"]
+            and last.get("policyVersion") == POLICY_VERSION)
         if state.get("pending") == "context compacted":
             state["restoreAfterReport"] = state["epoch"]
         state["lastAssessment"] = {"result": checked, "policyVersion": POLICY_VERSION, "revision": revision,

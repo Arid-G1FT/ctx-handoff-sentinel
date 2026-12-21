@@ -144,7 +144,8 @@ def prompt(session_id, reason, root, epoch, state_dir=None):
         "Do not search chats, infer encrypted content, or backfill recall. "
         "If unassessed, say independent task evidence is missing. "
         "On red, identify the specific conflict or missing boundary. Do not infer context exhaustion. "
-        "Only on red, ask whether to write a handoff and wait for explicit confirmation before writing or invoking a handoff skill."
+        "Pause only affected actions on red. Ask about handoff only for a repeated conflict flagged by the report. "
+        "Wait for explicit confirmation before writing or invoking a handoff skill."
     )
 
 
@@ -182,7 +183,7 @@ def handle(payload, state_dir=None):
             return {"systemMessage": execute(memory[1] or "", state, state_dir)}
         if re.search(r"(?:\bguard|\$ctx-guard)\s+memory\b", payload["prompt"], re.I):
             return {"systemMessage": "项目记忆命令须单独输入。未处理或加入任务卡。"}
-        query = re.fullmatch(r"(?:/?guard|\$ctx-guard) (card|pack|(?:find|read)(?: .*)?)", payload["prompt"].strip(), re.I)
+        query = re.fullmatch(r"(?:/?guard|\$ctx-guard) (card|pack|panel|(?:find|read)(?: .*)?)", payload["prompt"].strip(), re.I)
         match = re.fullmatch(r"(?:/?guard|\$ctx-guard)(?:\s+(status|状态|show|check))?",
                              payload["prompt"].strip(), re.IGNORECASE)
         if match:
