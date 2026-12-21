@@ -110,3 +110,38 @@ class ContextTests(unittest.TestCase):
         self.assertLessEqual(len(pack.encode()), 2048)
         self.assertNotIn("长" * 50, pack)
         self.assertLess(pack.index("BAN-184"), pack.index("次次"))
+
+    def test_automatic_recovery_only_after_first_report(self):
+        self.ask("目标：测试环境\n决策：允许发布 OLD-ALLOW-11")
+        self.ask("撤销发布许可，只允许测试，禁止发布 BAN-184，下一步 VERIFY-672")
+        self.assertNotIn("BAN-184", self.event("SessionStart", source="compact"))
+        self.assertNotIn("BAN-184", self.event("PostToolUse", tool_name="noop", tool_use_id="1"))
+        sessions.save_assessment("one", self.root, {}, {"level": "yellow", "reportDigest": "r1"},
+                                 state_dir=self.store)
+        self.assertNotIn("BAN-184", self.event("PostToolUse", agent_id="child", tool_name="noop", tool_use_id="2"))
+        self.assertNotIn("BAN-184", self.event("PostToolUse", tool_name="noop", tool_use_id="1"))
+        auto = self.event("PostToolUse", tool_name="noop", tool_use_id="3")
+        self.assertIn("BAN-184", auto)
+        self.assertIn("VERIFY-672", auto)
+        self.assertNotIn("OLD-ALLOW-11", auto)
+        self.assertNotIn("BAN-184", self.event("PostToolUse", tool_name="noop", tool_use_id="4"))
+        self.assertNotIn("BAN-184", str(self.state()["lastAssessment"]))
+        self.assertIn("VERIFY-672", self.event("SessionStart", source="resume"))
+
+    def test_closed_session_cannot_receive_recovery(self):
+        self.ask("禁止发布 CLOSED-1")
+        self.event("SessionStart", source="compact")
+        sessions.save_assessment("one", self.root, {}, {"level": "yellow"}, state_dir=self.store)
+        self.event("SessionEnd")
+        self.assertNotIn("CLOSED-1", self.event("PostToolUse", tool_name="noop", tool_use_id="late"))
+
+    def test_automatic_recovery_not_after_switch_or_manual_check(self):
+        self.ask("禁止发布 BAN-184")
+        self.ask("guard check")
+        sessions.save_assessment("one", self.root, {}, {"level": "yellow"}, state_dir=self.store)
+        self.assertNotIn("BAN-184", self.event("PostToolUse", tool_name="noop"))
+        self.ask("目标：验证")
+        self.event("SessionStart", source="compact")
+        sessions.save_assessment("one", self.root, {}, {"level": "red"}, state_dir=self.store)
+        self.ask("新任务：OTHER-956")
+        self.assertNotIn("BAN-184", self.event("PostToolUse", tool_name="noop"))
