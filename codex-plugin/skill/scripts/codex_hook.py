@@ -196,6 +196,7 @@ def handle(payload, state_dir=None):
                 state["complete"] = (not state["shared"] and bool(state["head"])
                                      and state.pop("promptBaselineComplete", False))
             if source == "compact":
+                state.pop("restoreAfterReport", None)
                 seq = state.get("promptSeq", 0)
                 checked = (state.get("lastAssessment") or {}).get("promptSeq") == seq
                 prompted = state.get("lastRecallPromptSeq") == seq
@@ -233,6 +234,9 @@ def handle(payload, state_dir=None):
                     "Automatic recall follows compaction. Use guard status or guard show to display status, "
                     "and guard check for a manual check."
                 )
+                if source == "resume" and not state["pending"] and context_card.same_scope(state, tool_cwd):
+                    state.pop("restoreAfterReport", None)
+                    text += "\n[ctx-guard] 同一会话恢复参考，未经人工抽验\n" + context_card.pack(state)
                 return context(event, text)
         elif event == "PostToolUse":
             tool_id = payload.get("tool_use_id")
@@ -262,6 +266,11 @@ def handle(payload, state_dir=None):
                         recovery.observe_shell(state, arguments, response, tool_cwd, tool_id)
                 if tool_id:
                     state["seenTools"] = (state["seenTools"] + [tool_id])[-512:]
+            if (not agent and not state["pending"] and state.get("restoreAfterReport") == state["epoch"]
+                    and context_card.same_scope(state, tool_cwd)):
+                state.pop("restoreAfterReport")
+                return context(event, "[ctx-guard] 首报后补回的任务参考，未经人工抽验。不得回填首报。\n"
+                               + context_card.pack(state))
         elif event == "PostModelRequest":
             delivery.compact_response(state, payload)
             usage = payload.get("token_usage")
@@ -277,6 +286,7 @@ def handle(payload, state_dir=None):
             state["promptSeq"] = state.get("promptSeq", 0) + 1
             state["deferUntilPrompt"] = False
             if command == "check":
+                state.pop("restoreAfterReport", None)
                 # Give each explicitly requested report its own path.
                 sessions.advance_revision(state)
                 state["pending"] = "user requested a manual check"

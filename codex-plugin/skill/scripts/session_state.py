@@ -316,6 +316,8 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
                 raise ValueError("session evidence changed during the check; retry with a fresh recall report")
             revision, file_revision = evidence_revision, checked_files
         checked = delivery.attach(state, result, delivery_stop)
+        if state.get("pending") == "context compacted":
+            state["restoreAfterReport"] = state["epoch"]
         state["lastAssessment"] = {"result": checked, "policyVersion": POLICY_VERSION, "revision": revision,
                                    "recallRevision": recall_revision, "fileRevision": file_revision,
                                    "epoch": state["epoch"], "promptSeq": state.get("promptSeq", 0), "at": time.time()}
@@ -327,6 +329,7 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
 
 
 def begin_task(state):
+    state.pop("restoreAfterReport", None)
     for field in ("contextHints", "scopeChanged", "cardBranch", "hintOverflow"):
         state.pop(field, None)
     state.pop("liveReads", None)
