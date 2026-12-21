@@ -55,3 +55,20 @@ class ContextTests(unittest.TestCase):
         self.assertIn("禁令 v2", card)
         self.assertIn("deploy", card)
         self.assertEqual(self.ask("guard card", agent_id="sub"), "")
+
+    def test_branch_ambiguity_and_pre_report_are_not_answers(self):
+        from unittest.mock import patch
+        self.ask("决策：未经批准禁止发布")
+        self.assertIn("未经批准禁止发布", self.ask("guard card"))
+        with patch("context_card.branch", return_value="refs/heads/other"):
+            sessions.pin("one", self.root, "OTHER-956", "user:3", self.store)
+        self.assertNotIn("OTHER-956", self.ask("guard card"))
+        self.ask("新任务：检查压缩")
+        self.event("SessionStart", source="compact")
+        self.assertNotIn("检查压缩", self.ask("guard card"))
+
+    def test_legacy_pins_not_rebound(self):
+        sessions.mutate("one", self.root, lambda s: s["pins"].append(
+            dict(text="OTHER-956", source="user:legacy")), self.store)
+        self.ask("目标：检查部署")
+        self.assertNotIn("OTHER-956", self.ask("guard card"))

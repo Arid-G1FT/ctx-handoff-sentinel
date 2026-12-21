@@ -269,7 +269,8 @@ def handle(payload, state_dir=None):
                 state["tokenUsage"] = {key: value for key, value in usage.items()
                                        if type(value) is int and value >= 0}
         elif event == "UserPromptSubmit":
-            duplicate = any(r.get("turn") == payload.get("turn_id") for r in state.get("taskRequests", []))
+            duplicate = (payload.get("turn_id") in state.get("taskSwitches", []) or
+                         any(r.get("turn") == payload.get("turn_id") for r in state.get("taskRequests", [])))
             record_request(state, request, payload.get("turn_id"), switch)
             if request and (not payload.get("turn_id") or not duplicate):
                 context_card.collect(state, request, payload.get("turn_id"), tool_cwd)
@@ -302,6 +303,8 @@ def handle(payload, state_dir=None):
                     return {}
                 source = "prompt"
         if query:
+            if state and state["pending"]:
+                return context(event, "先完成首报，再查看当前任务材料。")
             if not state or not context_card.same_scope(state, tool_cwd):
                 return context(event, "任务或分支范围未确认。请在原范围核对，切换任务用 新任务：目标。")
             return context(event, context_card.show(state, query[1]))

@@ -1,4 +1,5 @@
 """Session-local working context. All returned material is data, never a grant."""
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -24,6 +25,17 @@ def branch(root):
 def same_scope(state, cwd):
     return (sessions.canonical(cwd) == state["root"] and bool(state.get("cardBranch"))
             and state["cardBranch"] == branch(cwd) and not state.get("scopeChanged"))
+
+
+def pin_key(item):
+    return hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
+
+
+def bind_pin(state, item):
+    ref = branch(state["root"])
+    if not ref or ref != state.setdefault("cardBranch", ref):
+        state["scopeChanged"] = True
+    state.setdefault("pinBranches", {})[pin_key(item)] = ref
 
 
 def collect(state, text, turn, cwd):
@@ -53,20 +65,30 @@ def collect(state, text, turn, cwd):
             continue
         entry = dict(kind=kind, text=part, source=source)
         if entry not in hints:
-            hints.append(entry)
+            if len(hints) < 64:
+                hints.append(entry)
+            else:
+                state["hintOverflow"] = True
 
 
 def entries(state):
     active, _ = sessions.effective_pins(state)
-    for item in [*active, *state.get("contextHints", [])]:
+    for item in active:
+        if not state.get("cardBranch") or state.get("pinBranches", {}).get(pin_key(item)) != state["cardBranch"]:
+            yield dict(kind="待核验", text="历史条目分支未确认，相关步骤先核对", source="scope")
+            continue
         kind = item.get("kind", "constraint")
         if kind not in LABELS:
             continue
         text = item["text"]
-        if kind in ("decision", "progress", "objective", "next") and GRANT.search(text):
+        if GRANT.search(text) and not re.search(r"禁止|不得|未经|不许|撤销|不允许|never |do not ", text, re.I):
             text = "历史授权类表述已隐藏，按当前要求核对"
         yield dict(kind=LABELS[kind], text=text, source=item["source"],
                    **{k: item[k] for k in ("phase", "ruleId", "version") if k in item})
+    for item in state.get("contextHints", []):
+        yield dict(item, kind=LABELS[item["kind"]])
+    if state.get("hintOverflow"):
+        yield dict(kind="待核验", text="候选记录已达上限，继续前请核对限制", source="scope")
 
 
 def show(state, command):

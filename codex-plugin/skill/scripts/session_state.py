@@ -327,7 +327,7 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
 
 
 def begin_task(state):
-    for field in ("contextHints", "scopeChanged", "cardBranch"):
+    for field in ("contextHints", "scopeChanged", "cardBranch", "hintOverflow"):
         state.pop(field, None)
     state.pop("liveReads", None)
     state.pop("deliveryWindow", None)
@@ -422,6 +422,9 @@ def add_pin(state, text, source, *, kind="constraint", new_task=False, phase=Non
     if archived:
         state.setdefault("archivedPins", []).extend(archived)
         state["pins"] = [item for item in active if item not in archived]
+    if state.get("root"):
+        from context_card import bind_pin
+        bind_pin(state, value)
     state["pins"].append(value)
     advance_revision(state)
 
