@@ -8,8 +8,8 @@ import { PROBE_SOURCE, parseGuardCommand, handoffLabel } from './core.js'
 
 const MAX_BYTES = 64 * 1024
 const sections = ['任务来源', '目标与完成标准', '进度盘点', '关键决策', '涉及文件', '已知坑', '当前卡点', '下一步', '约束', '复跑命令']
-function receiptContent(status, detail) {
-  const text = handoffLabel({ status, detail }) + ' 未经人工抽验。回复时说明此结果。不要再次写入或另建文件。'
+function receiptContent(status, detail, review) {
+  const text = handoffLabel({ status, detail, review }) + ' 未经人工抽验。回复时说明此结果。不要再次写入或另建文件。'
   return [{ type: 'text', text }]
 }
 
@@ -24,7 +24,10 @@ export function admitHandoffReceipts(messages, sessionId, latest) {
         check.session !== sessionId || check.id !== latest.id || !latest.callId || check.callId !== latest.callId) return []
     const status = check.status === latest.status && ['verified', 'repaired'].includes(latest.status)
       ? latest.status : 'pending'
-    return [{ ...row, source: { ...row.source, guardHandoff: { ...check, status } }, content: receiptContent(status, latest.detail) }]
+    const { id, session, callId } = check
+    const current = { id, session, callId, status, detail: latest.detail ?? null }
+    if (latest.review) current.review = latest.review
+    return [{ ...row, source: { ...row.source, guardHandoff: current }, content: receiptContent(status, current.detail, current.review) }]
   })
 }
 
@@ -326,11 +329,11 @@ async function checkWrite(ctx, job, exec, result, edits) {
     const rules = { safeBan, clearSource, compact }
     const candidate = plan.status === 'verified' && restoration(job.users, draft, prose, rules)
     const batch = plan.status === 'verified' && !candidate && alignments(job.users, draft, prose, rules)
-    const result = await reviewDraft(ctx, job, draft, signal, candidate?.ref, batch?.pairs)
+    const result = await reviewDraft(ctx, job, draft, signal, { repair: candidate?.ref, pairs: batch?.pairs })
     if (job.cancelled || !job.current() || !await readBack(fs, original, path, raw, signal)) return 'pending'
     if (batch && result.selected) {
       const refs = Object.fromEntries(Object.values(batch.pairs).map((ref, i) => ['v' + (i + 1), ref]))
-      const check = await reviewDraft(ctx, job, draft, signal, undefined, refs)
+      const check = await reviewDraft(ctx, job, draft, signal, { pairs: refs })
       if (job.cancelled || !job.current() || !await readBack(fs, original, path, raw, signal)) return 'pending'
       const same = (a, b) => a.length === b.length && a.every(id => b.includes(id))
       if (!check.selected || !same(result.selected.map(id => 'v' + id.slice(1)), check.selected) ||
@@ -398,10 +401,19 @@ async function checkWrite(ctx, job, exec, result, edits) {
       !await readBack(fs, job.revision, path, crlf ? clean.replaceAll('\n', '\r\n') : clean, signal)) return 'pending'
   if (!job.current()) return 'pending'
   if (job.users) {
-    job.detail = 'recheck'
-    const result = await reviewDraft(ctx, job, clean.slice(0, clean.indexOf(job.marker)), signal)
-    if (result.detail || result.missing.length || result.unrelated.length || job.cancelled || !job.current() ||
-        !await readBack(fs, job.revision, path, crlf ? clean.replaceAll('\n', '\r\n') : clean, signal)) return 'pending'
+    // Check the revision again even on negative answers. A location on
+    // a previous version must not be presented as current evidence.
+    const result = await reviewDraft(ctx, job, clean.slice(0, clean.indexOf(job.marker)), signal, { recheck: true })
+    if (job.cancelled || !job.current() ||
+        !await readBack(fs, job.revision, path, crlf ? clean.replaceAll('\n', '\r\n') : clean, signal) ||
+        !job.current()) return 'pending'
+    const reason = result.detail || (result.missing.length ? 'missing' : result.unrelated.length ? 'unrelated' : null)
+    if (reason) {
+      job.detail = 'recheck'
+      job.review = { reason }
+      if (result.line) Object.assign(job.review, { source: result.source, line: result.line })
+      return 'pending'
+    }
   }
   job.detail = plan.detail
   return 'repaired'
@@ -470,8 +482,8 @@ export function installHandoffCheck(ctx) {
     const receipt = {
       role: 'user', id: randomUUID(),
       source: { kind: PROBE_SOURCE, form: 'notice', summary: '交接单核验',
-        guardHandoff: { id: job.id, session: exec.agent.session.id, callId: exec.callId, status, detail: job.detail ?? null } },
-      content: receiptContent(status, job.detail),
+        guardHandoff: { id: job.id, session: exec.agent.session.id, callId: exec.callId, status, detail: job.detail ?? null, ...(job.review ? { review: job.review } : {}) } },
+      content: receiptContent(status, job.detail, job.review),
     }
     return { ...decision, additionalContexts: [...decision.additionalContexts ?? [], receipt] }
   })

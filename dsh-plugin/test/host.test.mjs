@@ -101,7 +101,7 @@ async function handoffCheck(t, body, options = {}) {
   let version = 'v1'
   const fs = {
     processPath: () => target.targetKey,
-    stat: async () => ({ type: 'file', version }),
+    stat: async () => ({ type: 'file', version: options.versionChanged?.() ? 'v3' : version }),
     readBytes: async () => Buffer.from(await readFile(target.targetKey)),
   }
   const tools = {
@@ -162,7 +162,7 @@ async function handoffCheck(t, body, options = {}) {
   const marker = message.content[0].text.match(/<!-- ctx-guard-end:[a-f0-9]+ -->/)?.[0]
   assert.ok(marker)
   const eol = body.includes('\r\n') ? '\r\n' : '\n'
-  const prefix = handoffBody.replaceAll('\n', eol)
+  const prefix = (options.prefix ?? handoffBody).replaceAll('\n', eol)
   // Place drafting debris outside the requested boundary. Keep quoted examples inside.
   const split = body.startsWith(prefix) && !body.slice(prefix.length).startsWith('~~~') &&
     !body.slice(prefix.length).startsWith('> ') ? prefix.length : body.length
@@ -322,6 +322,10 @@ test('handoff alignment: leave equivalent wording intact and combine with a chec
   assert.equal(r.status, 'repaired')
   assert.equal(r.edits.length, 1)
   assert.equal(r.content, body.replace(tangent + '\n', '').replace(secondWrong, secondLine))
+  const final = JSON.parse(llm.calls[2].messages[0].content[0].text)
+  const id = Object.keys(final.draft).find(key => final.draft[key] === secondLine)
+  assert.deepEqual(final.recheck[id], { source: 'u1', row: 2 })
+  assert.equal(final.draft[id], r.content.split('\n')[Number(id.slice(1)) - 1])
   const same = await handoffCheck(t, withAside(equal), { users: [firstLine], llm: reviewer(okReview) })
   assert.equal(same.status, 'verified')
   assert.equal(same.edits.length, 0)
@@ -375,6 +379,77 @@ test('handoff alignment: deterministic equivalents must not be offered again', a
   const r = await handoffCheck(t, withAside('午饭之后删除合成备份。'), { users: ['午饭后删除合成备份。'], llm })
   assert.equal(JSON.parse(llm.calls[0].messages[0].content[0].text).pairs, undefined)
   assert.equal(r.edits.length, 0)
+})
+
+test('handoff readback: a changed verdict is distinct from a failed edit on the same corrected order', async t => {
+  const order = '请先核对陶瓷样品编号，再整理陶瓷样品清单。'
+  const inverse = '陶瓷样品清单整理妥当之后，再着手核对陶瓷样品编号。'
+  const draft = withAside(inverse).replace('记录 1\n', '本次只核对陶瓷样品颜色编号。\n')
+    .replace('记录 3', '已整理红色和蓝色样品编号。')
+    .replace('记录 8', '核对剩余样品并检查重复。')
+  let snapshot
+  for (const [verdict, status, message] of [
+    [okReview, 'repaired', /模型复核/],
+    [{ ...okReview, fidelity: 'changed' }, 'pending', /已编辑.*读回.*原意.*未定位/],
+    [input => ({ ...okReview, fidelity: ['changed', 'u1', Object.keys(input.draft).find(id => input.draft[id].startsWith('本次只'))] }),
+      'pending', /原意.*用户消息 1.*文稿第 \d+ 行/],
+    [input => ({ ...okReview, fidelity: ['unsupported', 'u1', input.verbatim[0]] }), 'pending', /授权或完成.*文稿第 \d+ 行/],
+    [{ ...okReview, fidelity: ['changed', 'u1', 'd99999'] }, 'pending', /格式或引用/],
+    [{ ...okReview, fidelity: ['changed', 'u2', 'd1'] }, 'pending', /格式或引用/],
+    [{ ...okReview, fidelity: ['changed', 'u1', 'd2'] }, 'pending', /格式或引用/],
+    [{ ...okReview, fidelity: ['changed', 'u1', 'd1', 'extra'] }, 'pending', /格式或引用/],
+    [{ ...okReview, fidelity: ['p1'] }, 'pending', /格式或引用/],
+    [{ ...okReview, missing: ['u1'] }, 'pending', /遗漏/],
+    [null, 'pending', /模型审核调用失败/],
+  ]) {
+    const llm = reviewer(pairReview('p1'), pairReview('v1'), verdict)
+    const r = await handoffCheck(t, draft, { users: [order], llm })
+    assert.equal(r.content, draft.replace(inverse, order))
+    assert.equal(r.edits.length, 1)
+    assert.equal(llm.calls.length, 3)
+    const input = JSON.parse(llm.calls[2].messages[0].content[0].text)
+    assert.equal(input.draft[input.verbatim[0]], order)
+    assert.deepEqual(input.recheck, { [input.verbatim[0]]: { source: 'u1', row: 1 } })
+    assert.equal(input.repair, undefined)
+    assert.equal(input.pairs, undefined)
+    assert.equal(Object.values(input.draft).join('\n'), r.content)
+    assert.deepEqual(input, snapshot ??= input)
+    assert.equal(r.status, status)
+    assert.match(r.delivered.content[0].text, message)
+    assert.doesNotMatch(r.delivered.content[0].text, /d99999|extra|陶瓷/)
+  }
+})
+
+test('handoff readback: a length limit on the second request does not hide the initial disclosure', async t => {
+  const prefix = handoffBody.replace('记录 1\n', 'Match.\n'.repeat(1900))
+  const llm = reviewer(okReview, okReview)
+  const r = await handoffCheck(t, prefix + stray, { prefix, users: ['Match.'], llm })
+  assert.equal(r.status, 'pending')
+  assert.equal(llm.calls.length, 1)
+  assert.equal(r.edits.length, 1)
+  assert.equal(r.content, prefix)
+  assert.equal(r.delivered.source.guardHandoff.review.reason, 'privacy')
+  assert.match(r.delivered.content[0].text, /编辑前已送审.*长度限制.*未发送修后复核/)
+})
+
+test('handoff readback: late writes and pin changes invalidate even a located complaint', async t => {
+  let stale = false
+  const negative = reviewer(pairReview('p1'), pairReview('v1'), () => {
+    stale = true
+    return { ...okReview, fidelity: ['changed', 'u1', 'd1'] }
+  })
+  const changed = await handoffCheck(t, withAside(firstWrong), { users: [firstLine], llm: negative, versionChanged: () => stale })
+  assert.equal(negative.calls.length, 3)
+  assert.equal(changed.status, 'pending')
+  assert.equal(changed.delivered.source.guardHandoff.review, undefined)
+  assert.doesNotMatch(changed.delivered.content[0].text, /已编辑|文稿第/)
+  for (const change of [{ superseded: true }, { repinned: true }]) {
+    const llm = reviewer(pairReview('p1'), pairReview('v1'), { ...okReview, fidelity: ['changed', 'u1', 'd1'] })
+    const r = await handoffCheck(t, withAside(firstWrong), { users: [firstLine], llm, ...change })
+    assert.equal(r.status, 'pending')
+    assert.doesNotMatch(r.delivered.content[0].text, /文稿第|已编辑|已读回/)
+    assert.equal(r.delivered.source.guardHandoff.review, undefined)
+  }
 })
 
 test('handoff alignment: recheck cannot ask for another patch', async t => {

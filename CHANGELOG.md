@@ -5,6 +5,10 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.18 · local candidate
+
+- Match quotes to the edited draft, then review the whole document for conflicting scope and unsupported claims. Separate a successful readback from a remaining model concern or review failure. Report validated message and line numbers when available, discard stale locations and keep the one-edit limit.
+
 ### DSH 0.4.17 · local candidate
 
 - Distinguish requests to inspect a condition and descriptions of previously used items from statements of authorization or completion. Keep attribution checks when an ordered request is restated as two clauses. Recognize closed introductions to the current task.
