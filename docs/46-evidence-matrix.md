@@ -16,5 +16,5 @@
 
 - Codex：`python -B tests/compat/read_evidence.py`。DSH：`node --test tests/compat/read-evidence.test.mjs`。同一 JSON 包含正例、反例与缺证据例。CI 两端分列；任一端缺失不算双端通过。
 - DSH 真实 headless 宿主（不是模型 A/B）：把当前 DSH 插件与 [本机 smoke 驱动](../tests/compat/dsh-native-smoke/) 链入专用、全新的 headless profile。启用 dsh-base / dsh-headless / dsh-context-guard，以 `test.patch.yml` 追加驱动；在名为 `synthetic-ctx46` 的独立 Git 目录写四行合成 `sample.txt`，设置 `DSH_HOME` 和 `CTX46_RECEIPT` 指向隔离 profile 与独立收据路径，从该目录运行已安装 CLI 的 `dsh headless --patch <test.patch.yml>`。模型流由测试驱动提供，不发生成请求。真实文件工具执行两次、返回行 1–2 和 3–4，实际 `/guard panel` 读取反馈。在旧主线同一输入不能显示累计读全，在候选版能。不要接入日常 profile。
-- [脱敏的修前/修后联验回执](./46-evidence-native-smoke.json) 只保留工具事件和计数。它不是 0/5/10 次真实压缩实验，不证明人工节省了分钟数或模型能力提升。
+- [脱敏的修前/修后联验回执](./46-evidence-native-smoke.json) 只保留工具事件和计数。同一安装版另实测前台自检：首次请求跳过时首报显示未知，第二次有效报告列两份文件，第三次列三份时首报仍为两份。首报直接来自宿主投影接受结果，取消或失败轮次不会发出回执。它不是 0/5/10 次真实模型压缩实验，不证明人工节省了分钟数或模型能力提升。
 - 台账记录最近 256 个相关事件，丢弃更早的会明确注明；未知的工具动作保守中断累计；原生 glob/grep 或精确的 git 列名操作也须在工具结束后重新比较原生目标的版本，才保留之前的读取凭据。未结算、改版或元信息不可用均不延用。前台答复结算、持久收件箱和旧式通知共同按可信回执顺序选择第一份，与恢复内容真正送达分别计数。版本不可用、读失败、缺少实际输出、嵌套调用、截断行、视窗与正文不一致均不发完整标签。只检查相同原生目标的元信息，不额外读取正文，不查询私聊。台账不做持久化，因此重启后需重新取得原生回执。

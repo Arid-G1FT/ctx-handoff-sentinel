@@ -1,4 +1,4 @@
-import { applyGuardEvent, initialGuardState, PROBE_SOURCE, REPORT_FIELD, RECOVERY_SOURCE, matchesAuditCompaction, parseReport, textOfContent } from './core.js'
+import { PROBE_SOURCE, REPORT_FIELD, RECOVERY_SOURCE, matchesAuditCompaction, parseReport, textOfContent } from './core.js'
 import { ownEvents, privateOrAuthority } from './session-card.js'
 
 export function latestCompaction(session) {
@@ -97,36 +97,20 @@ export function recoveryStatus(session, card, compaction, ready, limit) {
 }
 
 // An exact summary line and shadowed source are evidence of retention, not recall.
-export function firstReportAndRecovery(session, compaction, card, first) {
+export function firstReportAndRecovery(session, compaction, card, first, firstAudit, project) {
   const grid = compaction.summary?.data, known = Array.isArray(grid?.summary) && Array.isArray(grid?.shadowedSeqs)
   const retainedText = new Set(textOfContent(grid?.summary).split(/\r?\n/u).map(t=>t.trim().replace(/^[-*]\s+/u,'')))
   const ids = new Set(known ? grid.shadowedSeqs : [])
   const verified = known ? card.items.filter(i=>i.seq>=first && i.seq<compaction.seq && ids.has(i.seq) && retainedText.has(i.text)).length : null
-  let delivered = false, firstFiles = null, projection = null
-  const bound = {seq: compaction.seq, compactionId: compaction.id}
-  const start = Math.max(first, compaction.seq, session.inheritedEventCount ?? (session.header?.isSeeded ? session.seq : 0))
-  for (let seq = start; Number.isSafeInteger(seq) && seq < session.seq && typeof session.eventAt === 'function'; seq++) {
-    const event = session.eventAt(seq)
-    if (event?.seq !== seq) continue
-    if (event.seq === compaction.seq) {
-      // A missing/inherited boundary cannot certify a first report.
-      if (event.type === 'compaction/end' && event.data?.compactionId === compaction.id && event.data.error == null) {
-        projection = applyGuardEvent(initialGuardState({id:session.id, cwd:session.header?.cwd}, session.inheritedEventCount), event)
-      }
-      continue
-    }
-    const src = event.data?.source
-    if (event.type === 'user/message' && src?.kind === RECOVERY_SOURCE && src.principal === undefined &&
-        src.compactionId === compaction.id) delivered = true
-    if (firstFiles === null && projection && ['user/message','assistant/message','turn/end','agent/inbox/spliced'].includes(event.type)) {
-      // Use the actual projection transitions, including foreground answer settlement
-      // and the durable inbox proof. Admission of the same message is not a second audit.
-      if (src?.kind === PROBE_SOURCE && (src.principal !== undefined || !matchesAuditCompaction(src,bound))) continue
-      projection = applyGuardEvent(projection,event)
-      const report = projection.report
-      if (report?.seq === event.seq && report.forCompactionSeq === compaction.seq) firstFiles = report.files.length
-    }
-    if (delivered && firstFiles !== null) break
+  const firstFiles = firstAudit && firstAudit.compactionId === compaction.id && firstAudit.compactionSeq === compaction.seq &&
+    firstAudit.seq > compaction.seq && compaction.seq >= first && (firstAudit.project === null || firstAudit.project === project)
+    ? firstAudit.files : null
+  let delivered = false
+  const start = Math.max(first,compaction.seq + 1,session.inheritedEventCount ?? (session.header?.isSeeded ? session.seq : 0))
+  for (let seq=start; Number.isSafeInteger(seq) && seq < session.seq && typeof session.eventAt === 'function'; seq++) {
+    const e=session.eventAt(seq), src=e?.data?.source
+    if (e?.seq === seq && e.type === 'user/message' && src?.kind === RECOVERY_SOURCE &&
+        src.principal === undefined && src.compactionId === compaction.id) { delivered=true; break }
   }
   return {retained:verified, delivered, firstFiles}
 }
@@ -177,7 +161,7 @@ export function renderPanel(session, state, card, recoveryStatus, reads, task, c
   } else rows.push('本任务暂无可核验的在线工具正文回执；不得按清单反推正文缺失。')
   if (card && task) {
     if (compression && task.first < compression.seq) {
-      const observed = firstReportAndRecovery(session, compression, card, task.first)
+      const observed = firstReportAndRecovery(session, compression, card, task.first, state.firstAudit, task.project)
       rows.push(`压缩摘要逐条可核：${observed.retained ?? '未知'}；后来送达恢复：${observed.delivered ? '有回执' : '无可核回执'}；首次自报文件：${observed.firstFiles ?? '未知'}。三个来源分列，不据此推断丢失数量。`)
     }
   }

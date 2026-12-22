@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createReadLedger } from '../../dsh-plugin/lib/read-evidence.js'
+import { initialGuardState, applyGuardEvent } from '../../dsh-plugin/lib/core.js'
 import { firstReportAndRecovery } from '../../dsh-plugin/lib/session-recovery.js'
 
 const cases=JSON.parse(readFileSync(new URL('./read-evidence.json',import.meta.url)))
@@ -60,7 +61,7 @@ test('the first bound report remains separate from next-step injection; stale re
    {seq:3,type:'user/message',data:{source:{kind:'dsh-context-guard-recovery',compactionId:'k'}}},
    {seq:4,type:'user/message',data:{source:src(1,'k')}}]
  const s={seq:log.length,eventAt:i=>log[i]}, c={seq:1,id:'k',summary:null}
- assert.deepEqual(firstReportAndRecovery(s,c,{items:[]},0),{retained:null,delivered:true,firstFiles:1})
+ assert.deepEqual(firstReportAndRecovery(s,c,{items:[]},0,log.reduce(applyGuardEvent,initialGuardState({id:'s',cwd})).firstAudit),{retained:null,delivered:true,firstFiles:1})
 })
 test('first foreground and durable inbox receipts are not replaced by later notices',()=>{
  const raw=n=>JSON.stringify({verdict:'green',files:Array.from({length:n},(_,i)=>({path:'m'+i})),nextStep:'check',verify:['npm test'],unknowns:[]})
@@ -72,11 +73,12 @@ test('first foreground and durable inbox receipts are not replaced by later noti
  const make=a=>{const log=a.map((x,seq)=>({...x,seq,time:seq}));return {id:'own',header:{id:'own',cwd},seq:log.length,eventAt:i=>log[i]}}
  const fg=[at('user/message',{role:'user',source:{kind:src.kind,guardCompactionId:'k',guardCompactionSeq:1},content:[{type:'text',text:'[[DSH-CONTEXT-GUARD:PROBE:auto]]'}]}),
    at('assistant/message',{message:{content:[{type:'text',text:'DSH_GUARD_JSON: '+raw(2)}]}}),at('turn/end',{})]
+ const reset=[at('command/run',{name:'guard',args:'reset',commandId:'reset',source:{kind:'user'}}),at('command/done',{commandId:'reset',kind:'success',text:'reset'})]
  const inbox=(n,sid,seq)=>at('agent/inbox/spliced',{target:'next-step',inserted:[{role:'user',id:'msg',source:{...src,guardReport:raw(n),guardInbox:{id:'msg',seq,session:sid,project:'project'}}}]})
  for(const [events,expected] of [[fg,2],[[...fg,legacy(3)],2],[[inbox(1,'own',2)],1],[[inbox(1,'own',2),legacy(2)],1],[[inbox(1,'foreign',2),legacy(3)],3],
-    [[inbox(1,'own',99),legacy(3)],3],[[legacy(2)],2],[[fg[1],fg[2]],null],[[legacy(0),legacy(3)],0]]) {
+    [[inbox(1,'own',99),legacy(3)],3],[[legacy(2)],2],[[fg[1],fg[2]],null],[[legacy(0),legacy(3)],0],[[fg[0],...reset,fg[1],fg[2]],null],[[fg[0],at('compaction/end',{compactionId:'new-failed',error:{message:'failed'}}),fg[1],fg[2]],null]]) {
    const s=make([at('unused',{}),start,...events])
-   assert.deepEqual(firstReportAndRecovery(s,c,{items:[]},0),{retained:null,delivered:false,firstFiles:expected})
+   assert.deepEqual(firstReportAndRecovery(s,c,{items:[]},0,Array.from({length:s.seq},(_,i)=>s.eventAt(i)).reduce(applyGuardEvent,initialGuardState(s.header)).firstAudit,'project'),{retained:null,delivered:false,firstFiles:expected})
  }
 })
 

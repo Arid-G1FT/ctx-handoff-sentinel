@@ -78,5 +78,32 @@
     ],
     "panelClassifiedCumulative": true
   },
-  "realModel": false
+  "realModel": false,
+  "foregroundAudit": {
+    "kind": "installed DSH / synthetic model stream / native foreground audits",
+    "passed": true,
+    "rows": [
+      {
+        "trial": 1,
+        "panelFirst": "未知",
+        "reportCount": null,
+        "compactions": 1,
+        "state": "skipped"
+      },
+      {
+        "trial": 2,
+        "panelFirst": "2",
+        "reportCount": 2,
+        "compactions": 1,
+        "state": "answered"
+      },
+      {
+        "trial": 3,
+        "panelFirst": "2",
+        "reportCount": 3,
+        "compactions": 1,
+        "state": "answered"
+      }
+    ]
+  }
 }
