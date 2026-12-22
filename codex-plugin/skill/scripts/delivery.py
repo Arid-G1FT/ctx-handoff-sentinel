@@ -118,7 +118,7 @@ def citations(text):
                 yield path.as_posix()
 
 
-def retained(stream, state, window):
+def retained(stream, state, window, select=citations):
     """Use readable replacement messages, never encrypted summaries or archive-only fields."""
     if "compactOffset" not in window:
         return {}
@@ -139,17 +139,17 @@ def retained(stream, state, window):
                 for item in payload["replacement_history"]
                 if item.get("type") == "message" and item.get("role") in ("user", "assistant")
                 for part in item["content"] if part.get("type") in ("input_text", "output_text")
-                for name in citations(part["text"])}
+                for name in select(part["text"])}
     except (KeyError, AttributeError, TypeError, ValueError, RecursionError):
         return {}
 
 
-def references(state, window, end):
+def references(state, window, end, select=citations):
     path = checked_path(state["sessionId"], window["file"])
     with path.open("rb") as stream:
         if identity(os.fstat(stream.fileno())) != window["identity"]:
             return {}
-        refs = retained(stream, state, window)
+        refs = retained(stream, state, window, select)
         if not 0 < end - window["offset"] <= MAX_WINDOW:
             return refs
         stream.seek(window["offset"])
@@ -173,7 +173,7 @@ def references(state, window, end):
             text = peer_text(item, state["sessionId"])
             if not isinstance(text, str):
                 continue
-            for name in citations(text):
+            for name in select(text):
                 refs.setdefault(name, ("delivery", item["payload"]["id"]))
         except (KeyError, IndexError, AttributeError, TypeError, ValueError, RecursionError):
             continue
@@ -192,7 +192,29 @@ def attach(state, result, stop):
     if not stop or stop[0] != window or state["revision"] != result["evidenceRevision"]:
         return result
     try:
-        refs = references(state, window, stop[1])
+        # Piggyback exact fact matches on the pre-existing, bounded, validated
+        # compact/peer scan. Never read a different log or persist message text.
+        import behavior_check
+        import context_card
+        rows = list(context_card.entries(state))
+        rules = behavior_check.rules(rows)
+        by_text = {}
+        for row in rows:
+            matched = behavior_check.rules([row])
+            if matched:
+                by_text.setdefault(row["text"].strip(), set()).add(matched[0][2])
+        # An exact line with multiple active source versions is ambiguous.
+        known = {line: ("file-rule", next(iter(ids))) for line, ids in by_text.items() if len(ids) == 1}
+        def select(text):
+            yield from citations(text)
+            for line in text.splitlines():
+                if (key := known.get(line.strip())) is not None:
+                    yield key
+        all_refs = references(state, window, stop[1], select=select)
+        state["behaviorSources"] = {"key": [state["epoch"], behavior_check.signature(rules)],
+                                    "receipts": {key[1]: value[0] for key, value in all_refs.items()
+                                                 if isinstance(key, tuple)}}
+        refs = {key: value for key, value in all_refs.items() if isinstance(key, str)}
         if not refs:
             return result
         actual = result["actualFiles"]

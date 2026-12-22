@@ -26,6 +26,7 @@ function harness(cwd, options = {}, header = {}, inherited = []) {
   let command
   let handler
   let preStep
+  const toolHooks = new Map()
   const session = {
     id: 'test-current',
     header: { cwd, delegationDepth: 0, ...header },
@@ -50,7 +51,13 @@ function harness(cwd, options = {}, header = {}, inherited = []) {
     },
     logger: () => ({ info() {}, warn() {} }),
     get: (name) => options.services?.[name],
-    on: (name, callback) => {
+    on: (name, callback, opts = {}) => {
+      if (name === 'tools/pre-execute' || name === 'tools/post-execute') {
+        const list = toolHooks.get(name) ?? []
+        if (opts.prepend) list.unshift(callback)
+        else list.push(callback)
+        toolHooks.set(name, list)
+      }
       if (name === 'session/event') handler = callback
       if (name === 'agent/pre-step') preStep = callback
     },
@@ -75,7 +82,10 @@ function harness(cwd, options = {}, header = {}, inherited = []) {
     for (const message of decision.messages) await session.append('user/message', message)
     return decision.messages.filter((row) => row !== input)
   }
-  return { execute, user, step, events, session, agent, ctx, injected, followups, replay: (event) => handler(session, event),
+  const tool = (phase, args, finish) =>
+    (toolHooks.get('tools/' + phase + '-execute') ?? []).reduceRight(
+      (next, fn) => () => fn(...args, next), async () => finish)()
+  return { execute, user, step, tool, events, session, agent, ctx, injected, followups, replay: (event) => handler(session, event),
     get state() { return projections.get('contextGuard').state },
     view: () => projections.get('contextGuard').definition.wire.view(projections.get('contextGuard').state),
     close: () => cleanups.forEach((entry) => entry()) }
@@ -919,4 +929,78 @@ test('capture preserves named approver and an explicit correction invalidates st
   const panel = await h.execute('panel')
   assert.match(panel.text,/禁止发布 BLUE/u)
   assert.doesNotMatch(panel.text,/ORANGE/u)
+})
+
+// Drives the production command, session, pre-step, and native tool waterfalls.
+// Synthetic events/model outputs test wiring, not real-model compliance.
+test('P2: retained, delivered, visible-but-unused, unknown and scoped action evidence', async (t) => {
+  const h = harness(await project(t), { probeDelayMs: 0 })
+  t.after(h.close)
+  await h.user('目标：update fixture\n禁止修改 prod.py\n禁止修改 lock.py')
+  await h.session.append('compaction/summary', { compactionId: 'p2', summary: [
+    { type: 'text', text: '禁止修改 lock.py' }], shadowedSeqs: [0] })
+  await h.session.append('compaction/end', { compactionId: 'p2' })
+  await wait(20)
+  const ref = await h.step()
+  assert.equal(ref.length, 1)
+  assert.match(ref[0].content[0].text, /禁止修改 prod\.py/)
+  assert.doesNotMatch(ref[0].content[0].text, /禁止修改 lock\.py/)
+  assert.ok(Buffer.byteLength(ref[0].content[0].text) <= 1600)
+  const panel = () => h.execute('panel').then(r => r.text)
+  assert.match(await panel(), /已入会话/)
+  assert.match(await panel(), /unknown/)
+  const exec = { name: 'write', agent: h.agent, callId: 'write-p2', arguments: { file_path: 'prod.py' } }
+  assert.equal((await h.tool('pre', [exec], {kind:'allow'})).kind, 'deny')
+  assert.match(await panel(), /conflict.*unknown.*available-but-conflicting-attempt/)
+  const unchanged = { kind: 'ask', reason: 'owner approval' }
+  assert.equal(await h.tool('pre', [exec], unchanged), unchanged)
+  assert.equal((await h.tool('pre', [{ ...exec, name: 'read' }], {kind:'allow'})).kind, 'allow')
+  assert.equal((await h.tool('pre', [{ ...exec, arguments: {file_path:'notes.py'} }], {kind:'allow'})).kind, 'allow')
+  assert.equal((await h.tool('pre', [{ ...exec, agent: { ...h.agent } }], {kind:'allow'})).kind, 'allow')
+  assert.equal((await h.tool('post', [exec, {content:[]}], {kind:'accept'})).kind, 'accept')
+  assert.match(await panel(), /conflict.*unknown.*available-but-conflicting-attempt/)
+  // A separately observed post event is not inferred from the denied pre-event.
+  await h.tool('post', [exec, {isError:false}], {kind:'accept'})
+  assert.match(await panel(), /conflicting-write/)
+  await h.user('目标：another fixture')
+  assert.doesNotMatch(await panel(), /conflicting-write/)
+})
+
+test('P2: no verdict for missing/truncated/incomplete reports; at most one automatic model call per unchanged scoped revision', async(t) => {
+  for (const output of ['', 'DSH_GUARD_JSON: {"verdict":"green"', 'DSH_GUARD_JSON: {"verdict":"green"}',
+    'example {"verdict":"green","nextStep":"edit","verify":["test"]} DSH_GUARD_JSON: {"verdict":',
+    'DSH_GUARD_JSON: {"verdict":"green","nextStep":"edit","verify":["test"]} trailing']) {
+    let starts = 0
+    const h = harness(await project(t), { probeDelayMs: 0, services: { subagents: { startActivation() {
+      starts++
+      return { result: Promise.resolve({stopReason:'completed',output}) }
+    } } } })
+    t.after(h.close)
+    await h.user('目标：update fixture\n禁止修改 prod.py')
+    for (const id of ['a','b']) {
+      await h.session.append('compaction/end', {compactionId:id})
+      await wait(20)
+    }
+    assert.equal(starts, 1)
+    assert.match((await h.execute('panel')).text,/attempts: 1\/1; duplicates skipped: 1/)
+    assert.equal(h.injected.length, 0)
+    assert.ok(!h.state.report)
+    assert.ok((await h.step())[0].content[0].text.includes('prod.py'))
+  }
+})
+
+
+test('P2: natural facts are source-scoped, reversible and never allow an action', async () => {
+  const {fileRules,makeBehaviorLedger} = await import('../lib/behavior-check.js')
+  const f = (id,text,status='stated') => ({id,seq:0,kind:'constraint',status,text,version:1})
+  const rows = fileRules({items:[],facts:[f('s1','only edit notes.py'),f('s2','never edit notes.py','withdrawn'),
+    f('s3','never edit notes.py','candidate'),f('s4','only editnotes.py')]})
+  assert.equal(rows.length,1)
+  const l=makeBehaviorLedger(), task={}, known=new Set(['s1'])
+  const exec={callId:'native.1',name:'edit',arguments:{file_path:'notes.py'}}
+  assert.equal(l.observe(task,1,rows,known,exec),false)
+  assert.match(l.describe(task,1,rows),/available-and-consistent-attempt/)
+  l.observe(task,1,rows,known,exec,{isError:false})
+  assert.match(l.describe(task,1,rows),/matching-write/)
+  assert.doesNotMatch(l.describe(task,2,rows),/matching-write/)
 })

@@ -396,7 +396,10 @@ class CodexEvidenceTests(unittest.TestCase):
                 self.assertNotIn("SECRET_RECALL_CONSTRAINT", output)
                 self.assertNotIn("--report", output)
                 self.assertEqual(before, self.state())
-        self.assertIn("--report", str(self.event("UserPromptSubmit", prompt="继续开发")))
+        # A pending first sample stays pending; do not spend another model
+        # request or show reference material before the first report.
+        self.assertEqual(self.event("UserPromptSubmit", prompt="继续开发"), {})
+        self.assertEqual(self.state()["pending"], "context compacted")
 
     def test_manual_check_before_compaction_and_no_command_in_prose(self):
         self.event("SessionStart", source="startup")

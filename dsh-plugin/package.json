@@ -36,6 +36,7 @@
     "lib/natural-facts.js",
     "lib/session-card.js",
     "lib/session-recovery.js",
+    "lib/behavior-check.js",
     "lib/project-scope.js",
     "lib/project-memory.js",
     "cordis.patch.yml",

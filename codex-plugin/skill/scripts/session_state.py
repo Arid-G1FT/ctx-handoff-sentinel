@@ -355,6 +355,14 @@ def save_assessment(session_id, root, report, result, evidence_revision=None, st
 
 
 def begin_task(state):
+    state.pop("behaviorCheck", None)
+    state.pop("behaviorSources", None)
+    state.pop("behaviorReturned", None)
+    state.pop("behaviorProbeKey", None)
+    state.pop("behaviorProbeEpoch", None)
+    state.pop("behaviorSkipped", None)
+    state.pop("behaviorPendingSilenced", None)
+    state.pop("behaviorProbeFallback", None)
     state.pop("sharedEntry", None)
     state.pop("restoreAfterReport", None)
     for field in ("contextHints", "naturalFacts", "scopeChanged", "cardBranch", "hintOverflow"):

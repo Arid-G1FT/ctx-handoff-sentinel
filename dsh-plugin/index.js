@@ -13,7 +13,8 @@
  *   C. can it give the next step and a runnable verify command?
  */
 
-import { randomUUID } from 'node:crypto'
+import { fileRules, makeBehaviorLedger } from './lib/behavior-check.js'
+import { createHash, randomUUID } from 'node:crypto'
 import { admitHandoffReceipts, installHandoffCheck, safeBan } from './lib/handoff-check.js'
 import { reviewScope } from './lib/handoff-review.js'
 import { existsSync } from 'node:fs'
@@ -24,7 +25,7 @@ import { createReadLedger } from './lib/read-evidence.js'
 import { projectScope } from './lib/project-scope.js'
 import { defaultMemoryDir, executeMemory } from './lib/project-memory.js'
 import { explicitCommand, failure, lookupSession, readSessionCard, success, captureTaskBoundary, userText } from './lib/session-card.js'
-import { recoveryStatus, recoveryText, latestCompaction, noticeReport, renderPanel } from './lib/session-recovery.js'
+import { availableRules, recoveryStatus, recoveryText, latestCompaction, noticeReport, renderPanel } from './lib/session-recovery.js'
 import {
   ADVICE_MARKER,
   PROBE_MARKER,
@@ -50,6 +51,7 @@ import {
   matchesAuditCompaction,
   parseGuardCommand,
   parseReport,
+  parseCompleteReport,
   stateSchema,
   textFromOutput,
   viewSchema,
@@ -223,6 +225,9 @@ export function apply(ctx, config) {
   const pendingAudits = new WeakMap()
   const reportedAudits = new WeakMap()
   const activeAudits = new WeakMap()
+  const autoAttempts = new WeakMap() // one attempt per unchanged evidence version; never store conversations
+  const behavior = makeBehaviorLedger()
+  const behaviorCache = new WeakMap()
   const guestTurns = new WeakSet()
   const approvedPins = new WeakMap()
   const pinReceipts = new WeakMap()
@@ -344,6 +349,43 @@ export function apply(ctx, config) {
     return scope.task === task && scope.changed === task?.changed && scope.project === projectScope(session)
   }
 
+  const actionInput = exec => {
+    if (!['edit', 'write'].includes(exec?.name)) return null
+    const session = exec.agent?.session
+    if (!session || exec.agent !== agentOf(session) || !isMainSession(session) || guestTurns.has(session)) return null
+    const task = currentTask(session)
+    const compact = compactTasks.get(session)
+    if (!task || compact?.task !== task || !compact.id) return null
+    const state = readState(session)
+    // Cache historical extraction across unrelated tool calls. A changed task,
+    // pin revision, or compression must never reuse these rows.
+    const revision = JSON.stringify([compact.seq, task.changed ?? null, state.auditRevision])
+    let saved = behaviorCache.get(task)
+    if (saved?.revision !== revision) {
+      const current = latestCompaction(session)
+      if (current?.id !== compact.id || current.seq !== compact.seq) return null
+      const card = readSessionCard(session, trustedPins(session, state), task)
+      saved = { revision, current, card, rows: fileRules(card) }
+      behaviorCache.set(task, saved)
+    }
+    return [task, compact.id, saved.rows, availableRules(session, saved.card, saved.current, saved.rows)]
+  }
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    const gate = await next()
+    if (gate?.kind !== 'allow') return gate
+    const inputs = actionInput(exec)
+    if (inputs && behavior.observe(...inputs, exec, undefined)) {
+      return { kind: 'deny', reason: 'CTX Guard: this file write conflicts with the current explicit file rule. Other steps are unaffected.' }
+    }
+    return gate
+  }, { prepend: true })
+  ctx.on('tools/post-execute', async (exec, result, next) => {
+    const decision = await next()
+    const inputs = decision?.kind === 'accept' && decision.value === undefined && actionInput(exec)
+    if (inputs) behavior.observe(...inputs, exec, result ?? null)
+    return decision
+  }, { prepend: true })
+
   const auditTarget = (session) => {
     const compaction = readState(session).lastCompaction
     return { guardCompactionId: compaction?.compactionId ?? null, guardCompactionSeq: compaction?.seq ?? null }
@@ -454,7 +496,7 @@ export function apply(ctx, config) {
    * @returns {{report: object, assessment: object}|null} null when the backend
    * is unavailable, times out, or the child produced no parsable report.
    */
-  const runBackgroundProbe = async (session, agent, reason) => {
+  const runBackgroundProbe = async (session, agent, reason, attempted) => {
     const subagents = subagentService()
     if (subagents === undefined) return null
     const controller = typeof AbortController === 'function' ? new AbortController() : undefined
@@ -472,6 +514,7 @@ export function apply(ctx, config) {
       // without retrying a potentially billable activation.
       const scope = auditScope(session)
       const request = { prompt: [{ type: 'text', text: buildProbePrompt(reason) }], parent: agent }
+      attempted?.()
       activation = await subagents.startActivation({
         provider: options.probeProvider,
         label: `context-guard-probe:${session.id}`,
@@ -487,9 +530,12 @@ export function apply(ctx, config) {
         return null
       }
       const answer = textFromOutput(result?.output)
+      if (typeof answer !== 'string' || Buffer.byteLength(answer, 'utf8') > 65536) return null
       const state = readState(session)
-      const report = parseReport(answer, Date.now(), 0, state.lastCompaction?.seq ?? null)
-      if (report === null) {
+      const parse = reason !== 'manual' && scope.task ? parseCompleteReport : parseReport
+      const report = parse(answer, Date.now(), 0, state.lastCompaction?.seq ?? null)
+      if (report === null || (reason !== 'manual' && scope.task &&
+          stopReason !== 'completed')) {
         logger.warn('dsh-context-guard: background probe answered without a parsable report')
         return null
       }
@@ -705,30 +751,52 @@ export function apply(ctx, config) {
       // first" hint: when it is on, a self-check never dumps the A/B/C
       // questionnaire into the conversation. Only an explicit `false` uses the
       // legacy in-conversation probe.
+      const compaction = latestCompaction(session)
+      const task = currentTask(session)
+      let budget
+      if (compaction && task) {
+        const card = readSessionCard(session, trustedPins(session, state), task)
+        const revision = createHash('sha256').update(JSON.stringify([
+          task.first, task.project, card.items, card.facts ?? [], card.requirements,
+          state.auditRevision, state.files.map(f => [f.path, f.seq ?? null])
+        ])).digest('hex')
+        const prior = autoAttempts.get(task)
+        if (prior?.revision === revision) {
+          prior.skipped = Math.min(65535, prior.skipped + 1)
+          finishRecovery(session, compaction)
+          return // no automatic model request; prior verdict is never reused for this compaction
+        }
+        budget = {revision, issued:0, skipped:0}
+        autoAttempts.set(task, budget)
+      }
       if (options.backgroundProbe) {
         if (subagentService() === undefined) {
+          finishRecovery(session, compaction)
           logger.warn('dsh-context-guard: backgroundProbe is on but the subagents service is unavailable; leaving the probe due')
           return
         }
         try {
           const target = auditTarget(session)
-          const compaction = latestCompaction(session)
-          const outcome = await runBackgroundProbe(session, agent, reason)
+          const outcome = await runBackgroundProbe(session, agent, reason, () => { if (budget) budget.issued = 1 })
           if (outcome !== null && matchesAuditCompaction(target, readState(session).lastCompaction) &&
               deliverVerdict(agent, outcome, target)) {
             finishRecovery(session, compaction)
             logger.info(`dsh-context-guard: background verdict delivered for ${session.id} (${reason})`)
             return
           }
+          // The missing verdict is still unknown. Recovery of scoped facts is deterministic.
+          finishRecovery(session, compaction)
           logger.warn('dsh-context-guard: background probe produced no verdict; leaving the probe due')
           return
         } catch (error) {
+          finishRecovery(session, compaction)
           logger.warn(`dsh-context-guard: background probe failed: ${String(error)}`)
           return
         }
       }
       try {
         queueProbe(agent, 'auto')
+        if (budget) budget.issued = 1
         logger.info(`dsh-context-guard: auto probe queued for ${session.id} (${reason})`)
       } catch (error) {
         logger.warn(`dsh-context-guard: auto probe failed: ${String(error)}`)
@@ -1032,7 +1100,11 @@ export function apply(ctx, config) {
         const scope = readScope(session)
         const reads = await liveReads.snapshot(scope)
         if (scope !== readScope(session)) return failure('当前任务已切换，请重新打开面板。')
-        return success(renderPanel(session, visible, card, status, reads, task, compaction))
+        const budget = task && autoAttempts.get(task)
+        return success(renderPanel(session, visible, card, status, reads, task, compaction) +
+            (compaction && task ? '\n' + behavior.describe(task, compaction.id, fileRules(card)) +
+              (budget ? ' Automatic probe attempts: ' + budget.issued + '/1; duplicates skipped: ' + budget.skipped :
+                ' No scoped automatic probe-attempt receipt') + '; charged model tokens unknown.' : ''))
       }
 
       if (command.verb === 'status' || command.verb === 'help') {

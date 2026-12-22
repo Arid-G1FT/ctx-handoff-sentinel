@@ -26,13 +26,29 @@ export function noticeReport(event) {
   return parseReport(`DSH_GUARD_JSON: ${machine}`, event.time, event.seq, null)
 }
 
+// P1 facts are data, never authority. Expired/candidate text cannot become a recovery instruction.
+function trackedItems(card) {
+  const stale = new Set((card.facts ?? []).filter(r => r.status !== 'stated').map(r => JSON.stringify([r.seq, r.text])))
+  const list = card.items.filter(r => !stale.has(JSON.stringify([r.seq, r.text])))
+  const seen = new Set(list.map(x => JSON.stringify([x.seq, x.text])))
+  for (const fact of card.facts ?? []) {
+    const key = JSON.stringify([fact.seq, fact.text])
+    if (fact.status !== 'stated' || !Number.isSafeInteger(fact.seq) || typeof fact.id !== 'string' ||
+        typeof fact.text !== 'string' || !fact.text || privateOrAuthority(fact.text) || seen.has(key)) continue
+    seen.add(key)
+    list.push(fact)
+  }
+  const priority = { ban: 0, constraint: 0, pending: 1, acceptance: 1, correction: 2, decision: 2, goal: 3 }
+  return list.sort((a,b) => (priority[a.kind] ?? 4) - (priority[b.kind] ?? 4))
+}
+
 function scopeGaps(session, card, compaction) {
   const grid = compaction.summary?.data
   const known = Array.isArray(grid?.summary) && Array.isArray(grid?.shadowedSeqs)
   const active = new Set(session.surface?.nodes ?? [])
   const summaryLines = new Set(textOfContent(grid?.summary).split(/\r?\n/u).map((line) => line.trim().replace(/^[-*]\s+/u, '')))
   const omitted = new Set(known ? grid.shadowedSeqs : [])
-  const tracked = card.items.filter((item) => item.seq < compaction.seq)
+  const tracked = trackedItems(card).filter((item) => item.seq < compaction.seq)
   const gaps = tracked.filter((item) => !active.has(item.seq) &&
     (!known || !omitted.has(item.seq) || !summaryLines.has(item.text)))
   const requirements = card.requirements.filter((item) => item.seq < compaction.seq)
@@ -57,7 +73,7 @@ function recoveryMessage({ gaps, requirements, known }, limit) {
     }
   }
   for (const item of gaps) {
-    const kind = item.kind === 'ban' ? '约束' : item.kind === 'correction' ? '纠正' : '目标'
+    const kind = !['ban', 'correction', 'goal'].includes(item.kind) ? item.kind : item.kind === 'ban' ? '约束' : item.kind === 'correction' ? '纠正' : '目标'
     add(`[${item.id}] ${kind} ${JSON.stringify(item.text)}`)
   }
   for (const item of requirements) add(`[${item.id}] 仅步骤 ${JSON.stringify(item.step)} 待核验 ${JSON.stringify(item.text)}`)
@@ -69,10 +85,35 @@ function recoveryMessage({ gaps, requirements, known }, limit) {
   return lines.join('\n')
 }
 
-function receipts(session, id) {
+// Bind action evidence to the *same exact* scoped item, as of this step.
+export function availableRules(session, card, compaction, rules) {
+  if (compaction === null || !rules.length) return new Set()
+  const ids = new Set(rules.map(r => r.id))
+  const tracked = trackedItems(card).filter(r => ids.has(r.id) && r.seq < compaction.seq)
+  const { gaps } = scopeGaps(session, card, compaction)
+  const missing = new Set(gaps.map(r => r.id))
+  const known = new Set(tracked.filter(r => !missing.has(r.id)).map(r => r.id))
+  const start = Math.max(compaction.seq + 1, session.inheritedEventCount ?? 0)
+  // Bounded work; no retained window is not evidence of absence.
+  for (let seq = Math.max(start, session.seq - 64); seq < session.seq; seq++) {
+    const e = session.eventAt?.(seq), source = e?.data?.source
+    if (e?.seq !== seq || e.type !== 'user/message' || e.data.role !== 'user' || source?.kind !== RECOVERY_SOURCE ||
+        source.principal !== undefined || source.compactionId !== compaction.id) continue
+    const text = textOfContent(e.data.content)
+    if (Buffer.byteLength(text) > 12000) continue
+    const lines = text.split('\n')
+    for (const r of tracked) {
+      if (lines.some(line => line.startsWith('[' + r.id + '] ') && line.endsWith(' ' + JSON.stringify(r.text)))) known.add(r.id)
+    }
+  }
+  return known
+}
+
+function receipts(session, compaction) {
   for (const event of ownEvents(session)) {
     const source = event.data?.source
-    if (event.type === 'user/message' && source?.kind === RECOVERY_SOURCE && source.compactionId === id) {
+    if (event.type === 'user/message' && event.seq > compaction.seq && source?.kind === RECOVERY_SOURCE &&
+        source.principal === undefined && source.compactionId === compaction.id) {
       return textOfContent(event.data.content).split('\n').at(-1)
     }
   }
@@ -82,14 +123,14 @@ function receipts(session, id) {
 // No recovery text in the durable inbox. Recompute at step admission, when
 // the next user input, live task, branch and any superseding audit are known.
 export function recoveryText(session, card, compaction, limit) {
-  if (receipts(session, compaction.id) !== null) return null
+  if (receipts(session, compaction) !== null) return null
   return recoveryMessage(scopeGaps(session, card, compaction), limit)
 }
 
 export function recoveryStatus(session, card, compaction, ready, limit) {
   if (compaction === null) return '尚无可核验的本机会话压缩。'
   if (card === null) return '任务或 Git 作用域待核验，有待手动查阅项。'
-  const committed = receipts(session, compaction.id)
+  const committed = receipts(session, compaction)
   if (committed !== null) return '已入会话 · ' + committed
   if (!ready) return '等待首次自检结算。'
   const text = recoveryMessage(scopeGaps(session, card, compaction), limit)
@@ -101,7 +142,7 @@ export function firstReportAndRecovery(session, compaction, card, first, firstAu
   const grid = compaction.summary?.data, known = Array.isArray(grid?.summary) && Array.isArray(grid?.shadowedSeqs)
   const retainedText = new Set(textOfContent(grid?.summary).split(/\r?\n/u).map(t=>t.trim().replace(/^[-*]\s+/u,'')))
   const ids = new Set(known ? grid.shadowedSeqs : [])
-  const verified = known ? card.items.filter(i=>i.seq>=first && i.seq<compaction.seq && ids.has(i.seq) && retainedText.has(i.text)).length : null
+  const verified = known ? trackedItems(card).filter(i=>i.seq>=first && i.seq<compaction.seq && ids.has(i.seq) && retainedText.has(i.text)).length : null
   const firstFiles = firstAudit && firstAudit.compactionId === compaction.id && firstAudit.compactionSeq === compaction.seq &&
     firstAudit.seq > compaction.seq && compaction.seq >= first && (firstAudit.project === null || firstAudit.project === project)
     ? firstAudit.files : null
