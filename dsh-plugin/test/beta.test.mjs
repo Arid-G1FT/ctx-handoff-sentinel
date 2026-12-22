@@ -831,6 +831,10 @@ test('natural task facts: the real /guard panel and /guard read handlers agree w
       assert.ok(!facts.some(f=>f.text === partial), 'no severed natural fact: '+partial)
       assert.ok(!panel.text.split('\n').some(l=>l.endsWith(' '+partial)), 'no severed legacy limit')
     }
+    for (const required of entry.present ?? []) {
+      const fact = facts.find(f=>f.text.includes(required))
+      assert.ok(fact && (await h.execute('read '+fact.id)).text.includes(required))
+    }
     for (const missing of entry.absent) assert.ok(!panel.text.includes(missing), missing)
     assert.equal(h.followups.length, 0, 'capture does not ask the model')
   })

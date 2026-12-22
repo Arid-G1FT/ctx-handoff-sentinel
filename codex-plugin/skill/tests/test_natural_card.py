@@ -54,6 +54,13 @@ class SpontaneousCard(unittest.TestCase):
                     self.assertIn(fact["source"], ask("read " + ref[1]))
                 for partial in case.get("forbiddenFacts", []):
                     self.assertNotIn(partial, [r["text"] for r in rows])
+                if case.get("present"):
+                    packed = ask("pack")
+                    for required in case["present"]:
+                        self.assertIn(required, card)
+                        self.assertIn(required, packed)
+                    for forbidden in case["absent"]:
+                        self.assertNotIn(forbidden, packed)
                 for absent in case["absent"]:
                     self.assertNotIn(absent, card)
 

@@ -40,7 +40,7 @@ TAIL = re.compile(r"^(?:unless|except|but|only if|provided that|subject to)\b|^(
 # Split English prose only before a known independent sentence head, and only
 # when the previous token is not an abbreviation/initial. Otherwise retain
 # the whole source span. Semicolons and CJK punctuation still preserve tails.
-EN_HEAD = re.compile(r"^(?:please|help|i|we|our|the|it|new|switch|only|before|after|until|unless|once|when|if|never|do|don't|must|change|use|withdraw|remove|cancel|still|acceptance|only)\b", re.I)
+EN_HEAD = re.compile(r"^(?:for reference|for instance|according to|here is|please|help|i|we|our|the|it|new|switch|only|before|after|until|unless|once|when|if|never|do|don't|must|change|use|withdraw|remove|cancel|still|acceptance|only)\b", re.I)
 ABBREV = re.compile(r"(?:\b(?:dr|mr|mrs|ms|prof|sr|jr|st|vs|etc|fig|no)|\b[A-Za-z]|(?:\b[A-Za-z]\.)+[A-Za-z])$", re.I)
 
 
@@ -81,23 +81,31 @@ def owned_scope(text):
     """
     if not text:
         return None, text, 0
-    head = text.splitlines()[0]
-    direct = SWITCH.match(head)
-    if opaque(text) or REPORTED.search(text):
-        # An explicit marker before a fenced/body attachment still invalidates
-        # the old scope. Do not promote text from the ambiguous remainder.
-        if direct and not OPAQUE.search(head) and not REPORTED.search(head) and not MAYBE.search(head):
-            return direct, "", 0
-        return None, "", 0
+    if len(text) >= 512:
+        first = text.splitlines()[0]
+        direct = SWITCH.match(first)
+        return (direct, "", 0) if direct and not MAYBE.search(first) else (None, "", 0)
     latest = None
-    cursor = 0
+    cursor, end = 0, len(text)
     for i, span in segments(text):
         pos = text.find(span, cursor)
         cursor = pos + len(span)
         m = SWITCH.match(span)
+        if OPAQUE.search(span) or REPORTED.search(span):
+            # The first attributed span starts a non-owner suffix. A genuine
+            # switch earlier in this same message remains effective; a switch
+            # mentioned later in the reference cannot rotate the task.
+            end = pos
+            if not latest and m and not MAYBE.search(span):
+                return m, "", 0  # clear old scope, never store a mixed objective
+            break
         if m and not MAYBE.search(span):
-            latest = m, text[pos:], i - 1
-    return latest or (None, text, 0)
+            latest = m, pos, i - 1
+    if latest:
+        m, start, offset = latest
+        return m, text[start:end].rstrip(), offset
+    return (None, "", 0) if end != len(text) or opaque(text) else (None, text, 0)
+
 
 
 def extract(text):

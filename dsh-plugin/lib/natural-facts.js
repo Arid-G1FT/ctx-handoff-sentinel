@@ -48,6 +48,16 @@ export function naturalRows(text) {
     return [{ line:0, clause:0, text, ...(parsed ? { ...parsed, status:'candidate' } : {}) }]
   }
   const rows = []
+  for (const {line,clause,segment} of sourceSpans(text)) {
+    const sentence = segment.trim().replace(/[。.!！?？;；]+$/u,'')
+    if (!sentence) continue
+    const parsed = classify(sentence)
+    rows.push({line,clause,text:sentence,...(parsed ?? {}), ...(/[?？]$/u.test(segment.trim()) && parsed ? {status:'candidate'} : {})})
+  }
+  return rows
+}
+
+function* sourceSpans(text) {
   for (const [line,raw] of text.split(/\r?\n/u).entries()) {
     const segments = []
     let start = 0
@@ -58,7 +68,7 @@ export function naturalRows(text) {
       const next = raw.slice(end).trimStart()
       const prefix = raw.slice(start, match.index).trimEnd()
       const qualifier = /^(?:unless|except|but|only if|provided that|subject to)\b|^(?:除非|但(?:是)?|不过|前提是|例外|除外)/iu
-      const head = /^(?:please|help|i|we|our|the|it|new|switch|only|before|after|until|unless|once|when|if|never|do|don't|must|change|use|withdraw|remove|cancel|still|acceptance)\b/iu
+      const head = /^(?:for reference|for instance|according to|here is|please|help|i|we|our|the|it|new|switch|only|before|after|until|unless|once|when|if|never|do|don't|must|change|use|withdraw|remove|cancel|still|acceptance)\b/iu
       const abbrev = /(?:\b(?:dr|mr|mrs|ms|prof|sr|jr|st|vs|etc|fig|no)|\b[a-z]|(?:\b[a-z]\.)+[a-z])$/iu
       const attached = ban.test(prefix) && !accept.test(next) && /^(?:until|if|when|after|before|without)\b|^(?:直到|如果|只有|待|未获|要是)/iu.test(next)
       if (attached || qualifier.test(next) || match[0] === '.' && next && (abbrev.test(prefix) || !(head.test(next) || switchGoal.test(next)))) continue
@@ -67,13 +77,24 @@ export function naturalRows(text) {
     }
     if (start < raw.length) segments.push(raw.slice(start))
     for (const [clause,segment] of segments.entries()) {
-      const sentence = segment.trim().replace(/[。.!！?？;；]+$/u,'')
-      if (!sentence) continue
-      const parsed = classify(sentence)
-      rows.push({line,clause,text:sentence,...(parsed ?? {}), ...(/[?？]$/u.test(segment.trim()) && parsed ? {status:'candidate'} : {})})
+      yield {line,clause,segment}
     }
   }
-  return rows
+}
+
+// On attributed input, the only safe scope transition is an explicit owner
+// switch before the reference starts. Both scope observation and card reading
+// must see exactly that prefix, never the later quoted task or its facts.
+export function beforeReference(text) {
+  if (!reportedText(text) || text.length > 8192) return ''
+  let cursor = 0, switched = false
+  for (const {segment} of sourceSpans(text)) {
+    const start = text.indexOf(segment,cursor)
+    cursor = start + segment.length
+    if (reportedText(segment)) return switched ? text.slice(0,start).trimEnd() : ''
+    if (switchGoal.test(segment.trim()) && !uncertain.test(segment)) switched = true
+  }
+  return ''
 }
 
 // Only match a replacement when the owner names the active value. An unmatched

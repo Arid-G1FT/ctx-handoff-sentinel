@@ -865,6 +865,108 @@
         "STALE-NOTE",
         "Prepare a travel note"
       ]
+    },
+    {
+      "name": "explicit-switch-before-reference-period",
+      "messages": [
+        {
+          "id": "old",
+          "text": "Please prepare a chart. Do not add BLUE-GEM. Use CSV as the output format."
+        },
+        {
+          "id": "owner",
+          "text": "New task: Prepare a poster. For reference: the old memo lists Thursday. New task: Draft an OLD-MEMO. Do not print OLD-NOTE."
+        },
+        {
+          "id": "continue",
+          "text": "We still need the print date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the print date",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "BLUE-GEM",
+        "Use CSV as the output format",
+        "OLD-MEMO",
+        "OLD-NOTE"
+      ],
+      "present": [
+        "Prepare a poster",
+        "We still need the print date"
+      ]
+    },
+    {
+      "name": "explicit-switch-before-reference-newline",
+      "messages": [
+        {
+          "id": "old",
+          "text": "Please prepare a chart. Do not add BLUE-GEM. Use CSV as the output format."
+        },
+        {
+          "id": "owner",
+          "text": "New task: Prepare a poster.\nFor reference: the old memo lists Thursday. New task: Draft an OLD-MEMO. Do not print OLD-NOTE."
+        },
+        {
+          "id": "continue",
+          "text": "We still need the print date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the print date",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "BLUE-GEM",
+        "Use CSV as the output format",
+        "OLD-MEMO",
+        "OLD-NOTE"
+      ],
+      "present": [
+        "Prepare a poster",
+        "We still need the print date"
+      ]
+    },
+    {
+      "name": "explicit-switch-before-reference-semicolon",
+      "messages": [
+        {
+          "id": "old",
+          "text": "Please prepare a chart. Do not add BLUE-GEM. Use CSV as the output format."
+        },
+        {
+          "id": "owner",
+          "text": "New task: Prepare a poster; For reference: the old memo lists Thursday. New task: Draft an OLD-MEMO. Do not print OLD-NOTE."
+        },
+        {
+          "id": "continue",
+          "text": "We still need the print date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the print date",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "BLUE-GEM",
+        "Use CSV as the output format",
+        "OLD-MEMO",
+        "OLD-NOTE"
+      ],
+      "present": [
+        "Prepare a poster",
+        "We still need the print date"
+      ]
     }
   ]
 }
