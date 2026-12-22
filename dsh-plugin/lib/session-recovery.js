@@ -145,6 +145,11 @@ export function renderPanel(session, state, card, recoveryStatus, reads, task, c
     const before = item.supersedes === undefined ? '' : `（替代 [${item.supersedes.id}]）`
     rows.push(`- ${label} [${item.id}] ${Array.from(item.text).slice(0, 200).join('')}${before}`)
   }
+  const labels = { goal:'目标', constraint:'限制', decision:'决定', acceptance:'验收条件', pending:'未决事项' }
+  for (const f of card?.facts ?? []) {
+    const state = f.status === 'stated' ? '原话' : f.status === 'withdrawn' ? '已撤回' : '待核对'
+    rows.push(`- ${labels[f.kind]}（${state}，不授予权限）[${f.id}] ${f.text} · 来源 ${f.source.id}${f.version ? ' · v'+f.version : ''}`)
+  }
   for (const missing of card?.requirements ?? []) rows.push(`- 步骤 ${missing.step} 待核验 · ${missing.text} [${missing.id}]`)
   if (card?.requirements.length > 0) rows.push('缺口只影响列出的步骤。其他步骤仍按当前授权和约束处理。')
   const assessment = state.report?.assessment

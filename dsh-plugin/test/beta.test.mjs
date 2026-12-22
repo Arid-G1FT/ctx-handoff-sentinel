@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { apply } from '../index.js'
+import { readSessionCard } from '../lib/session-card.js'
 import { PROBE_SOURCE, REPORT_FIELD, buildView, initialGuardState, applyGuardEvent } from '../lib/core.js'
 
 // CI checks out a detached merge commit. Make the branch contract explicit.
@@ -792,4 +793,64 @@ test('an inbox without a durable projection retains legacy message delivery', as
   assert.equal(h.view().effective, null)
   await h.step()
   assert.equal(h.view().effective.level, 'yellow')
+})
+
+test('natural task facts: the real /guard panel and /guard read handlers agree with the shared cases', async t => {
+  const { cases } = JSON.parse(await readFile(new URL('../../tests/fixtures/natural-task-capture.json', import.meta.url), 'utf8'))
+  for (const entry of cases) await t.test(entry.name, async t => {
+    const h = harness(await project(t), { autoProbe: false })
+    t.after(h.close)
+    for (const msg of entry.messages) await h.user(msg.text, { kind: msg.origin ?? 'user' })
+    const panel = await h.execute('panel')
+    assert.equal(panel.kind, 'success')
+    const { facts } = readSessionCard(h.session, [], { first: 0, line: 0 })
+    for (const expected of entry.expect) {
+      const row = facts.find(f => f.kind === expected.kind && f.text === expected.text && f.status === expected.status)
+      assert.ok(row, JSON.stringify(expected))
+      if (expected.version !== undefined) assert.equal(row.version, expected.version)
+      assert.ok(panel.text.includes(row.text), 'fact is visible in active panel')
+      const found = await h.execute('read ' + row.id)
+      assert.equal(found.kind, 'success')
+      assert.ok(found.text.includes(row.text))
+      const original = h.session.eventAt(row.source.seq)
+      assert.ok(original.data.content[0].text.includes(row.text))
+    }
+    for (const missing of entry.absent) assert.ok(!panel.text.includes(missing), missing)
+    assert.equal(h.followups.length, 0, 'capture does not ask the model')
+  })
+})
+
+test('task boundaries exclude old same-line bans, ineligible peer turns and quoted task lookalikes', async t => {
+  const h = harness(await project(t), { autoProbe:false }); t.after(h.close)
+  await h.user('Please prepare the daily brief. Never send OLD.')
+  await h.user('Never send STALE. New task: Prepare the inventory.')
+  let result = await h.execute('panel')
+  assert.doesNotMatch(result.text,/STALE|OLD/u)
+  await h.user('We still need the visitor list.', {kind:'user',principal:{kind:'guest'}})
+  result = await h.execute('panel')
+  assert.doesNotMatch(result.text,/visitor list/u)
+  await h.user('New task: Please summarize the example report.')
+  result = await h.execute('panel')
+  assert.doesNotMatch(result.text,/New task: Prepare the inventory/u)
+  assert.equal((await h.execute('read n1-1-2')).kind,'error')
+})
+test('multi-line negative conditions are never shortened into unconditional rules', async t => {
+  const h = harness(await project(t), { autoProbe:false }); t.after(h.close)
+  await h.user('Please prepare a brief.')
+  await h.user('Until Jules signs off,\ndo not deliver the brief.')
+  const result = await h.execute('panel')
+  assert.ok(!result.text.includes('约束 [u1-2]'))
+  assert.doesNotMatch(result.text,/限制（原话，不授予权限）\[n1-2/u)
+})
+
+test('capture preserves named approver and an explicit correction invalidates stale plain fact', async t => {
+  const h = harness(await project(t), {autoProbe:false}); t.after(h.close)
+  await h.user('Please prepare the brief. Until Dr. Chen signs off, do not send the report.')
+  assert.match((await h.execute('panel')).text, /Until Dr\. Chen signs off, do not send the report/u)
+  await h.user('目标：合成目的\n禁止发布 ORANGE')
+  const seq = h.events.findLast(row => row.type === 'user/message').seq
+  await h.user('纠正 u'+seq+'-2：禁止发布 BLUE')
+  const panel = await h.execute('panel')
+  assert.match(panel.text,/禁止发布 BLUE/u)
+  assert.doesNotMatch(panel.text,/ORANGE/u)
 })

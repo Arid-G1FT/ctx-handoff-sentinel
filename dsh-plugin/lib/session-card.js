@@ -1,4 +1,5 @@
 import { resumesTask, textOfContent } from './core.js'
+import { naturalRows, addNatural, reportedText, foldedCondition } from './natural-facts.js'
 
 export const success = (text) => ({ kind: 'success', text })
 export const failure = (text) => ({ kind: 'error', text })
@@ -55,8 +56,27 @@ export function taskBoundary(text) {
   return { kind: lines.every((entry) => entry === '' || prohibition.test(entry) || continuingLines.test(entry)) ? 'same' : 'unknown' }
 }
 
+// Purpose-limited task boundary: the handoff auditor still uses taskBoundary.
+export function captureTaskBoundary(text) {
+  if (reportedText(text)) {
+    // An explicitly quoted example is not a new instruction. Other mixed
+    // messages may switch tasks; never leave the former scope active on a guess.
+    const onlyQuotation = /^(?:(?:here is |here's )?(?:a |an )?(?:quote|quotation|example)\s*[:：]|(?:例如|举例|示例|引用)\s*[:：])/iu.test(text)
+    return { kind:onlyQuotation ? 'same' : 'unknown' }
+  }
+  if (containsCredential(text) || text.length > 8192) return { kind:'unknown' }
+  const legacy = taskBoundary(text)
+  if (legacy.kind === 'start' || resumesTask(text)) return legacy
+  const rows = naturalRows(text)
+  const start = rows.findLast(r => r.startsTask && r.status === 'stated') ?? rows.find(r => r.kind === 'goal' && r.status === 'stated')
+  if (start) return { kind:'start', line:start.line, clause:start.clause }
+  return legacy.kind === 'same' || (rows.length && rows.every(r => r.kind)) ? { kind:'same' } : { kind:'unknown' }
+}
+
 /** Select explicit facts from the owned log. Other text remains available by lookup. */
-export function readSessionCard(session, pins, { first = 0, line: firstLine = 0 } = {}) {
+export function readSessionCard(session, pins, scope) {
+  const { first = 0, line: firstLine = 0, clause: firstClause = 0 } = scope ?? {}
+  const facts = []
   const items = new Map()
   const requirements = new Map()
   let goal = null
@@ -64,9 +84,17 @@ export function readSessionCard(session, pins, { first = 0, line: firstLine = 0 
   for (const event of ownEvents(session)) {
     if (event.seq < first) continue
     const text = userText(event)
-    if (text === '') continue
+    if (text === '' || containsCredential(text) || reportedText(text)) continue
+    if (!Array.isArray(event.data.content) || !event.data.content.every(b => b?.type === 'text' && typeof b.text === 'string')) continue
+    if (scope) {
+      for (const row of naturalRows(text)) {
+        if (event.seq === first && (row.line < firstLine || row.line === firstLine && row.clause < firstClause)) continue
+        addNatural(facts, row, event.seq, session.id)
+      }
+    }
+    if (foldedCondition(text)) continue
     for (const [index, entry] of text.split(/\r?\n/u).entries()) {
-      if (event.seq === first && index < firstLine) continue
+      if (event.seq === first && (index < firstLine || index === firstLine && firstClause > 0)) continue
       const line = entry.trim()
       const id = `u${event.seq}-${index + 1}`
       const source = { id, seq: event.seq }
@@ -78,6 +106,10 @@ export function readSessionCard(session, pins, { first = 0, line: firstLine = 0 
         const replacement = correction[2].trim()
         if (original?.kind === 'ban' && original.text !== replacement && prohibition.test(replacement)) {
           items.delete(original.id)
+          // Do not retain a stale natural-language view of an explicitly corrected ban.
+          for (let n = facts.length - 1; n >= 0; n--) {
+            if (`u${facts[n].seq}-${facts[n].source.line}` === original.id) facts.splice(n, 1)
+          }
           items.set(id, { ...source, kind: 'ban', text: replacement, supersedes: original })
         } else if (goal?.id === correction[1] && replacement !== '') {
           goal = { ...source, kind: 'correction', text: replacement, supersedes: goal }
@@ -108,6 +140,7 @@ export function readSessionCard(session, pins, { first = 0, line: firstLine = 0 
   }
   if (goal !== null) items.set(goal.id, goal)
   return {
+    facts,
     items: [...items.values()].sort((left, right) => priorities[left.kind] - priorities[right.kind] || right.seq - left.seq),
     candidateGoal: goal === null ? candidateGoal : null,
     requirements: [...requirements.values()],
@@ -120,7 +153,7 @@ function excerpt(text, max) {
 }
 
 export function lookupSession(session, card, verb, input) {
-  const cardItems = [...card.items, ...card.requirements]
+  const cardItems = [...card.items, ...card.requirements, ...(card.facts ?? [])]
   if (card.candidateGoal !== null) cardItems.push(card.candidateGoal)
   if (verb === 'read') {
     const entry = cardItems.find((item) => item.id === input)
