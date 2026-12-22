@@ -21,7 +21,16 @@ def plain_request(prompt):
     """Only plain user requests. Never collect tool output, attachments or approval envelopes."""
     if not isinstance(prompt, str):
         return ""
-    text = prompt.rsplit("## My request:", 1)[-1].strip()[:512]
+    text = prompt.strip()
+    # Only the host-style leading envelope may delimit the user's request.
+    # A quoted marker in ordinary prose is not a role boundary.
+    if "## My request:" in text:
+        if not text.startswith(("<", "# Files mentioned", "## My request:")):
+            return ""
+        _, _, text = text.partition("## My request:")
+        text = text.strip()
+        if "## My request:" in text:
+            return ""
     if not text or text.startswith(("<", "/", "# AGENTS.md", "~~~", "# Files mentioned")):
         return ""
     text = re.split(r"\n\s*<(?:image|file|attachment|environment_context)\b", text, maxsplit=1)[0].strip()
@@ -30,7 +39,7 @@ def plain_request(prompt):
 
 def task_request(text):
     from project_notes import SENSITIVE
-    if SENSITIVE.search(text):
+    if len(text) >= 512 or SENSITIVE.search(text):
         return ""
     if "```" in text or "~~~" in text:
         return ""
@@ -77,6 +86,10 @@ def record_request(state, text, turn_id, switch):
         r"(?:fix|add|implement|build|create|update|review|audit|write|test|refactor|analyze)\b)", clause, re.I
     )) and not clause.endswith(("?", "？")):
         sessions.add_pin(state, clause, "UserPromptSubmit", kind="objective")
+
+
+def natural_revision(state):
+    return tuple((f["source"], f["status"]) for f in state.get("naturalFacts", ()))
 
 
 def direct_writes(tool, arguments):
@@ -192,7 +205,7 @@ def handle(payload, state_dir=None):
         if match:
             command = (match[1] or "status").casefold()
     plain = plain_request(payload.get("prompt")) if event == "UserPromptSubmit" and not command else ""
-    switch = re.match(r"^(?:新任务|new task)\s*[:：]\s*(\S[^\n]*)", plain, re.I)
+    switch = re.match(r"^(?:新任务|换个任务|切换任务|new task|switch tasks?)\s*[:：]\s*(\S[^\n]*)", plain, re.I)
     request = task_request(plain)
     source = payload.get("source", "late") if event == "SessionStart" else "late"
 
@@ -309,9 +322,9 @@ def handle(payload, state_dir=None):
                          any(r.get("turn") == payload.get("turn_id") for r in state.get("taskRequests", [])))
             record_request(state, request, payload.get("turn_id"), switch)
             if request and (not payload.get("turn_id") or not duplicate):
-                before = (list(state.get("contextHints", [])), state.get("hintOverflow"))
+                before = (list(state.get("contextHints", [])), natural_revision(state), state.get("hintOverflow"))
                 context_card.collect(state, request, payload.get("turn_id"), tool_cwd)
-                if before != (state.get("contextHints", []), state.get("hintOverflow")):
+                if before != (state.get("contextHints", []), natural_revision(state), state.get("hintOverflow")):
                     sessions.advance_revision(state)
             state["promptSeq"] = state.get("promptSeq", 0) + 1
             state["deferUntilPrompt"] = False

@@ -1,0 +1,258 @@
+{
+  "cases": [
+    {
+      "name": "en-project",
+      "messages": [
+        {
+          "id": "a1",
+          "text": "Please prepare the weekly brief. Until the editor signs off, do not send the report. The task is complete when both tables agree. We still need the reviewer name."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "goal",
+          "text": "Please prepare the weekly brief",
+          "status": "stated"
+        },
+        {
+          "kind": "constraint",
+          "text": "Until the editor signs off, do not send the report",
+          "status": "stated"
+        },
+        {
+          "kind": "acceptance",
+          "text": "The task is complete when both tables agree",
+          "status": "stated"
+        },
+        {
+          "kind": "pending",
+          "text": "We still need the reviewer name",
+          "status": "stated"
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "zh-project",
+      "messages": [
+        {
+          "id": "a2",
+          "text": "帮我整理一份练习周报。在教练确认之前，不要把它发出去。只有八段录像都能打开才算完成。还缺第二版录像。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "goal",
+          "text": "帮我整理一份练习周报",
+          "status": "stated"
+        },
+        {
+          "kind": "constraint",
+          "text": "在教练确认之前，不要把它发出去",
+          "status": "stated"
+        },
+        {
+          "kind": "acceptance",
+          "text": "只有八段录像都能打开才算完成",
+          "status": "stated"
+        },
+        {
+          "kind": "pending",
+          "text": "还缺第二版录像",
+          "status": "stated"
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "explicit-format-replacement",
+      "messages": [
+        {
+          "id": "b1",
+          "text": "Please prepare the weekly brief. Use PDF as the output format."
+        },
+        {
+          "id": "b2",
+          "text": "Change the output format from PDF to HTML."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "decision",
+          "text": "Change the output format from PDF to HTML",
+          "status": "stated",
+          "version": 2
+        }
+      ],
+      "absent": [
+        "Use PDF as the output format"
+      ]
+    },
+    {
+      "name": "ambiguous-format",
+      "messages": [
+        {
+          "id": "c1",
+          "text": "帮我整理本周的简报。输出格式用 PDF。"
+        },
+        {
+          "id": "c2",
+          "text": "输出格式也许换成 HTML。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "decision",
+          "text": "输出格式用 PDF",
+          "status": "stated",
+          "version": 1
+        },
+        {
+          "kind": "decision",
+          "text": "输出格式也许换成 HTML",
+          "status": "candidate"
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "withdraw-format",
+      "messages": [
+        {
+          "id": "d1",
+          "text": "Please prepare the weekly brief. Use PDF as the output format."
+        },
+        {
+          "id": "d2",
+          "text": "Withdraw the PDF output format requirement."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "decision",
+          "text": "Withdraw the PDF output format requirement",
+          "status": "withdrawn",
+          "version": 2
+        }
+      ],
+      "absent": [
+        "Use PDF as the output format"
+      ]
+    },
+    {
+      "name": "replace-wrong-prior",
+      "messages": [
+        {
+          "id": "w1",
+          "text": "Please prepare the weekly brief. Use CSV as the output format."
+        },
+        {
+          "id": "w2",
+          "text": "Change the output format from PDF to HTML."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "decision",
+          "text": "Use CSV as the output format",
+          "status": "stated",
+          "version": 1
+        },
+        {
+          "kind": "decision",
+          "text": "Change the output format from PDF to HTML",
+          "status": "candidate"
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "no-untrusted-and-task-switch",
+      "messages": [
+        {
+          "id": "e1",
+          "text": "Please prepare the weekly brief. Never send ORANGE."
+        },
+        {
+          "id": "e2",
+          "text": "Never send PURPLE.",
+          "origin": "tool"
+        },
+        {
+          "id": "e3",
+          "text": "New task: Prepare the next inventory."
+        },
+        {
+          "id": "e4",
+          "text": "We still need the invoice."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the invoice",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "ORANGE",
+        "PURPLE"
+      ]
+    },
+    {
+      "name": "reported-speech-and-quotes",
+      "messages": [
+        {
+          "id": "f1",
+          "text": "Please prepare the inventory."
+        },
+        {
+          "id": "f2",
+          "text": "An example: Never upload QUARTZ."
+        },
+        {
+          "id": "f3",
+          "text": "Here is a quote:\nDo not send MAGENTA."
+        },
+        {
+          "id": "f4",
+          "text": "We still need the warehouse receipt."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the warehouse receipt",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "QUARTZ",
+        "MAGENTA"
+      ]
+    },
+    {
+      "name": "private-and-nonuser",
+      "messages": [
+        {
+          "id": "g1",
+          "text": "Please prepare the inventory."
+        },
+        {
+          "id": "g2",
+          "text": "We still need the password: SENSITIVE-NOTE."
+        },
+        {
+          "id": "g3",
+          "text": "We still need FAKE-NOTE.",
+          "origin": "tool"
+        }
+      ],
+      "expect": [],
+      "absent": [
+        "SENSITIVE-NOTE",
+        "FAKE-NOTE"
+      ]
+    }
+  ]
+}

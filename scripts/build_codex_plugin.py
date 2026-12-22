@@ -18,7 +18,7 @@ def build(market):
     scripts = plugin / "skill/scripts"
     scripts.mkdir(parents=True)
     for name in ("guard", "handoff", "handoff_integrity", "codex_hook", "session_state", "shell_writes", "runtime_status",
-                 "recovery", "delivery", "context_card", "project_notes"):
+                 "recovery", "delivery", "context_card", "project_notes", "natural_task"):
         shutil.copyfile(PLUGIN / "skill/scripts" / (name + ".py"), scripts / (name + ".py"))
     catalog = {
         "name": "context-sentinel-local",

@@ -1,0 +1,126 @@
+"""Bounded, local extraction of user-stated facts. A fact is never an action grant.
+
+Keep the exact sentence (including conditions and named roles); only split at
+unambiguous sentence boundaries. Never infer that silence revokes an old rule.
+"""
+import re
+
+MAX_FACTS = 64
+TERMINATOR = re.compile(r"[。！；;\n]+|[.!](?=\s|$)")
+OPAQUE = re.compile(r'''[<>\x00“”「」"\x60？?]|(?:^|[\s，,。:：])(?:e\.g\.|for example\b|(?:an? )?example\s*:|(?:here is|here's) a quote\b|(?:the|that) (?:document|email|example) says\b|(?:sample|quote|quoted (?:text|message))\s*:|示例|举例|比如(?:说)?[：:]|例如[：:]|引用(?:如下|原文)?[：:]|原文[：:]|(?:文件|材料|他|她)说[：:])''', re.I)
+# Positive authority is not stored or restored as a natural fact, including
+# a grant joined to a prohibition. Approval prerequisites are not grants.
+GRANT = re.compile(r"\b(?:i|we) (?:hereby )?(?:approve|authori[sz]e|permit|allow)\b|\byou (?:can|may|are (?:allowed|authorized) to)\b|(?:现(?:在)?|已经|我|我们)(?:批准|授权|同意|允许)|(?:获准|已获授权)", re.I)
+GOAL = re.compile(r"^(?:(?:please\s+|i(?:'d| would) like you to\s+|i want you to\s+|can you\s+)?(?:prepare|draft|organize|summari[sz]e|build|write|create|review|check|design|update|fix|implement|test)\b|(?:帮我|请(?:你)?(?:帮我)?|我想请你|我需要你)(?:先)?(?:做|准备|生成|整理|编写|写|汇总|检查|修改|核对|修复|设计|更新|开发|实现))", re.I)
+LIMIT = re.compile(r"^(?:never\b|do not\b|don't\b|must not\b|only (?:use|change|edit)\b|(?:we|you) (?:must not|may not|cannot)\b|(?:不要|禁止|不能|只(?:能|可)|不得|先别|别把|仅限))|^(?:before\b|until\b|unless\b|if\b|without\b|在|只有|如果|除非|未经|没有|等).*(?:\b(?:do not|must not|never|don't|cannot|only)\b|不要|不得|不能|不许|禁止|才可以|才允许)", re.I)
+ACCEPT = re.compile(r"^(?:the (?:task|work|job|draft) is (?:complete|done|accepted) (?:when|only if)\b|(?:it's|it is) done (?:when|only if)\b|acceptance (?:requires|means)\b|(?:只有|等到|必须).*(?:才算|方算|才能算)(?:完[成工]|通过|达标)|验收(?:要求|标准)(?:是|为))", re.I)
+PENDING = re.compile(r"^(?:(?:we|i) (?:still need|(?:am|are) (?:still )?waiting for)\b|(?:we're|i'm) waiting for\b|still missing\b|还(?:缺|差|需要确认|没(?:有)?确定)|尚(?:缺|待)|仍需确认|还在等)", re.I)
+DECISION = re.compile(r"^(?:(?:i(?:'ve| have)?|we(?:'ve| have)?) (?:decided|chose|selected)\b|(?:我(?:们)?)(?:已经)?(?:决定|选择)|方案(?:就)?(?:选|定为))", re.I)
+MAYBE = re.compile(r"\b(?:maybe|might|perhaps|possibly)\b|也许|或许|说不定|可能", re.I)
+FMT = r"([a-z][a-z0-9+-]{0,15})"
+FORMATS = [(op, re.compile(pattern, re.I)) for op, pattern in (
+    ("set", r"(?:use|let's use) " + FMT + r" (?:as|for) the output format"),
+    ("set", r"(?:输出|交付|导出)格式(?:就)?(?:用|选|采用|定为|为)\s*" + FMT),
+    ("replace", r"(?:change|switch) the output format from " + FMT + " to " + FMT),
+    ("replace", r"(?:把|将)?(?:输出|交付|导出)格式(?:由|从)\s*" + FMT + r"\s*(?:换|改)(?:成|为)\s*" + FMT),
+    ("withdraw", r"(?:withdraw|cancel) the " + FMT + r" output format requirement"),
+    ("withdraw", r"(?:撤回|取消)\s*" + FMT + r"\s*(?:输出|交付|导出)格式(?:的)?要求"),
+)]
+LABELS = {"goal": "目标", "constraint": "候选限制", "decision": "决策", "pending": "待核验", "acceptance": "验收条件"}
+
+
+def opaque(text):
+    return not text or len(text) >= 512 or bool(OPAQUE.search(text))
+
+
+TAIL = re.compile(r"^(?:unless|except|but|only if|provided that|subject to)\b|^(?:除非|但(?:是)?|不过|前提是|仅当|否则)", re.I)
+
+
+def segments(text):
+    # An exception may follow a semicolon or a period. Preserve the original
+    # separator and intervening text rather than detaching it from the rule.
+    start, index = 0, 1
+    for m in TERMINATOR.finditer(text):
+        prefix = text[start:m.start()].rstrip()
+        if TAIL.match(text[m.end():].lstrip()) or (prefix.endswith((",", "，", ":","："))
+                and re.match(r"^(?:if|until|before|unless|when)\b|^(?:如果|除非|在|只有|未经|要是)", prefix.lstrip(), re.I)):
+            continue
+        sentence = text[start:m.start()].strip()
+        if sentence:
+            yield index, sentence
+            index += 1
+        start = m.end()
+    tail = text[start:].strip()
+    if tail:
+        yield index, tail
+
+
+def extract(text):
+    if opaque(text):
+        return
+    for index, sentence in segments(text):
+        if not 2 <= len(sentence) <= 240:
+            continue
+        shape = " ".join(sentence.split())  # classify folded text, store the original sentence
+        grants = list(GRANT.finditer(shape))
+        # A prerequisite such as "until I approve" is not permission. A
+        # separate affirmative grant is never stored as a task fact.
+        if grants and not (LIMIT.search(shape) and all(re.search(
+                r"(?:\bunless|\buntil|\bbefore|\bif|除非|在|未经)\s*$", shape[:m.start()], re.I)
+                for m in grants)):
+            continue
+        fmt = next(((op, m.groups()) for op, rx in FORMATS if (m := rx.fullmatch(shape))), None)
+        uncertain = bool(MAYBE.search(shape))
+        if fmt or (uncertain and re.search(r"output format|(?:输出|导出|交付)格式", shape, re.I)):
+            kind = "decision"
+        else:
+            kind = next((k for k, r in (("acceptance", ACCEPT), ("constraint", LIMIT), ("pending", PENDING),
+                                        ("decision", DECISION), ("goal", GOAL)) if r.search(shape)), None)
+        if kind:
+            yield index, kind, sentence, fmt, uncertain
+
+
+def collect(state, text, turn):
+    for index, kind, sentence, fmt, uncertain in extract(text):
+        facts = state.setdefault("naturalFacts", [])
+        ref = f"{turn}#{index}"
+        if any(f["source"] == ref for f in facts):
+            continue
+        entry = dict(factKind=kind, text=sentence, source=ref, status="candidate" if uncertain else "stated", version=1)
+        previous = None
+        if fmt and not uncertain:
+            op, values = fmt
+            last = next((f for f in reversed(facts) if f.get("slot") == "format"
+                         and f["status"] in ("stated", "withdrawn")), None)
+            active = last if last and last["status"] == "stated" else None
+            matches = active is not None and active["value"] == values[0].casefold()
+            if op == "set" and matches:
+                continue  # restating the same value does not create a new revision
+            if (op in ("replace", "withdraw") and not matches) or (op == "set" and active and not matches):
+                entry["status"] = "candidate"  # an ungrounded change never voids a known decision
+            else:
+                previous = last
+                entry.update(slot="format", value=values[-1].casefold(), version=(last["version"] + 1 if last else 1))
+                if last:
+                    entry["supersedes"] = last["source"]
+                if op == "withdraw":
+                    entry["status"] = "withdrawn"
+        if len(facts) >= MAX_FACTS:
+            retired = next((i for i, f in enumerate(facts) if f["status"] == "superseded"), None)
+            if retired is not None:
+                facts.pop(retired)  # later rows keep their earlier source reference
+            elif previous is not None:
+                facts[facts.index(previous)] = entry
+                continue
+            else:
+                state["hintOverflow"] = True
+                continue
+        if previous:
+            previous["status"] = "superseded"
+        facts.append(entry)
+
+
+def active_rows(state):
+    for row in state.get("naturalFacts", ()):
+        if row["status"] != "superseded":
+            yield dict(row, kind=LABELS[row["factKind"]] if row["status"] == "stated" else "待核验")
