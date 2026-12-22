@@ -845,6 +845,10 @@ test('natural task facts: the real /guard panel and /guard read handlers agree w
       const fact = facts.find(f=>f.text.includes(required))
       assert.ok(fact && (await h.execute('read '+fact.id)).text.includes(required))
     }
+    if (entry.unresolvedCurrent) {
+      assert.ok(!facts.some(f=>f.kind==='identifier' && f.status==='stated' && f.text.includes(entry.unresolvedCurrent)))
+      assert.ok(panel.text.includes('Current identifier revision needs verification'))
+    }
     for (const missing of entry.absent) assert.ok(!panel.text.includes(missing), missing)
     assert.equal(h.followups.length, 0, 'capture does not ask the model')
   })
@@ -1103,4 +1107,25 @@ test('uncertain identifier correction quarantines old value in native recovery, 
   await h.user('Set the batch ID to Dune-4.')
   assert.equal(read().facts.find(f=>f.value==='Dune-4').version,2)
   assert.ok(!read().facts.some(f=>f.text.includes('Ghost-8')))
+})
+
+test('bound unset at the actual scope observer and post-compaction step', async t => {
+  const h=harness(await project(t),{probeDelayMs:0}); t.after(h.close)
+  await h.user('New task: Prepare a map. Never rename the cover. Our batch ID is Elm-4. The task ID is Mint-2. The work item ID is Reef-9.')
+  const texts=['Change the batch ID from Elm-4 to TBD.','The task ID is no longer Mint-2; its replacement is pending.']
+  const revisionSeqs=[]
+  for (const text of texts) {
+    revisionSeqs.push(h.session.seq)
+    await h.user(text)
+    const panel=(await h.execute('panel')).text
+    assert.match(panel,/Never rename the cover/)
+    assert.match(panel,/Reef-9/)
+  }
+  await h.session.append('compaction/summary',{compactionId:'scope',summary:[{type:'text',text:'Brief.'}],shadowedSeqs:[0,...revisionSeqs]})
+  await h.session.append('compaction/end',{compactionId:'scope'})
+  await wait(20)
+  const [packet]=await h.step(); assert.ok(packet)
+  const body=packet.content[0].text
+  for(const expected of ['Never rename the cover','Reef-9',...revisionSeqs.map(seq=>'n'+seq+'-1-1')]) assert.ok(body.includes(expected),body)
+  assert.doesNotMatch(body,/Elm-4|Mint-2|TBD/)
 })

@@ -19,25 +19,31 @@ const referenceName = new RegExp(Object.values(schema.slots).flat().join('|'),'i
 export const mentionsReference = text => referenceName.test(text)
 const rejectId = new RegExp(schema.reject,'iu')
 const refPatterns = Object.entries(schema.slots).flatMap(([slot,[en,zh]]) =>
-  ['set','update','replace','instead','tentative'].flatMap(op => schema[op].map(spec => {
-    const body=spec.replaceAll('{SEN}',schema.subjectEn).replaceAll('{SZH}',schema.subjectZh)
+  ['set','update','replace','instead','retire','tentative'].flatMap(op => schema[op].map(spec => {
+    const body=spec.replaceAll('{D}',schema.destination).replaceAll('{SEN}',schema.subjectEn).replaceAll('{SZH}',schema.subjectZh)
       .replaceAll('{EN}',en).replaceAll('{ZH}',zh).replaceAll('{V}',schema.value)
-    const tail=(op==='replace' || op==='instead') && spec.includes('{SEN}') ? '(?:'+schema.qualifier+')?' : ''
+    const tail=(op==='replace' || op==='instead' || op==='retire') && spec.includes('{SEN}') ? '(?:'+schema.qualifier+')?' : ''
     return [slot,op,new RegExp('^(?:'+body+tail+')$','iu')]
   })))
 const revHeads=Object.entries(schema.slots).flatMap(([slot,[en,zh]]) => schema.revisionHead.map(spec =>
   [slot,new RegExp(spec.replaceAll('{SEN}',schema.subjectEn).replaceAll('{SZH}',schema.subjectZh)
     .replaceAll('{EN}',en).replaceAll('{ZH}',zh),'iu')]))
-const refContext=new RegExp(schema.referenceContext,'iu'), placeholder=new RegExp(schema.unresolved,'iu'),
+const refContext=new RegExp(schema.referenceContext,'iu'), placeholder=new RegExp('^(?:'+schema.unresolved+'|'+schema.pendingValue+')$','iu'),
   excluded=new RegExp(schema.excluded,'iu')
+const valueShape=new RegExp('^(?:'+schema.value+')$','iu')
+const concreteRef = v => v.length>=2 && v.length<=24 && valueShape.test(v) && !rejectId.test(v) && !placeholder.test(v)
+const replacementStatus=new RegExp(schema.replacementStatus,'iu')
 function referenceEdit(text) {
   for (const [slot,op,rx] of refPatterns) {
     const m=rx.exec(text)
     if (!m) continue
-    const replacement=op==='replace'||op==='instead', values=replacement?m.slice(1,3):[m[1]]
-    if (values.every(v => v.length >= 2 && v.length <= 24 && !rejectId.test(v) && !placeholder.test(v)))
-      return {slot,op:replacement?'replace':op,value:op==='instead'?values[0]:values.at(-1),
-        before:op==='instead'?values.at(-1):replacement?m[1]:null,qualifier:m[3]}
+    const replacement=op==='replace'||op==='instead', value=op==='replace'?m[2]:m[1]
+    const before=op==='instead'?m[2]:replacement||op==='retire'?m[1]:undefined
+    const qualifier=m[replacement?3:2]
+    if (before!==undefined && !concreteRef(before)) continue
+    if (op!=='retire' && concreteRef(value)) return {slot,op:replacement?'replace':op,value,before,qualifier}
+    if (op==='retire' || (replacement || op==='update') && (placeholder.test(value) || !refContext.test(value) && !rejectId.test(value)))
+      return {slot,op:'unresolved',before,qualifier}
   }
   if (!refContext.test(text)) {
     const match=revHeads.find(([,rx])=>rx.test(text))
@@ -118,7 +124,9 @@ export function naturalRows(text) {
     const sentence = segment.trim().replace(/[。.!！?？;；]+$/u,'')
     if (!sentence) continue
     const parsed = classify(sentence)
-    rows.push({line,clause,text:sentence,...(parsed ?? {}), ...(/[?？]$/u.test(segment.trim()) && parsed ? {status:'candidate'} : {})})
+    // A bounded status suffix after an owned field revision adds no fact or authority.
+    const scopeOnly=!parsed && rows.at(-1)?.reference?.op==='unresolved' && replacementStatus.test(sentence)
+    rows.push({line,clause,...(scopeOnly?{scopeOnly:true}:{}),text:sentence,...(parsed ?? {}), ...(/[?？]$/u.test(segment.trim()) && parsed ? {status:'candidate'} : {})})
   }
   return rows
 }
@@ -137,7 +145,7 @@ function* sourceSpans(text) {
       const head = /^(?:for reference|for instance|according to|here is|please|help|i|we|our|the|it|new|switch|only|before|after|until|unless|once|when|if|never|do|don't|must|change|use|withdraw|remove|cancel|still|acceptance)\b/iu
       const abbrev = /(?:\b(?:dr|mr|mrs|ms|prof|sr|jr|st|vs|etc|fig|no)|\b[a-z]|(?:\b[a-z]\.)+[a-z])$/iu
       const attached = ban.test(prefix) && !accept.test(next) && /^(?:until|if|when|after|before|without)\b|^(?:直到|如果|只有|待|未获|要是)/iu.test(next)
-      if (attached || qualifier.test(next) || match[0] === '.' && next && (abbrev.test(prefix) || !(head.test(next) || switchGoal.test(next) || referenceEdit(next.split(/[。！？;；.!?\n]/u,1)[0].trim())))) continue
+      if (attached || qualifier.test(next) || match[0] === '.' && next && (abbrev.test(prefix) || !(head.test(next) || switchGoal.test(next) || replacementStatus.test(next.split(/[。！？;；.!?\n]/u,1)[0].trim()) || referenceEdit(next.split(/[。！？;；.!?\n]/u,1)[0].trim())))) continue
       segments.push(raw.slice(start, end))
       start = end
     }
@@ -177,7 +185,7 @@ export function addNatural(facts, row, seq, session, legacyGoal) {
     if (legacyGoal) goals.push(legacyGoal.text)
     fact.key = key
     if (op === 'unresolved') {
-      if (old) old.status='disputed'
+      if (old && (before===undefined || old.value===before) && targetMatches(qualifier,goals)) old.status='disputed'
       fact.status='candidate'
       fact.text='Current identifier revision needs verification'
       fact.redacted=true

@@ -144,6 +144,18 @@ class ContextTests(unittest.TestCase):
         self.assertNotIn("ReEd-6", str(self.state()["lastAssessment"]))
         self.assertNotIn("ReEd-6", self.event("PostToolUse", tool_name="noop", tool_use_id="duplicate"))
 
+    def test_bound_unset_survives_compaction_without_losing_other_task_facts(self):
+        self.ask("New task: Prepare a map. Never rename the cover. Our batch ID is Elm-4. The task ID is Mint-2. The work item ID is Reef-9.", turn_id="start")
+        self.ask("Change the batch ID from Elm-4 to TBD.", turn_id="bound")
+        self.ask("The task ID is no longer Mint-2; its replacement is pending.", turn_id="retired")
+        self.assertNotIn("Elm-4", self.event("SessionStart", source="compact"))
+        sessions.save_assessment("one", self.root, {}, {"level":"yellow","reportDigest":"x"}, state_dir=self.store)
+        restored=self.event("PostToolUse", tool_name="noop", tool_use_id="delivery")
+        for required in ("Never rename the cover", "Reef-9", "bound#1", "retired#1"):
+            self.assertIn(required, restored)
+        for absent in ("Elm-4","Mint-2","TBD"):
+            self.assertNotIn(absent, restored)
+
     def test_unresolved_owner_revision_never_asserts_stale_reference(self):
         self.ask("New task: Prepare a map. Our working batch ID is Lake-72.", turn_id="a")
         self.ask("Correction to the batch ID: choose the one on the blue slip.", turn_id="b")

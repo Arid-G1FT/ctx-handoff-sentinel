@@ -1956,6 +1956,330 @@
       "absent": [
         "Salt-8"
       ]
+    },
+    {
+      "name": "known-id-to-unknown",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Update the batch ID from Pine-8 to pending."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "revoke-old-id-followed-by-status",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "The batch ID is no longer Pine-8; its replacement is pending."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "cn-known-to-unknown",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "更正：将批次号从Pine-8改为待定。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "cn-retract-id-status",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "本次任务的批次号不再是Pine-8；新编号待定。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "another-value-cannot-revoke",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "The batch ID is no longer Lime-7; its replacement is pending."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "withdrawal-excluded-target",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Change the batch ID from Pine-8 to TBD for the invoice."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "attributed-withdrawal-does-not-affect-current",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "For reference: the batch ID is no longer Pine-8."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "future-bound-withdrawal-does-not-affect-current",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Tomorrow, change the batch ID from Pine-8 to TBD."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "bound-unassigned-english",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Change the batch ID from Pine-8 to not yet assigned."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "bound-unassigned-chinese",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "将批次号从Pine-8改为尚未分配。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "opaque-owner-destination-never-asserted",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Change the batch ID from Pine-8 to the entry on the green sheet."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "cn-nonscalar-destination",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "将批次号从Pine-8改为小卡片上标注的那个编号。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
     }
   ]
 }

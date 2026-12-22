@@ -83,7 +83,7 @@ export function captureTaskBoundary(text, existing = false) {
   const start = explicit ?? (!existing ? goal : undefined)
   if (start) return { kind:'start', line:start.line, clause:start.clause }
   if (existing && /[?？]$/u.test(text.trim())) return { kind:'same' }
-  return legacy.kind === 'same' || (rows.length && rows.every(r => r.kind)) ? { kind:'same' } : { kind:'unknown' }
+  return legacy.kind === 'same' || (rows.length && rows.every(r => r.kind || r.scopeOnly)) ? { kind:'same' } : { kind:'unknown' }
 }
 
 /** Select explicit facts from the owned log. Other text remains available by lookup. */

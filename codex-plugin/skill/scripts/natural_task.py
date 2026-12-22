@@ -42,21 +42,29 @@ _REJECT = re.compile(_SCHEMA["reject"], re.I)
 # The operation grammar is shared byte-for-byte with the DSH package.
 def ref_pattern(p, en, zh, op):
     pattern = p.replace("{SEN}", _SCHEMA["subjectEn"]).replace("{SZH}", _SCHEMA["subjectZh"])
+    # Destination may explicitly describe a pending value instead of an identifier.
+    pattern = pattern.replace("{D}", _SCHEMA["destination"])
     pattern = pattern.replace("{EN}", en).replace("{ZH}", zh).replace("{V}", _SCHEMA["value"])
-    if op in ("replace", "instead") and "{SEN}" in p:
+    if op in ("replace", "instead", "retire") and "{SEN}" in p:
         pattern += "(?:" + _SCHEMA["qualifier"] + ")?"
     return re.compile(pattern, re.I | re.ASCII)
 
 
 _REF_PATTERNS = [(slot, op, ref_pattern(p, en, zh, op)) for slot, (en, zh) in _SCHEMA["slots"].items()
-                 for op in ("set", "update", "replace", "instead", "tentative") for p in _SCHEMA[op]]
+                 for op in ("set", "update", "replace", "instead", "retire", "tentative") for p in _SCHEMA[op]]
 
 
 _REV_HEADS = [(slot, ref_pattern(p, en, zh, "heading")) for slot, (en, zh) in _SCHEMA["slots"].items()
               for p in _SCHEMA["revisionHead"]]
 _REF_CONTEXT = re.compile(_SCHEMA["referenceContext"], re.I)
-_PLACEHOLDER = re.compile(_SCHEMA["unresolved"], re.I)
+_PLACEHOLDER = re.compile(_SCHEMA["unresolved"] + "|" + _SCHEMA["pendingValue"], re.I)
+_VALUE = re.compile(_SCHEMA["value"], re.I | re.ASCII)
+_STATUS_SUFFIX = re.compile(_SCHEMA["replacementStatus"], re.I)
 _EXCLUDED = re.compile(_SCHEMA["excluded"], re.I)
+
+
+def concrete_ref(value):
+    return 2 <= len(value) <= 24 and _VALUE.fullmatch(value) and not _REJECT.search(value) and not _PLACEHOLDER.fullmatch(value)
 
 
 def reference_edit(text):
@@ -65,11 +73,20 @@ def reference_edit(text):
         if not m:
             continue
         replacement = op in ("replace", "instead")
-        values = m.groups()[:2 if replacement else 1]
-        if all(2 <= len(v) <= 24 and not _REJECT.search(v) and not _PLACEHOLDER.fullmatch(v) for v in values):
-            value = values[0] if op == "instead" else values[-1]
-            before = values[-1] if op == "instead" else values[0] if replacement else None
-            return slot, ("replace" if replacement else op), value, before, (m[3] if m.lastindex == 3 else None)
+        value = m[2] if op == "replace" else m[1]
+        before = m[2] if op == "instead" else m[1] if replacement or op == "retire" else None
+        qualifier = m.groups()[2 if replacement else 1] if m.re.groups > (2 if replacement else 1) else None
+        # Validate the old-value binding independently from the new payload.
+        # A declared unknown never becomes a value, nor undoes an unrelated field.
+        if before is not None and not concrete_ref(before):
+            continue
+        if op != "retire" and concrete_ref(value):
+            return slot, ("replace" if replacement else op), value, before, qualifier
+        # Non-scalar destinations are never stored. Keep the source/old binding
+        # only for a present owner correction without another scope or sensitive payload.
+        if op == "retire" or (replacement or op == "update") and (
+                _PLACEHOLDER.fullmatch(value) or not _REF_CONTEXT.search(value) and not _REJECT.search(value)):
+            return slot, "unresolved", None, before, qualifier
     # A direct request to revise a known local field can invalidate a formerly
     # certain value without confirming another. Record ONLY a neutral source
     # pointer; don't ingest unknown/freeform data. No effect for historical,
@@ -121,7 +138,7 @@ def segments(text):
     for m in TERMINATOR.finditer(text):
         prefix = text[start:m.start()].rstrip()
         following = text[m.end():].lstrip()
-        if m.group() == "." and following and (ABBREV.search(prefix) or not (EN_HEAD.match(following) or SWITCH.match(following) or reference_edit(TERMINATOR.split(following, maxsplit=1)[0].strip()))):
+        if m.group() == "." and following and (ABBREV.search(prefix) or not (EN_HEAD.match(following) or SWITCH.match(following) or _STATUS_SUFFIX.fullmatch(TERMINATOR.split(following, maxsplit=1)[0].strip()) or reference_edit(TERMINATOR.split(following, maxsplit=1)[0].strip()))):
             continue
         if LIMIT.match(prefix) and not ACCEPT.match(following) and re.match(r"^(?:until|if|when|after|before|without)\b|^(?:直到|如果|只有|待|未获|要是)", following, re.I):
             continue
@@ -230,7 +247,7 @@ def collect(state, text, turn, source_offset=0):
             goals = [f["text"] for f in facts if f.get("factKind") == "goal" and f["status"] == "stated"]
             goals += [p["text"] for p in state.get("pins", ()) if p.get("kind") == "objective"]
             if op == "unresolved":
-                if last:
+                if last and (before is None or last.get("value") == before) and target_matches(qualifier, goals):
                     last["status"] = "disputed"
                 entry.update(status="candidate", text="Current identifier revision needs verification", redacted=True)
             elif (op == "tentative" or (op == "replace" and

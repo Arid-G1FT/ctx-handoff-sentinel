@@ -61,6 +61,9 @@ class SpontaneousCard(unittest.TestCase):
                         self.assertIn(required, packed)
                     for forbidden in case["absent"]:
                         self.assertNotIn(forbidden, packed)
+                if "unresolvedCurrent" in case:
+                    self.assertNotIn(case["unresolvedCurrent"], ask("pack"))
+                    self.assertTrue(any(r.get("factKind") == "identifier" and r.get("status") == "candidate" for r in rows))
                 for absent in case["absent"]:
                     self.assertNotIn(absent, card)
 
