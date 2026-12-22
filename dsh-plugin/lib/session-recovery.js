@@ -39,7 +39,7 @@ function trackedItems(card) {
         typeof fact.text !== 'string' || !fact.text || privateOrAuthority(fact.text)) continue
     list.push(fact)
   }
-  const priority = { ban: 0, constraint: 0, pending: 1, acceptance: 1, correction: 2, decision: 2, goal: 3 }
+  const priority = { ban: 0, constraint: 0, pending: 1, acceptance: 1, identifier: 2, correction: 2, decision: 2, goal: 3 }
   return list.sort((a,b) => (priority[a.kind] ?? 4) - (priority[b.kind] ?? 4))
 }
 
@@ -98,7 +98,7 @@ function recoveryMessage({ gaps, requirements, known }, limit) {
     }
   }
   for (const item of gaps) {
-    const kind = { ban:'约束', constraint:'约束', correction:'纠正', goal:'目标', decision:'决策', pending:'待核验', acceptance:'验收' }[item.kind] ?? item.kind
+    const kind = { ban:'约束', constraint:'约束', correction:'纠正', goal:'目标', decision:'决策', identifier:'任务标识', pending:'待核验', acceptance:'验收' }[item.kind] ?? item.kind
     add(`[${item.id}] ${kind} ${JSON.stringify(item.text)}`)
   }
   for (const item of requirements) add(`[${item.id}] 仅步骤 ${JSON.stringify(item.step)} 待核验 ${JSON.stringify(item.text)}`)
@@ -211,7 +211,7 @@ export function renderPanel(session, state, card, recoveryStatus, reads, task, c
     const before = item.supersedes === undefined ? '' : `（替代 [${item.supersedes.id}]）`
     rows.push(`- ${label} [${item.id}] ${Array.from(item.text).slice(0, 200).join('')}${before}`)
   }
-  const labels = { goal:'目标', constraint:'限制', decision:'决定', acceptance:'验收条件', pending:'未决事项' }
+  const labels = { goal:'目标', constraint:'限制', decision:'决定', identifier:'任务标识', acceptance:'验收条件', pending:'未决事项' }
   for (const f of card?.facts ?? []) {
     const state = f.status === 'stated' ? '原话' : f.status === 'withdrawn' ? '已撤回' : '待核对'
     rows.push(`- ${labels[f.kind]}（${state}，不授予权限）[${f.id}] ${f.text} · 来源 ${f.source.id}${f.version ? ' · v'+f.version : ''}`)

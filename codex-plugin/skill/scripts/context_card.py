@@ -142,7 +142,7 @@ def entries(state):
         yield dict(kind="待核验", text="候选记录已达上限，继续前请核对限制", source="scope")
 
 
-PRIORITY = ("长期禁令", "约束", "候选限制", "待核验", "验收条件", "目标", "下一步", "进度", "决策")
+PRIORITY = ("长期禁令", "约束", "候选限制", "待核验", "验收条件", "任务标识", "目标", "下一步", "进度", "决策")
 
 
 def pack(state):
@@ -152,6 +152,9 @@ def pack(state):
     remaining = limit - 512  # reserve space for notices and three stable references
     rows = sorted(reversed(list(entries(state))), key=lambda r: PRIORITY.index(r["kind"]))
     for row in rows:
+        if row.get("factKind") == "identifier" and row.get("status") != "stated":
+            missing += 1
+            continue  # tentative literal is inspectable on the card, not a recovery reference
         key = pin_key(row)[:16]
         line = f"\n[{key}] " + json.dumps(row, ensure_ascii=False, separators=(",", ":"))
         size = len(line.encode())

@@ -815,7 +815,7 @@ test('natural task facts: the real /guard panel and /guard read handlers agree w
     assert.equal(panel.kind, 'success')
     // Observe the actual scoped command response. Reconstructing a card from
     // event zero would reintroduce retired formats that this panel cannot see.
-    const kinds = {目标:'goal',限制:'constraint',决定:'decision',验收条件:'acceptance',未决事项:'pending'}
+    const kinds = {目标:'goal',限制:'constraint',决定:'decision',任务标识:'identifier',验收条件:'acceptance',未决事项:'pending'}
     const states = {原话:'stated',待核对:'candidate',已撤回:'withdrawn'}
     const facts = []
     for (const line of panel.text.split('\n')) {

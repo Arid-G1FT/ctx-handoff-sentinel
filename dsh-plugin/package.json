@@ -38,6 +38,7 @@
     "lib/final-delivery.mjs",
     "lib/task-card.js",
     "lib/natural-facts.js",
+    "lib/task-reference-grammar.json",
     "lib/session-card.js",
     "lib/session-recovery.js",
     "lib/behavior-check.js",

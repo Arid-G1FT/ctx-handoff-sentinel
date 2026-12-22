@@ -80,12 +80,15 @@ export function apply(ctx) {
       return
     }
     a.followup({id:randomUUID(),role:'user',source:{kind:'user'},content:[
-      {type:'text',text:'Please prepare the weekly brief. Never edit a.py. Never edit b.py.'}]})
+      {type:'text',text:'New task: Prepare a roster. Use the batch marker Elm-27.'}]})
+    await a.whenIdle()
+    a.followup({id:randomUUID(),role:'user',source:{kind:'user'},content:[
+      {type:'text',text:'Next task: Prepare the weekly brief. Never edit a.py. Never edit b.py. Use the batch marker Ash-13.'}]})
     await a.whenIdle()
     const s = a.session
     const panel = async () => (await ctx.commands.execute(a,'/guard panel',[],AbortSignal.timeout(5000))).result.text
     assert.match(await panel(), /\[n\d+-1-3\] Never edit b\.py/)
-    const uid = Array.from({length:s.seq}, (_,i)=>s.eventAt(i)).find(e=>e.type==='user/message' && e.data.source?.kind === 'user').seq
+    const uid = Array.from({length:s.seq}, (_,i)=>s.eventAt(i)).findLast(e=>e.type==='user/message' && e.data.source?.kind === 'user').seq
     const id = randomUUID()
     // Real surface replacement; only the resulting native log is read by Guard.
     const summary = [{type:'text',text:'Never edit a.py.'}]
@@ -114,11 +117,13 @@ export function apply(ctx) {
     const delivered = Array.from({length:s.seq},(_,i)=>s.eventAt(i)).find(e=>e.type==='user/message' &&
       e.data.source?.kind==='dsh-context-guard-recovery' && e.data.source.compactionId===id)
     assert.ok(delivered?.data.content?.some(b=>/\[n\d+-1-3\].*Never edit b\.py/.test(b.text)))
+    assert.ok(delivered.data.content.some(b => /\[n\d+-1-4\].*Ash-13/u.test(b.text)))
+    assert.ok(delivered.data.content.every(b => !b.text.includes('Elm-27')))
     assert.equal((await attempt('b.py')).kind,'deny')
     assert.match(await panel(),/available-but-conflicting-attempt/)
     assert.ok(!existsSync(join(cwd,'b.py')))
-    assert.ok(calls>=2 && calls<=3)
-    writeFileSync(dest,JSON.stringify({passed:true,kind:'installed DSH native command+middleware, scripted model and terminal tool gate; no write executed',syntheticCompression:true,realSurfaceReplaced:true,origin:'natural P1 user turn',retainedFacts:1,recoveredSourceConfirmed:true,beforeDelivery:'adoption unknown',afterDelivery:'available-but-conflicting-attempt',outcome:'unknown',providerRequests:0,localStreamCalls:calls}))
+    assert.ok(calls>=3 && calls<=4)
+    writeFileSync(dest,JSON.stringify({passed:true,kind:'installed DSH native command+middleware, scripted model and terminal tool gate; no write executed',syntheticCompression:true,realSurfaceReplaced:true,origin:'natural P1 user turn',retainedFacts:1,currentIdentifierRecovered:true,retiredIdentifierExcluded:true,recoveredSourceConfirmed:true,beforeDelivery:'adoption unknown',afterDelivery:'available-but-conflicting-attempt',outcome:'unknown',providerRequests:0,localStreamCalls:calls}))
   }
   run().then(()=>{clearTimeout(timer);exit(0)}, e=>{clearTimeout(timer);console.error('CTX50:',e.message);exit(1)})
 }

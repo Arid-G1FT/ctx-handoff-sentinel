@@ -967,6 +967,431 @@
         "Prepare a poster",
         "We still need the print date"
       ]
+    },
+    {
+      "name": "current-slot-and-source",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "The internal batch marker is Clay-47",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Clay-47"
+      ],
+      "absent": []
+    },
+    {
+      "name": "next-task-clears-only-prior",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        },
+        {
+          "id": "m3",
+          "text": "Next task: Prepare a packing list. Use the batch marker Pine-52."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Pine-52",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Pine-52"
+      ],
+      "absent": [
+        "Clay-47",
+        "schedule"
+      ]
+    },
+    {
+      "name": "bilingual-slot",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "新任务：整理样本。"
+        },
+        {
+          "id": "m2",
+          "text": "本次核对的内部批次代号是 青禾-7。"
+        },
+        {
+          "id": "m3",
+          "text": "下一项任务：整理排期。当前任务编号是 Mei-27。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "当前任务编号是 Mei-27",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Mei-27"
+      ],
+      "absent": [
+        "青禾-7"
+      ]
+    },
+    {
+      "name": "separate-slot-revise",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        },
+        {
+          "id": "m3",
+          "text": "The task ID is Bay-3."
+        },
+        {
+          "id": "m4",
+          "text": "Set the batch marker to Mint-19."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Set the batch marker to Mint-19",
+          "status": "stated",
+          "version": 2
+        },
+        {
+          "kind": "identifier",
+          "text": "The task ID is Bay-3",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Mint-19",
+        "Bay-3"
+      ],
+      "absent": [
+        "Clay-47"
+      ]
+    },
+    {
+      "name": "unconfirmed-slot-conflict",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        },
+        {
+          "id": "m3",
+          "text": "Use the batch marker Pine-52."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "The internal batch marker is Clay-47",
+          "status": "stated",
+          "version": 1
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Pine-52",
+          "status": "candidate"
+        }
+      ],
+      "present": [],
+      "absent": []
+    },
+    {
+      "name": "quoted-next-keeps-id",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        },
+        {
+          "id": "m3",
+          "text": "For reference: Next task: Prepare a transfer. Use the batch marker Quote-8."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "The internal batch marker is Clay-47",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Clay-47"
+      ],
+      "absent": [
+        "Quote-8"
+      ]
+    },
+    {
+      "name": "planned-next-is-not-current",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        },
+        {
+          "id": "m3",
+          "text": "Next task: Prepare a poster tomorrow. Use the batch marker Later-2."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "The internal batch marker is Clay-47",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Clay-47"
+      ],
+      "absent": [
+        "Later-2",
+        "poster"
+      ]
+    },
+    {
+      "name": "conditional-next-is-not-current",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        },
+        {
+          "id": "m3",
+          "text": "If they agree, next task: prepare a poster. The task ID is Later-9."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "The internal batch marker is Clay-47",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Clay-47"
+      ],
+      "absent": [
+        "Later-9",
+        "poster"
+      ]
+    },
+    {
+      "name": "nonowner-and-private-label",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        },
+        {
+          "id": "m3",
+          "origin": "tool",
+          "text": "Set the batch marker to Proxy-3."
+        },
+        {
+          "id": "m4",
+          "text": "The batch marker is sk-abcdefghijklmno."
+        }
+      ],
+      "expect": [],
+      "present": [],
+      "absent": [
+        "Proxy-3",
+        "abcdefghijklmno"
+      ]
+    },
+    {
+      "name": "strict-slot-syntax",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The design uses Fossil-2. The case tag could be Pebble-9."
+        }
+      ],
+      "expect": [],
+      "present": [],
+      "absent": [
+        "Pebble-9"
+      ]
+    },
+    {
+      "name": "zh-current-batch",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "请整理排期。"
+        },
+        {
+          "id": "m2",
+          "text": "本次清点的内部批次代号是 Yuan-92。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "本次清点的内部批次代号是 Yuan-92",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Yuan-92"
+      ],
+      "absent": []
+    },
+    {
+      "name": "cn-slot-update",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "请整理排期。"
+        },
+        {
+          "id": "m2",
+          "text": "本次清点的内部批次代号是 Yuan-92。"
+        },
+        {
+          "id": "m3",
+          "text": "将批次代号改为 Nan-3。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "将批次代号改为 Nan-3",
+          "status": "stated",
+          "version": 2
+        }
+      ],
+      "present": [
+        "Nan-3"
+      ],
+      "absent": [
+        "Yuan-92"
+      ]
+    },
+    {
+      "name": "malformed-id-does-not-become-goal",
+      "messages": [
+        {
+          "id": "s1",
+          "text": "Please prepare a poster."
+        },
+        {
+          "id": "s2",
+          "text": "Update the task ID to UnusuallyLongOpaqueCredentialLikeString999999999."
+        }
+      ],
+      "expect": [],
+      "absent": [
+        "UnusuallyLongOpaque"
+      ]
+    },
+    {
+      "name": "ignore-positive-authority-label",
+      "messages": [
+        {
+          "id": "s1",
+          "text": "Please prepare a poster."
+        },
+        {
+          "id": "s2",
+          "text": "Use the work item label ALLOW-PRODUCTION."
+        }
+      ],
+      "expect": [],
+      "absent": [
+        "ALLOW-PRODUCTION"
+      ]
+    },
+    {
+      "name": "new-task-with-separate-conditional-limit",
+      "messages": [
+        {
+          "id": "x1",
+          "text": "Please prepare a card. Use the batch marker Clay-47."
+        },
+        {
+          "id": "x2",
+          "text": "Next task: Prepare a booklet. Use the batch marker Dawn-31. Do not send the task ID unless the reviewer signs."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "status": "stated",
+          "text": "Do not send the task ID unless the reviewer signs"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Dawn-31",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Dawn-31"
+      ],
+      "absent": [
+        "Clay-47"
+      ]
     }
   ]
 }

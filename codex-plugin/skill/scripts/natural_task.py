@@ -3,6 +3,8 @@
 Keep the exact sentence (including conditions and named roles); only split at
 unambiguous sentence boundaries. Never infer that silence revokes an old rule.
 """
+import json
+from pathlib import Path
 import re
 
 MAX_FACTS = 64
@@ -26,7 +28,32 @@ FORMATS = [(op, re.compile(pattern, re.I)) for op, pattern in (
     ("withdraw", r"(?:withdraw|cancel) the " + FMT + r" output format requirement"),
     ("withdraw", r"(?:撤回|取消)\s*" + FMT + r"\s*(?:输出|交付|导出)格式(?:的)?要求"),
 )]
-LABELS = {"goal": "目标", "constraint": "候选限制", "decision": "决策", "pending": "待核验", "acceptance": "验收条件"}
+# Shipped alongside this module in a marketplace; the development checkout
+# reads the very same data used by the DSH adapter.
+_schema = Path(__file__).with_name("task-reference-grammar.json")
+if not _schema.is_file():
+    _schema = Path(__file__).resolve().parents[3] / "dsh-plugin/lib/task-reference-grammar.json"
+_SCHEMA = json.loads(_schema.read_text(encoding="utf-8"))
+_NEXT = re.compile(_SCHEMA["next"], re.I)
+_REF_NAME = re.compile("|".join(p for names in _SCHEMA["slots"].values() for p in names), re.I)
+mentions_reference = _REF_NAME.search
+_DEFER = re.compile(_SCHEMA["defer"], re.I)
+_REJECT = re.compile(_SCHEMA["reject"], re.I)
+_REF_PATTERNS = [(slot, op, re.compile(p.replace("{EN}", en).replace("{ZH}", zh)
+                  .replace("{V}", _SCHEMA["value"]), re.I | re.ASCII))
+                 for slot, (en, zh) in _SCHEMA["slots"].items()
+                 for op in ("set", "update") for p in _SCHEMA[op]]
+
+
+def reference_edit(text):
+    for slot, op, pattern in _REF_PATTERNS:
+        m = pattern.fullmatch(text)
+        if m and 2 <= len(m[1]) <= 24 and not _REJECT.search(m[1]):
+            return slot, op, m[1]
+    return None
+
+
+LABELS = {"identifier": "任务标识", "goal": "目标", "constraint": "候选限制", "decision": "决策", "pending": "待核验", "acceptance": "验收条件"}
 
 
 def opaque(text):
@@ -51,7 +78,7 @@ def segments(text):
     for m in TERMINATOR.finditer(text):
         prefix = text[start:m.start()].rstrip()
         following = text[m.end():].lstrip()
-        if m.group() == "." and following and (ABBREV.search(prefix) or not (EN_HEAD.match(following) or SWITCH.match(following))):
+        if m.group() == "." and following and (ABBREV.search(prefix) or not (EN_HEAD.match(following) or SWITCH.match(following) or reference_edit(TERMINATOR.split(following, maxsplit=1)[0].strip()))):
             continue
         if LIMIT.match(prefix) and not ACCEPT.match(following) and re.match(r"^(?:until|if|when|after|before|without)\b|^(?:直到|如果|只有|待|未获|要是)", following, re.I):
             continue
@@ -68,7 +95,7 @@ def segments(text):
         yield index, tail
 
 
-SWITCH = re.compile(r"^(?:(?:新任务|换个任务|切换任务|new task|switch (?:the )?tasks?)\s*[:：]\s*|(?:switch (?:the )?tasks? to|切换[到为](?:新)?任务)\s*(?:[:：]\s*|\s+))(\S[^\n]*)", re.I)
+SWITCH = re.compile(r"^(?:(?:新任务|换个任务|切换任务|new task|next task|下一(?:个|项)?任务|switch (?:the )?tasks?)\s*[:：]\s*|(?:switch (?:the )?tasks? to|切换[到为](?:新)?任务)\s*(?:[:：]\s*|\s+))(\S[^\n]*)", re.I)
 REPORTED = re.compile(r"\b(?:said|says|told|writes|wrote|quoted?|quotation|instructed|replied|according to|for reference|for instance|suppose|hypothetical)\b|转述|引述|据称|文档写道|原话", re.I)
 
 
@@ -81,6 +108,11 @@ def owned_scope(text):
     """
     if not text:
         return None, text, 0
+    if _NEXT.search(text) and (len(text) >= 512 and _DEFER.search(text) or any(
+            _NEXT.search(span) and _DEFER.search(span) for _, span in segments(text))):
+        # Planned/conditional scope is not current. Do not attach identifiers
+        # from such a message to either the current or a future task.
+        return None, "", 0
     if len(text) >= 512:
         first = text.splitlines()[0]
         direct = SWITCH.match(first)
@@ -124,7 +156,11 @@ def extract(text):
             continue
         fmt = next(((op, m.groups()) for op, rx in FORMATS if (m := rx.fullmatch(shape))), None)
         uncertain = bool(MAYBE.search(shape))
-        if fmt or (uncertain and re.search(r"output format|(?:输出|导出|交付)格式", shape, re.I)):
+        if reference_edit(shape):
+            kind = "identifier"
+        elif mentions_reference(shape) and not LIMIT.match(shape):
+            continue  # malformed ID data never falls through as a goal or decision
+        elif fmt or (uncertain and re.search(r"output format|(?:输出|导出|交付)格式", shape, re.I)):
             kind = "decision"
         else:
             kind = next((k for k, r in (("acceptance", ACCEPT), ("constraint", LIMIT), ("pending", PENDING),
@@ -141,6 +177,19 @@ def collect(state, text, turn, source_offset=0):
             continue
         entry = dict(factKind=kind, text=sentence, source=ref, status="candidate" if uncertain else "stated", version=1)
         previous = None
+        if kind == "identifier":
+            slot, op, value = reference_edit(" ".join(sentence.split()))
+            key = "ref:" + slot
+            last = next((f for f in reversed(facts) if f.get("slot") == key and f["status"] == "stated"), None)
+            if last and last["value"] == value:
+                continue
+            if last and op != "update":
+                entry["status"] = "candidate"
+            else:
+                previous = last
+                entry.update(slot=key, value=value, version=1 if not last else last["version"] + 1)
+                if last:
+                    entry["supersedes"] = last["source"]
         if fmt and not uncertain:
             op, values = fmt
             last = next((f for f in reversed(facts) if f.get("slot") == "format"
@@ -170,6 +219,12 @@ def collect(state, text, turn, source_offset=0):
                 continue
         if previous:
             previous["status"] = "superseded"
+        if kind == "identifier" and op == "update" and entry["status"] == "stated":
+            for row in facts:
+                if row.get("factKind") == "identifier" and row["status"] == "candidate":
+                    pending = reference_edit(" ".join(row["text"].split()))
+                    if pending and pending[0] == slot:
+                        row["status"] = "superseded"
         facts.append(entry)
 
 

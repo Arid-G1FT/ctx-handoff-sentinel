@@ -128,6 +128,20 @@ class ContextTests(unittest.TestCase):
         self.assertNotIn("BAN-184", str(self.state()["lastAssessment"]))
         self.assertIn("VERIFY-672", self.event("SessionStart", source="resume"))
 
+    def test_scoped_reference_is_returned_after_report_not_verified(self):
+        self.ask("New task: Prepare a paper index. Use the batch marker Folio-7.", turn_id="owner1")
+        self.ask("Next task: Prepare a sample list. Use the batch marker ReEd-6.", turn_id="owner2")
+        self.ask("The batch marker is Blue-2.", turn_id="owner3")  # conflicting declaration
+        self.assertNotIn("ReEd-6", self.event("SessionStart", source="compact"))
+        sessions.save_assessment("one", self.root, {}, {"level": "yellow", "reportDigest": "r2"}, state_dir=self.store)
+        recovery = self.event("PostToolUse", tool_name="noop", tool_use_id="receipt")
+        self.assertIn("ReEd-6", recovery)
+        self.assertIn("owner2#2", recovery)
+        for absent in ("Folio-7", "Blue-2"):
+            self.assertNotIn(absent, recovery)
+        self.assertNotIn("ReEd-6", str(self.state()["lastAssessment"]))
+        self.assertNotIn("ReEd-6", self.event("PostToolUse", tool_name="noop", tool_use_id="duplicate"))
+
     def test_closed_session_cannot_receive_recovery(self):
         self.ask("禁止发布 CLOSED-1")
         self.event("SessionStart", source="compact")

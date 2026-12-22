@@ -63,8 +63,15 @@ def record_request(state, text, turn_id, switch):
             state["taskSwitches"] = (state.get("taskSwitches", []) + [turn_id])[-16:]
     if not text:
         return
-    if switch and len(switch[1]) <= 160:
+    if switch and len(switch[1]) <= 160 and not context_card.natural_task.mentions_reference(switch[1]):
         sessions.add_pin(state, switch[1], "UserPromptSubmit", kind="objective")
+    # Store these fields only in the versioned typed slot; never duplicate
+    # an old or rejected value in a pinned goal or unversioned request record.
+    if context_card.natural_task.mentions_reference(text):
+        text = "\n".join(s for _, s in context_card.natural_task.segments(text)
+                         if not context_card.natural_task.mentions_reference(s))
+        if not text:
+            return
     requests = state.setdefault("taskRequests", [])
     requests.append({"text": text.splitlines()[0], "turn": turn_id, "at": time.time()})
     del requests[:-16]
