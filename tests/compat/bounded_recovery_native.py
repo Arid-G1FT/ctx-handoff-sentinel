@@ -58,6 +58,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--dsh", required=True, help="path to an existing installed DSH CLI")
     p.add_argument("--budget", action="store_true", help="exercise actual foreground automatic scheduling with a scripted model")
-    p.add_argument("--field-event", choices=["future-prefix","future-suffix","pointer","unmatched"], help="verify task-scoped recovery through a real surface replacement")
+    p.add_argument("--field-event", choices=["future-prefix","future-suffix","pointer","unmatched","source-from","source-cover","declarative","wrong-old"], help="verify task-scoped recovery through a real surface replacement")
     args = p.parse_args()
     run(args.dsh, args.budget, args.field_event)

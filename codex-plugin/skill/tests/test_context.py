@@ -166,6 +166,15 @@ class ContextTests(unittest.TestCase):
     def test_current_field_pointer_not_an_id(self):
         self.assert_field_event_recovery("Set the batch ID to the value listed for this task.",False)
 
+    def test_current_field_source_from_same_worksheet(self):
+        self.assert_field_event_recovery("Set the batch ID to the entry from our current worksheet.",False)
+
+    def test_bound_current_field_source_with_possessive(self):
+        self.assert_field_event_recovery("Change the batch ID from Birch-8 to the value printed on this task's cover.",False)
+
+    def test_declarative_pending_is_not_a_current_identifier(self):
+        self.assert_field_event_recovery("The current batch ID is now pending.",False)
+
     def test_bound_unset_survives_compaction_without_losing_other_task_facts(self):
         self.ask("New task: Prepare a map. Never rename the cover. Our batch ID is Elm-4. The task ID is Mint-2. The work item ID is Reef-9.", turn_id="start")
         self.ask("Change the batch ID from Elm-4 to TBD.", turn_id="bound")

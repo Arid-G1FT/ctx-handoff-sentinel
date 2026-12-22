@@ -27,8 +27,12 @@ export function apply(ctx) {
       const mode=process.env.CTX50_FIELD_EVENT, s=a.session
       const texts={'future-prefix':'Next week, change the batch ID from Birch-8 to Sage-8.',
         'future-suffix':'Change the batch ID from Birch-8 to Sage-8 next week.',
-        pointer:'Set the batch ID to the value listed for this task.',unmatched:'The batch ID appears on the trim card.'}
-      const expected=mode!=='pointer'
+        pointer:'Set the batch ID to the value listed for this task.',unmatched:'The batch ID appears on the trim card.',
+        'source-from':'Set the batch ID to the entry from our current worksheet.',
+        'source-cover':"Change the batch ID from Birch-8 to the value printed on this task's cover.",
+        declarative:'The current batch ID is now pending.',
+        'wrong-old':"Change the batch ID from Moss-7 to the value printed on this task's cover."}
+      const expected=['future-prefix','future-suffix','unmatched','wrong-old'].includes(mode)
       const ask=async text=>{
         a.followup({id:randomUUID(),role:'user',source:{kind:'user'},content:[{type:'text',text}]})
         await a.whenIdle()
@@ -51,10 +55,10 @@ export function apply(ctx) {
       const body=delivered.data.content.map(b=>b.text).join('\n')
       for(const keep of ['Never rename the cover','Bay-3','Prepare a catalog']) assert.ok(body.includes(keep),body)
       assert.equal(body.includes('Birch-8'),expected,body)
-      assert.equal(body.includes('n'+end+'-1-1'),!expected,body)
-      assert.doesNotMatch(body,/Sage-8|value listed/)
+      assert.equal(body.includes('n'+end+'-1-1'),!expected || mode==='wrong-old',body)
+      assert.doesNotMatch(body,/Sage-8|value listed|current worksheet|value printed|Moss-7/)
       writeFileSync(dest,JSON.stringify({passed:true,mode,realSurfaceReplaced:true,unrelatedFactsPreserved:true,oldValueIsCurrent:expected,
-        unresolvedSourceDelivered:!expected,providerRequests:0,localStreamCalls:calls}))
+        unresolvedSourceDelivered:body.includes('n'+end+'-1-1'),providerRequests:0,localStreamCalls:calls}))
       return
     }
     if (process.env.CTX50_BUDGET === '1') {

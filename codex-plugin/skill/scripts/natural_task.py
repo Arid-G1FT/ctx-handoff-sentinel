@@ -44,15 +44,16 @@ _REJECT = re.compile(_SCHEMA["reject"], re.I)
 def ref_pattern(p, en, zh, op):
     pattern = p.replace("{SEN}", _SCHEMA["subjectEn"]).replace("{SZH}", _SCHEMA["subjectZh"])
     # Destination may explicitly describe a pending value instead of an identifier.
-    pattern = pattern.replace("{D}", _SCHEMA["destination"])
+    pending = "(?:" + _SCHEMA["unresolved"].removeprefix("^").removesuffix("$") + "|" + _SCHEMA["pendingValue"] + ")"
+    pattern = pattern.replace("{D}", _SCHEMA["destination"]).replace("{U}", "(" + pending + ")")
     pattern = pattern.replace("{EN}", en).replace("{ZH}", zh).replace("{V}", _SCHEMA["value"])
-    if op in ("update", "replace", "instead", "retire") and "{SEN}" in p:
+    if op in ("update", "replace", "instead", "retire", "status") and "{SEN}" in p:
         pattern += "(?:" + _SCHEMA["qualifier"] + ")?"
     return re.compile(pattern, re.I | re.ASCII)
 
 
 _REF_PATTERNS = [(slot, op, ref_pattern(p, en, zh, op)) for slot, (en, zh) in _SCHEMA["slots"].items()
-                 for op in ("set", "update", "replace", "instead", "retire", "tentative") for p in _SCHEMA[op]]
+                 for op in ("status", "set", "update", "replace", "instead", "retire", "tentative") for p in _SCHEMA[op]]
 
 
 _FIELD_HEADS = [(slot, ref_pattern(p, en, zh, "heading")) for slot, (en, zh) in _SCHEMA["slots"].items()
@@ -61,7 +62,7 @@ _TIME_PREFIX = re.compile(_SCHEMA["fieldTimePrefix"], re.I)
 _TIME_SUFFIX = re.compile(_SCHEMA["fieldTimeSuffix"], re.I)
 _REV_HEADS = [(slot, ref_pattern(p, en, zh, "heading")) for slot, (en, zh) in _SCHEMA["slots"].items()
               for p in _SCHEMA["revisionHead"]]
-_REF_CONTEXT = re.compile(_SCHEMA["referenceContext"], re.I)
+_AMBIGUOUS_TAIL = re.compile(_SCHEMA["ambiguousRevisionTail"], re.I)
 _PLACEHOLDER = re.compile(_SCHEMA["unresolved"] + "|" + _SCHEMA["pendingValue"], re.I)
 _VALUE = re.compile(_SCHEMA["value"], re.I | re.ASCII)
 _STATUS_SUFFIX = re.compile(_SCHEMA["replacementStatus"], re.I)
@@ -79,6 +80,10 @@ class FieldEvent(NamedTuple):
     before: Optional[str] = None
     qualifier: Optional[str] = None
 
+    @property
+    def intent(self):
+        return _SCHEMA["eventKind"][self.op]
+
 
 def reference_edit(text):
     # A recognised field event never establishes or ends a task. Decide its
@@ -95,25 +100,26 @@ def reference_edit(text):
         value = m[2] if op == "replace" else m[1]
         before = m[2] if op == "instead" else m[1] if replacement or op == "retire" else None
         qualifier = m.groups()[2 if replacement else 1] if m.re.groups > (2 if replacement else 1) else None
-        # Validate the old-value binding independently from the new payload.
-        # A declared unknown never becomes a value, nor undoes an unrelated field.
+        intent = _SCHEMA["eventKind"][op]
         if before is not None and not concrete_ref(before):
-            continue
-        if op != "retire" and concrete_ref(value):
-            return FieldEvent(slot, "replace" if replacement else op, value, before, qualifier)
-        # Non-scalar destinations are never stored. Keep the source/old binding
-        # only for a present owner correction without another scope or sensitive payload.
-        if op == "retire" or (replacement or op == "update") and (
-                _PLACEHOLDER.fullmatch(value) or not _REF_CONTEXT.search(value) and not _REJECT.search(value)):
+            return FieldEvent(slot, "unmatched")
+        if intent in ("revoke", "pending"):
             return FieldEvent(slot, "unresolved", None, before, qualifier)
-    # A direct request to revise a known local field can invalidate a formerly
-    # certain value without confirming another. Record ONLY a neutral source
-    # pointer; don't ingest unknown/freeform data. No effect for historical,
-    # attributed, conditional, target-qualified, or guessed change requests.
-    if not _REF_CONTEXT.search(text):
-        for slot, head in _REV_HEADS:
-            if head.match(text):
-                return FieldEvent(slot, "unresolved")
+        if concrete_ref(value):
+            return FieldEvent(slot, "replace" if replacement else op, value, before, qualifier)
+        if _REJECT.search(value) or _AMBIGUOUS_TAIL.search(value):
+            return FieldEvent(slot, "untrusted")
+        if intent == "change":
+            # The owner changed this field. Failure to resolve its new operand
+            # removes certainty *in that binding*, not the action or task.
+            return FieldEvent(slot, "unresolved", None, before, qualifier)
+    for slot, head in _REV_HEADS:
+        revision = head.match(text)
+        if revision:
+            tail = text[revision.end():].strip()
+            if not tail or _AMBIGUOUS_TAIL.search(tail) or _REJECT.search(tail):
+                return FieldEvent(slot, "unmatched")
+            return FieldEvent(slot, "unresolved")
     return FieldEvent(frame, "unmatched") if frame else None
 
 
@@ -238,7 +244,7 @@ def extract(text):
         fmt = next(((op, m.groups()) for op, rx in FORMATS if (m := rx.fullmatch(shape))), None)
         uncertain = bool(MAYBE.search(shape))
         event = reference_edit(shape)
-        if event and event.op in ("deferred", "unmatched"):
+        if event and event.intent in ("future", "nonchange", "untrusted"):
             continue
         if event:
             kind = "identifier"

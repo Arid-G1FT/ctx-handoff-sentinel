@@ -16,10 +16,11 @@ const referenceName = new RegExp(Object.values(schema.slots).flat().join('|'),'i
 export const mentionsReference = text => referenceName.test(text)
 const rejectId = new RegExp(schema.reject,'iu')
 const refPatterns = Object.entries(schema.slots).flatMap(([slot,[en,zh]]) =>
-  ['set','update','replace','instead','retire','tentative'].flatMap(op => schema[op].map(spec => {
-    const body=spec.replaceAll('{D}',schema.destination).replaceAll('{SEN}',schema.subjectEn).replaceAll('{SZH}',schema.subjectZh)
+  ['status','set','update','replace','instead','retire','tentative'].flatMap(op => schema[op].map(spec => {
+    const pending='('+schema.unresolved.slice(1,-1)+'|'+schema.pendingValue+')'
+    const body=spec.replaceAll('{D}',schema.destination).replaceAll('{U}',pending).replaceAll('{SEN}',schema.subjectEn).replaceAll('{SZH}',schema.subjectZh)
       .replaceAll('{EN}',en).replaceAll('{ZH}',zh).replaceAll('{V}',schema.value)
-    const tail=(op==='update' || op==='replace' || op==='instead' || op==='retire') && spec.includes('{SEN}') ? '(?:'+schema.qualifier+')?' : ''
+    const tail=(op==='update' || op==='replace' || op==='instead' || op==='retire' || op==='status') && spec.includes('{SEN}') ? '(?:'+schema.qualifier+')?' : ''
     return [slot,op,new RegExp('^(?:'+body+tail+')$','iu')]
   })))
 const heads=specs=>Object.entries(schema.slots).flatMap(([slot,[en,zh]]) => specs.map(spec =>
@@ -27,7 +28,7 @@ const heads=specs=>Object.entries(schema.slots).flatMap(([slot,[en,zh]]) => spec
     .replaceAll('{EN}',en).replaceAll('{ZH}',zh),'iu')]))
 const revHeads=heads(schema.revisionHead), fieldHeads=heads(schema.fieldHead)
 const timePrefix=new RegExp(schema.fieldTimePrefix,'iu'), timeSuffix=new RegExp(schema.fieldTimeSuffix,'iu')
-const refContext=new RegExp(schema.referenceContext,'iu'), placeholder=new RegExp('^(?:'+schema.unresolved+'|'+schema.pendingValue+')$','iu'),
+const ambiguousTail=new RegExp(schema.ambiguousRevisionTail,'iu'), placeholder=new RegExp('^(?:'+schema.unresolved+'|'+schema.pendingValue+')$','iu'),
   excluded=new RegExp(schema.excluded,'iu')
 const valueShape=new RegExp('^(?:'+schema.value+')$','iu')
 const concreteRef = v => v.length>=2 && v.length<=24 && valueShape.test(v) && !rejectId.test(v) && !placeholder.test(v)
@@ -42,14 +43,20 @@ function referenceEdit(text) {
     const replacement=op==='replace'||op==='instead', value=op==='replace'?m[2]:m[1]
     const before=op==='instead'?m[2]:replacement||op==='retire'?m[1]:undefined
     const qualifier=m[replacement?3:2]
-    if (before!==undefined && !concreteRef(before)) continue
-    if (op!=='retire' && concreteRef(value)) return {slot,op:replacement?'replace':op,value,before,qualifier}
-    if (op==='retire' || (replacement || op==='update') && (placeholder.test(value) || !refContext.test(value) && !rejectId.test(value)))
-      return {slot,op:'unresolved',before,qualifier}
+    const intent=schema.eventKind[op]
+    if (before!==undefined && !concreteRef(before)) return {slot,op:'unmatched'}
+    if (intent==='revoke' || intent==='pending') return {slot,op:'unresolved',before,qualifier}
+    if (concreteRef(value)) return {slot,op:replacement?'replace':op,value,before,qualifier}
+    if (rejectId.test(value) || ambiguousTail.test(value)) return {slot,op:'untrusted'}
+    if (intent==='change') return {slot,op:'unresolved',before,qualifier}
   }
-  if (!refContext.test(text)) {
-    const match=revHeads.find(([,rx])=>rx.test(text))
-    if(match) return {slot:match[0],op:'unresolved'}
+  for (const [slot,head] of revHeads) {
+    const revision=head.exec(text)
+    if (revision) {
+      const tail=text.slice(revision[0].length).trim()
+      if (!tail || ambiguousTail.test(tail) || rejectId.test(tail)) return {slot,op:'unmatched'}
+      return {slot,op:'unresolved'}
+    }
   }
   return frame?{slot:frame,op:'unmatched'}:null
 }
@@ -101,7 +108,7 @@ function classify(text) {
   const grantTest=text.replace(/^(?:(?:until|unless|before) (?:I approve|the owner approves)|未经(?:我|机主|用户)?(?:明确)?批准)(?=[,，]\s*(?:do not\b|never\b|不得|不要|禁止))/iu,'')
   if (text.length > 750 || givenPermission.test(grantTest)) return null
   const reference = referenceEdit(text)
-  if (reference?.op==='deferred' || reference?.op==='unmatched') return {scopeOnly:true}
+  if (reference && ['future','nonchange','untrusted'].includes(schema.eventKind[reference.op])) return {scopeOnly:true}
   if (reference) return {kind:'identifier',status:'stated',reference}
   if (mentionsReference(text) && !ban.test(text)) return null
   const edit = fmt(text)
