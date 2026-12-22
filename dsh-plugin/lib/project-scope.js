@@ -26,7 +26,7 @@ function boundedText(path) {
   }
 }
 
-export function projectScope(session, { localDirectory = false } = {}) {
+export function projectScope(session, { localDirectory = false, withBranch = false } = {}) {
   if (!localAbsolute(session.header?.cwd)) return null
   try {
     const cwd = realpathSync(session.header.cwd)
@@ -67,9 +67,10 @@ export function projectScope(session, { localDirectory = false } = {}) {
       if (branch === undefined) return null
       const identity = lstatSync(git, { bigint: true })
       if (!identity.isDirectory() || identity.ino === 0n) return null
-      return createHash('sha256').update(JSON.stringify([
+      const scope = createHash('sha256').update(JSON.stringify([
         root, branch, String(identity.dev), String(identity.ino), String(identity.birthtimeNs),
       ])).digest('hex')
+      return withBranch ? {scope,branch} : scope
     }
   } catch {
     return null

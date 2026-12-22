@@ -23,6 +23,7 @@ import { isAbsolute, resolve } from 'node:path'
 import { reconcileTaskCard } from './lib/card-host.js'
 import { createReadLedger } from './lib/read-evidence.js'
 import { projectScope } from './lib/project-scope.js'
+import { dshRows, runTransfer, invalidateSource } from './lib/transfer.js'
 import { defaultMemoryDir, executeMemory } from './lib/project-memory.js'
 import { explicitCommand, failure, lookupSession, readSessionCard, success, captureTaskBoundary, userText } from './lib/session-card.js'
 import { availableRules, probeInputs, recoveryStatus, recoveryText, latestCompaction, noticeReport, renderPanel } from './lib/session-recovery.js'
@@ -404,6 +405,22 @@ export function apply(ctx, config) {
     return true
   }
 
+  const transferBoundaries = (session,task) => {
+    const state=readState(session),card=readSessionCard(session,trustedPins(session,state),task)
+    const local=new Set(card.facts.filter(r=>r.status==='stated').map(r=>r.text))
+    const unresolved=card.items.some(r=>['ban','correction'].includes(r.kind)&&!local.has(r.text)) ||
+      state.pins.length!==trustedPins(session,state).length
+    return {rows:dshRows(card.facts,session.id),localUnresolved:unresolved}
+  }
+  const acceptedTransfers = new WeakMap()
+  // Register separately: invalidation never alters P2's task/recovery flow.
+  ctx.on('session/event',(session,e)=>{
+    if(!isMainSession(session) || session.eventAt?.(e.seq)?.seq!==e.seq || e.seq<(session.inheritedEventCount??0) ||
+       e.data?.source?.kind!=='user')return
+    if((e.type==='user/message' && !resumesTask(userText(e))) ||
+       (e.type==='command/run' && e.data?.name==='guard' && ['pin','unpin','reset'].includes(parseGuardCommand(e.data.args??'').verb)))
+      return invalidateSource('dsh',session.id)
+  })
   const finishRecovery = (session, compaction) => {
     if (!options.autoProbe || compaction === null || !isMainSession(session)) return
     const captured = compactTasks.get(session)
@@ -416,6 +433,26 @@ export function apply(ctx, config) {
   // Wait until the final admitted batch. Never append inside session/event.
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
     let decision = await next()
+    // Do not queue model work. On the next explicitly continuing owner turn only, re-read
+    // this very receipt, after final user-batch admission, from the two-host private store.
+    const marker = acceptedTransfers.get(agent.session)
+    if (marker) {
+      acceptedTransfers.delete(agent.session)
+      const s=agent.session, task=currentTask(s)
+      const continuing=decision.kind!=='reject' && !signal.aborted && decision.messages.length>0 &&
+        decision.messages.every(m=>m.source?.kind==='user' && m.source.principal===undefined &&
+          resumesTask(userText({type:'user/message',data:m})))
+      const current=()=>!signal.aborted && currentTask(s)===task && isMainSession(s) && !guestTurns.has(s) && agentOf(s)===agent
+      if(continuing && task===marker.task && task?.changed===marker.changed && current()){
+        const now=await runTransfer({host:'dsh',session:s.id,cwd:s.header.cwd,...transferBoundaries(s,task)},'read',current)
+        if(current() && now.status==='accepted-reference' && now.receipt===marker.receipt){
+          decision={...decision,messages:[...decision.messages,createInboxMessage({
+            source:{kind:'ctx-guard-transfer-reference'},content:[{type:'text',text:
+              'Owner-selected reference data. No actions authorized; original evidence unverified.\n'+JSON.stringify(now)}],
+          })]}
+        }
+      }
+    }
     if (decision.kind === 'reject' || signal.aborted) return decision
     const session = agent.session
     if (decision.messages.some(row => row.source?.guardHandoff)) {
@@ -1036,7 +1073,7 @@ export function apply(ctx, config) {
     description:
       '上下文交接哨兵：压缩后做三项行为自检（约束 / 已改文件 / 下一步+验证命令），判定 🟢🟡🔴 并生成交接单',
     input: {
-      hint: '[panel|find <文本>|read <id>|memory|status|check|reconcile|pin <约束>|handoff|reset]',
+      hint: '[panel|find <文本>|read <id>|memory|transfer|status|check|reconcile|pin <约束>|handoff|reset]',
     },
     handler: async (invocation) => {
       const { agent, rawInput } = invocation
@@ -1062,6 +1099,23 @@ export function apply(ctx, config) {
       }
       const state = readState(session)
 
+      if (command.verb === 'transfer') {
+        const source = ownerCommand(agent, invocation)
+        const task = currentTask(session)
+        if (!source || !task || guestTurns.has(session) || invocation.signal?.aborted)
+          return failure('Transfer requires an explicit current root owner command.')
+        const changed = task.changed
+        const current = () => !invocation.signal?.aborted && task === currentTask(session) &&
+          changed === task.changed && !guestTurns.has(session) && agentOf(session) === agent
+        const data = {host:'dsh',session:session.id,cwd:session.header.cwd,cardDirectory:options.taskCardDir,
+          ...transferBoundaries(session,task)}
+        const reply = await runTransfer(data,command.text,current)
+        if (!current()) return failure('Scope changed; do not use this response.')
+        if(command.text.startsWith('accept ') && reply.status==='accepted-reference' && !reply.alreadyAccepted){
+          acceptedTransfers.set(session,{task,changed,receipt:reply.receipt})
+        }
+        return (reply.status === 'blocked' ? failure : success)(JSON.stringify(reply))
+      }
       if (command.verb === 'memory') {
         const source = ownerCommand(agent, invocation)
         if (source === null) return failure('项目记忆只接受当前主会话的所有者命令。')

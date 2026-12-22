@@ -18,8 +18,13 @@ def build(market):
     scripts = plugin / "skill/scripts"
     scripts.mkdir(parents=True)
     for name in ("behavior_check", "guard", "handoff", "handoff_integrity", "codex_hook", "session_state", "shell_writes", "runtime_status",
-                 "recovery", "delivery", "context_card", "project_notes", "natural_task"):
+                 "recovery", "delivery", "context_card", "project_notes", "natural_task", "portable_transfer"):
         shutil.copyfile(PLUGIN / "skill/scripts" / (name + ".py"), scripts / (name + ".py"))
+    runtime = scripts / "transfer-runtime"
+    runtime.mkdir()
+    for name in ("transfer-codex.mjs", "transfer.js", "transfer-evidence.js", "project-scope.js", "card-host.js", "task-card.js"):
+        shutil.copyfile(ROOT / "dsh-plugin/lib" / name, runtime / name)
+    (runtime / "package.json").write_text('{"type":"module"}', encoding="utf-8")
     catalog = {
         "name": "context-sentinel-local",
         "interface": {"displayName": "本地上下文哨兵"},

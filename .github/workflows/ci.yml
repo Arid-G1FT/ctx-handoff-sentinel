@@ -15,6 +15,11 @@ jobs:
         with:
           node-version: "22"
       - run: node --test tests/compat/read-evidence.test.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Cross-host consent and packaged entry points
+        run: node --test dsh-plugin/test/transfer.test.mjs
   shared-codex:
     name: dual-host contract / Codex
     runs-on: ubuntu-latest

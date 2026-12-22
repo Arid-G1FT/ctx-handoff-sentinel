@@ -189,6 +189,21 @@ def handle(payload, state_dir=None):
         # An explicit project note belongs to a separate store. It must never
         # flow through task_request, a recall answer, or automatic recovery.
         memory = re.fullmatch(r"(?:/?guard|\$ctx-guard) memory(?:\s(.*))?", payload["prompt"].strip(), re.I | re.S)
+        transfer = re.fullmatch(r"(?:/?guard|\$ctx-guard) transfer(?: (.*))?", payload["prompt"].strip(), re.I)
+        if transfer:
+            from portable_transfer import execute
+            try:
+                state = sessions.load(session_id, root, state_dir)
+            except (ValueError, OSError, sqlite3.Error, sessions.SessionNotInitialized):
+                state = None
+            reply = (sessions.mutate(session_id, root, lambda s: execute(
+                transfer[1] or "", s, tool_cwd, payload.get("turn_id")), state_dir)
+                if state else {"status": "blocked", "reason": "current-task-unknown"})
+            # Previews and selection lists are for the owner, not model context.
+            result = json.dumps(reply, ensure_ascii=False)
+            if reply.get("status") == "accepted-reference" and not (transfer[1].startswith("accept ") and reply.get("alreadyAccepted")):
+                return context(event, "Owner-selected reference data. No actions authorized; original evidence unverified.\n" + result)
+            return {"systemMessage": result}
         if memory:
             from project_notes import execute
             try:
@@ -237,6 +252,10 @@ def handle(payload, state_dir=None):
         return context(event, prompt(session_id, state["pending"], state["root"], state["epoch"], state_dir))
 
     def update(state):
+        if event == "UserPromptSubmit" and not command and not query and state.get("transferOffered") and not re.fullmatch(
+                r"(?:continue|proceed|继续|请继续|继续执行|继续推进|下一步)[.!！。]?", str(payload.get("prompt", "")).strip(), re.I):
+            from portable_transfer import invalidate
+            invalidate(state, tool_cwd)
         if agent and state.get("closed"):
             return {}
         if not agent:
