@@ -1,5 +1,6 @@
 """Run the shared contract through Codex's actual parser and byte/range evidence ledger."""
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -13,14 +14,14 @@ import shell_writes
 def check(case, tmp):
     name,steps,expected,cross=case
     path=tmp/'sample.txt'
-    row={}
+    state={'root':str(tmp),'files':['sample.txt']}
     saw=False
     for st in steps:
         if st[0]=='list':
             assert shell_writes.read_request({'cmd':'git ls-files'},str(tmp)) is None
             continue
         if st[0]=='write':
-            recovery.retire_read(row)
+            recovery.suspend_written(state,{os.path.normcase('sample.txt')})
             continue
         letter,first,last,*special=st
         saw=True
@@ -32,8 +33,8 @@ def check(case, tmp):
         output='\n'.join(lines[first-1:last])+'\n'
         if 'different' in special: output='different body\n'
         if 'no-version' in special: path.unlink()
-        obs=recovery.verified_body(req,output)
-        if obs is not None: recovery.record_snapshot(row,obs,'case-'+name)
+        recovery.observe_content(state,req,{'output':output,'exit_code':0},'case-'+name)
+    row=state.get('liveReads',{}).get('rows',{}).get('sample.txt',{})
     actual=recovery.read_status(row) if saw else 'none'
     assert (actual,bool(row.get('crossVersion')))==(expected,cross), (name,actual,row)
     print('PASS Codex',name,actual)

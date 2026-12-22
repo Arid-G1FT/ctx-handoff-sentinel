@@ -1026,7 +1026,7 @@ export function apply(ctx, config) {
         const scope = readScope(session)
         const reads = await liveReads.snapshot(scope)
         if (scope !== readScope(session)) return failure('当前任务已切换，请重新打开面板。')
-        return success(renderPanel(session, visible, card, status, reads, task))
+        return success(renderPanel(session, visible, card, status, reads, task, compaction))
       }
 
       if (command.verb === 'status' || command.verb === 'help') {

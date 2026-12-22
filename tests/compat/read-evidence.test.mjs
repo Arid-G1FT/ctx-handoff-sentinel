@@ -7,12 +7,13 @@ import { firstReportAndRecovery } from '../../dsh-plugin/lib/session-recovery.js
 
 const cases=JSON.parse(readFileSync(new URL('./read-evidence.json',import.meta.url)))
 const cwd=process.cwd(), path=resolve(cwd,'sample.txt')
-function simulate(l,scope,st,id) {
+function simulate(l,scope,st,id,backend) {
   const [letter,first,last,kind]=st
   const file_path='sample.txt', args={file_path,offset:first,limit:last-first+1}
-  l.event(scope,cwd,{type:'tool/call',data:{name:letter==='list'?'bash':letter==='write'?'write':'read',callId:id,arguments:JSON.stringify(args)}})
+  l.event(scope,cwd,{type:'tool/call',data:{name:letter==='list'?'bash':letter==='write'?'write':'read',callId:id,arguments:JSON.stringify(letter==='list'?{command:'git ls-files'}:args)}})
+  if(letter==='list') l.event(scope,cwd,{type:'tool/result',data:{message:{role:'tool',toolCallId:id,content:[{type:'text',text:'sample.txt'}]}}})
   if(['list','write'].includes(letter)) return
-  const fs={processPath:()=>path,stat:async ()=>({type:'file',version:kind==='no-version'?'other':letter})}
+  const fs=backend??{processPath:()=>path,stat:async ()=>({type:'file',version:kind==='no-version'?'other':letter})}
   l.observed(scope,fs,{targetKey:path},{kind:'present',version:letter},{name:'read',callId:id,rootCallId:id})
   const lines=Array.from({length:last-first+1},(_,i)=>({number:first+i,text:letter+(first+i)}))
   const footer=last===4?'(End of file - total 4 lines)':`(Showing lines ${first}-${last} of 4. Use offset=${last+1} to continue.)`
@@ -55,9 +56,40 @@ test('file-list coverage is not a count of lost bodies or a red verdict',async()
 test('the first bound report remains separate from next-step injection; stale reports do not count',()=>{
  const src=(n,id)=>({kind:'dsh-context-guard',form:'notice',guardCompactionSeq:n,guardCompactionId:id,
    guardReport:JSON.stringify({verdict:'green',files:[{path:'a.txt'}],constraints:[],nextStep:'check',verify:['npm test'],unknowns:[]})})
- const log=[{seq:0,type:'unused'}, {seq:1,type:'unused'}, {seq:2,type:'user/message',data:{source:src(0,'old')}},
+ const log=[{seq:0,type:'unused'}, {seq:1,type:'compaction/end',data:{compactionId:'k'}}, {seq:2,type:'user/message',data:{source:src(0,'old')}},
    {seq:3,type:'user/message',data:{source:{kind:'dsh-context-guard-recovery',compactionId:'k'}}},
    {seq:4,type:'user/message',data:{source:src(1,'k')}}]
  const s={seq:log.length,eventAt:i=>log[i]}, c={seq:1,id:'k',summary:null}
  assert.deepEqual(firstReportAndRecovery(s,c,{items:[]},0),{retained:null,delivered:true,firstFiles:1})
+})
+test('first foreground and durable inbox receipts are not replaced by later notices',()=>{
+ const raw=n=>JSON.stringify({verdict:'green',files:Array.from({length:n},(_,i)=>({path:'m'+i})),nextStep:'check',verify:['npm test'],unknowns:[]})
+ const at=(type,data)=>({type,data})
+ const c={seq:1,id:'k',summary:null}
+ const src={kind:'dsh-context-guard',form:'notice',guardCompactionSeq:1,guardCompactionId:'k'}
+ const legacy=n=>at('user/message',{role:'user',source:{...src,guardReport:raw(n)}})
+ const start=at('compaction/end',{compactionId:'k'})
+ const make=a=>{const log=a.map((x,seq)=>({...x,seq,time:seq}));return {id:'own',header:{id:'own',cwd},seq:log.length,eventAt:i=>log[i]}}
+ const fg=[at('user/message',{role:'user',source:{kind:src.kind,guardCompactionId:'k',guardCompactionSeq:1},content:[{type:'text',text:'[[DSH-CONTEXT-GUARD:PROBE:auto]]'}]}),
+   at('assistant/message',{message:{content:[{type:'text',text:'DSH_GUARD_JSON: '+raw(2)}]}}),at('turn/end',{})]
+ const inbox=(n,sid,seq)=>at('agent/inbox/spliced',{target:'next-step',inserted:[{role:'user',id:'msg',source:{...src,guardReport:raw(n),guardInbox:{id:'msg',seq,session:sid,project:'project'}}}]})
+ for(const [events,expected] of [[fg,2],[[...fg,legacy(3)],2],[[inbox(1,'own',2)],1],[[inbox(1,'own',2),legacy(2)],1],[[inbox(1,'foreign',2),legacy(3)],3],
+    [[inbox(1,'own',99),legacy(3)],3],[[legacy(2)],2],[[fg[1],fg[2]],null],[[legacy(0),legacy(3)],0]]) {
+   const s=make([at('unused',{}),start,...events])
+   assert.deepEqual(firstReportAndRecovery(s,c,{items:[]},0),{retained:null,delivered:false,firstFiles:expected})
+ }
+})
+
+test('attested unchanged listing preserves history, not an opaque mutation; incoming revision changes fail closed',async()=>{
+ let version='A'
+ const l=createReadLedger(), scope={}, fs={processPath:()=>path,stat:async()=>({type:'file',version})}
+ simulate(l,scope,['A',1,4],'r',fs)
+ assert.equal((await l.snapshot(scope)).counts.full,1)
+ version='B'
+ simulate(l,scope,['list'],'paths')
+ assert.equal((await l.snapshot(scope)).counts.unknown,1)
+ simulate(l,scope,['B',1,4],'again',fs)
+ assert.equal((await l.snapshot(scope)).counts.full,1)
+ l.event(scope,cwd,{type:'tool/call',data:{name:'bash',callId:'compound',arguments:JSON.stringify({command:'git ls-files && run-other-command'})}})
+ assert.equal((await l.snapshot(scope)).counts.unknown,1)
 })
