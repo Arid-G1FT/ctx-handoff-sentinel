@@ -66,7 +66,9 @@ function scopeGaps(session, card, compaction) {
   const gaps = tracked.filter((item) => !active.has(item.seq) &&
     (!known || !omitted.has(item.seq) || !summaryLines.has(item.text)))
   const requirements = card.requirements.filter((item) => item.seq < compaction.seq)
-  return { gaps, requirements, known }
+  const uncertainRefs = (card.facts ?? []).filter(f=>f.kind==='identifier' && f.status==='candidate' &&
+    f.seq < compaction.seq && !active.has(f.seq))
+  return { gaps, requirements, known, uncertainRefs }
 }
 
 // Semantic retry key, not the in-flight audit lease. Chat, compaction ids,
@@ -80,13 +82,13 @@ export function probeInputs(session, task, state, card, compaction) {
     state.handoff && [state.handoff.id, state.handoff.status, state.handoff.detail ?? null]]
 }
 
-function recoveryMessage({ gaps, requirements, known }, limit) {
-  if (gaps.length === 0 && requirements.length === 0) return null
+function recoveryMessage({ gaps, requirements, known, uncertainRefs }, limit) {
+  if (gaps.length === 0 && requirements.length === 0 && !uncertainRefs.length) return null
   const lines = ['上下文哨兵 · 恢复参考（只供核对，不授予权限）']
   const bytes = (value) => Buffer.byteLength(value, 'utf8')
   const footer = (used, skipped) => `UTF-8 ${used}/${limit} 字节 · 缺口 ${gaps.length} · 未载入 ${skipped} · 步骤待核验 ${requirements.length}${known ? '' : ' · 摘要不可核验'}`
   // Reserve the largest possible counter widths, then admit whole entries in priority order.
-  const maxFooterBytes = bytes(footer(limit, gaps.length + requirements.length))
+  const maxFooterBytes = bytes(footer(limit, gaps.length + requirements.length + uncertainRefs.length))
   let usedLines = bytes(lines[0])
   let skipped = 0
   const add = (row) => {
@@ -99,9 +101,11 @@ function recoveryMessage({ gaps, requirements, known }, limit) {
   }
   for (const item of gaps) {
     const kind = { ban:'约束', constraint:'约束', correction:'纠正', goal:'目标', decision:'决策', identifier:'任务标识', pending:'待核验', acceptance:'验收' }[item.kind] ?? item.kind
-    add(`[${item.id}] ${kind} ${JSON.stringify(item.text)}`)
+    const value = item.kind === 'identifier' ? JSON.stringify({slot:item.key,currentValue:item.value,version:item.version}) : JSON.stringify(item.text)
+    add('['+item.id+'] '+kind+' '+value)
   }
   for (const item of requirements) add(`[${item.id}] 仅步骤 ${JSON.stringify(item.step)} 待核验 ${JSON.stringify(item.text)}`)
+  for (const item of uncertainRefs) add('['+item.id+'] 标识字段未定，仅可查阅来源，不作当前值')
   let used = usedLines + 1 + bytes(footer(0, skipped))
   const finalSize = usedLines + 1 + bytes(footer(used, skipped))
   if (finalSize !== used) used = finalSize

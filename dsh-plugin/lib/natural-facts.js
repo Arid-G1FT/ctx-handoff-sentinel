@@ -1,20 +1,41 @@
 import { readFileSync } from 'node:fs'
 const schema = JSON.parse(readFileSync(new URL('./task-reference-grammar.json',import.meta.url),'utf8'))
 const nextLabel = new RegExp(schema.next,'iu'), deferred = new RegExp(schema.defer,'iu')
-export const plannedScope = text => nextLabel.test(text) && (text.length > 8192 ? deferred.test(text) :
-  [...sourceSpans(text)].some(({segment}) => nextLabel.test(segment) && deferred.test(segment)))
+export function currentPrefix(text) {
+  if (!nextLabel.test(text)) return text
+  if (text.length > 8192) return ''
+  let cursor=0
+  for (const {segment} of sourceSpans(text)) {
+    const start = text.indexOf(segment,cursor)
+    cursor = start + segment.length
+    if (nextLabel.test(segment) && deferred.test(segment)) return text.slice(0,start).trimEnd()
+  }
+  return text
+}
 const referenceName = new RegExp(Object.values(schema.slots).flat().join('|'),'iu')
 export const mentionsReference = text => referenceName.test(text)
 const rejectId = new RegExp(schema.reject,'iu')
 const refPatterns = Object.entries(schema.slots).flatMap(([slot,[en,zh]]) =>
-  ['set','update'].flatMap(op => schema[op].map(p => [slot,op,new RegExp('^(?:'+
-    p.replace('{EN}',en).replace('{ZH}',zh).replace('{V}',schema.value)+')$','iu')])))
+  ['set','update','replace','tentative'].flatMap(op => schema[op].map(spec => {
+    const body=spec.replace('{SEN}',schema.subjectEn).replace('{SZH}',schema.subjectZh)
+      .replace('{EN}',en).replace('{ZH}',zh).replaceAll('{V}',schema.value)
+    const tail=op==='replace' && spec.includes('{SEN}') ? '(?:'+schema.qualifier+')?' : ''
+    return [slot,op,new RegExp('^(?:'+body+tail+')$','iu')]
+  })))
 function referenceEdit(text) {
   for (const [slot,op,rx] of refPatterns) {
-    const value = rx.exec(text)?.[1]
-    if (value && value.length >= 2 && value.length <= 24 && !rejectId.test(value)) return {slot,op,value}
+    const m=rx.exec(text)
+    if (!m) continue
+    const values=op==='replace'?m.slice(1,3):[m[1]]
+    if (values.every(v => v.length >= 2 && v.length <= 24 && !rejectId.test(v)))
+      return {slot,op,value:values.at(-1),before:op==='replace'?m[1]:null, qualifier:m[3]}
   }
   return null
+}
+function targetMatches(qualifier,goals) {
+  if (!qualifier || /^(?:this task|the current task)$/iu.test(qualifier)) return true
+  const item=qualifier.replace(/^(?:the|this) /iu,'').toLowerCase()
+  return goals.some(goal => (' '+goal.toLowerCase().replace(/[^a-z-]+/gu,' ').trim()+' ').includes(' '+item+' '))
 }
 // Local, deliberately conservative grammar. Facts describe what the owner said;
 // they never confer an execution permission. Keep conditions and order verbatim.
@@ -66,7 +87,8 @@ function classify(text) {
 // Do not split on decimals, commas, semicolons or a line break inside a
 // conditional. Unsupported continuations remain a single candidate, not a ban.
 export function naturalRows(text) {
-  if (!text || text.length > 8192 || reportedText(text) || plannedScope(text)) return []
+  text=currentPrefix(text)
+  if (!text || text.length > 8192 || reportedText(text)) return []
   if (foldedCondition(text)) {
     const parsed = classify(text)
     return [{ line:0, clause:0, text, ...(parsed ? { ...parsed, status:'candidate' } : {}) }]
@@ -123,26 +145,29 @@ export function beforeReference(text) {
 
 // Only match a replacement when the owner names the active value. An unmatched
 // change is evidence of a possible conflict, never permission to erase a decision.
-export function addNatural(facts, row, seq, session) {
+export function addNatural(facts, row, seq, session, legacyGoal) {
   if (!row.kind) return
   const id = 'n'+seq+'-'+(row.line+1)+'-'+(row.clause+1)
   const source = { id:'m'+seq, session, seq, line:row.line+1, clause:row.clause+1 }
   const fact = { id, seq, kind:row.kind, text:row.text, status:row.status, source }
   if (row.reference && fact.status === 'stated') {
-    const {slot,op,value} = row.reference, key = 'ref:'+slot
+    const {slot,op,value,before,qualifier} = row.reference, key = 'ref:'+slot
     const old = facts.findLast(f => f.key === key && f.status === 'stated')
-    if (old?.value === value) return
+    const goals = facts.filter(f=>f.kind==='goal' && f.status==='stated').map(f=>f.text)
+    if (legacyGoal) goals.push(legacyGoal.text)
     fact.key = key
-    if (old && op !== 'update') fact.status = 'candidate'
+    if (op === 'tentative' || op === 'replace' && (!old || old.value!==before || !targetMatches(qualifier,goals))
+        || op === 'set' && old && old.value!==value) fact.status='candidate'
     else {
+      if (op === 'update' || op === 'replace') for (let i=facts.length-1; i>=0; i--)
+        if (facts[i].key === key && facts[i].status === 'candidate') facts.splice(i,1)
+      if (old?.value === value) return
       fact.value = value
       fact.version = old ? old.version+1 : 1
       if (old) {
         fact.supersedes = old.id
         facts.splice(facts.indexOf(old),1)
       }
-      if (op === 'update') for (let i=facts.length-1; i>=0; i--)
-        if (facts[i].key === key && facts[i].status === 'candidate') facts.splice(i,1)
     }
   }
   if (row.edit && fact.status === 'stated') {

@@ -152,11 +152,18 @@ def pack(state):
     remaining = limit - 512  # reserve space for notices and three stable references
     rows = sorted(reversed(list(entries(state))), key=lambda r: PRIORITY.index(r["kind"]))
     for row in rows:
-        if row.get("factKind") == "identifier" and row.get("status") != "stated":
-            missing += 1
-            continue  # tentative literal is inspectable on the card, not a recovery reference
         key = pin_key(row)[:16]
-        line = f"\n[{key}] " + json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+        material = row
+        if row.get("factKind") == "identifier":
+            # Preserve the original on guard read, not in the automatic pack:
+            # the correction can name an old value or an unrelated work item.
+            material = {"kind": row["kind"], "slot": row.get("slot"), "source": row["source"],
+                        "status": row["status"], "version": row.get("version")}
+            if row["status"] == "stated":
+                material["currentValue"] = row["value"]
+            else:
+                material["note"] = "字段未确认，仅可按编号查阅来源，不作当前值"
+        line = f"\n[{key}] " + json.dumps(material, ensure_ascii=False, separators=(",", ":"))
         size = len(line.encode())
         if size <= remaining:
             lines.append(line)

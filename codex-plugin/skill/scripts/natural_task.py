@@ -39,18 +39,35 @@ _REF_NAME = re.compile("|".join(p for names in _SCHEMA["slots"].values() for p i
 mentions_reference = _REF_NAME.search
 _DEFER = re.compile(_SCHEMA["defer"], re.I)
 _REJECT = re.compile(_SCHEMA["reject"], re.I)
-_REF_PATTERNS = [(slot, op, re.compile(p.replace("{EN}", en).replace("{ZH}", zh)
-                  .replace("{V}", _SCHEMA["value"]), re.I | re.ASCII))
-                 for slot, (en, zh) in _SCHEMA["slots"].items()
-                 for op in ("set", "update") for p in _SCHEMA[op]]
+# The operation grammar is shared byte-for-byte with the DSH package.
+def ref_pattern(p, en, zh, op):
+    pattern = p.replace("{SEN}", _SCHEMA["subjectEn"]).replace("{SZH}", _SCHEMA["subjectZh"])
+    pattern = pattern.replace("{EN}", en).replace("{ZH}", zh).replace("{V}", _SCHEMA["value"])
+    if op == "replace" and "{SEN}" in p:
+        pattern += "(?:" + _SCHEMA["qualifier"] + ")?"
+    return re.compile(pattern, re.I | re.ASCII)
+
+
+_REF_PATTERNS = [(slot, op, ref_pattern(p, en, zh, op)) for slot, (en, zh) in _SCHEMA["slots"].items()
+                 for op in ("set", "update", "replace", "tentative") for p in _SCHEMA[op]]
 
 
 def reference_edit(text):
     for slot, op, pattern in _REF_PATTERNS:
         m = pattern.fullmatch(text)
-        if m and 2 <= len(m[1]) <= 24 and not _REJECT.search(m[1]):
-            return slot, op, m[1]
+        if not m:
+            continue
+        values = m.groups()[:2 if op == "replace" else 1]
+        if all(2 <= len(v) <= 24 and not _REJECT.search(v) for v in values):
+            return slot, op, values[-1], values[0] if op == "replace" else None, (m[3] if m.lastindex == 3 else None)
     return None
+
+
+def target_matches(qualifier, goals):
+    if not qualifier or qualifier.casefold() in ("this task", "the current task"):
+        return True
+    item = re.sub(r"^(?:the|this) ", "", qualifier.casefold())
+    return any(re.search(r"\b" + re.escape(item) + r"\b", goal, re.I) for goal in goals)
 
 
 LABELS = {"identifier": "任务标识", "goal": "目标", "constraint": "候选限制", "decision": "决策", "pending": "待核验", "acceptance": "验收条件"}
@@ -108,15 +125,10 @@ def owned_scope(text):
     """
     if not text:
         return None, text, 0
-    if _NEXT.search(text) and (len(text) >= 512 and _DEFER.search(text) or any(
-            _NEXT.search(span) and _DEFER.search(span) for _, span in segments(text))):
-        # Planned/conditional scope is not current. Do not attach identifiers
-        # from such a message to either the current or a future task.
-        return None, "", 0
     if len(text) >= 512:
         first = text.splitlines()[0]
         direct = SWITCH.match(first)
-        return (direct, "", 0) if direct and not MAYBE.search(first) else (None, "", 0)
+        return (direct, "", 0) if direct and not MAYBE.search(first) and not (_NEXT.search(first) and _DEFER.search(first)) else (None, "", 0)
     latest = None
     cursor, end = 0, len(text)
     for i, span in segments(text):
@@ -130,6 +142,13 @@ def owned_scope(text):
             end = pos
             if not latest and m and not MAYBE.search(span):
                 return m, "", 0  # clear old scope, never store a mixed objective
+            break
+        if _NEXT.search(span) and _DEFER.search(span):
+            # A future scope cannot claim following facts; independent owner
+            # clauses before it still belong to their own active task.
+            end = pos
+            if not latest:
+                return None, text[:end].rstrip(), 0
             break
         if m and not MAYBE.search(span):
             latest = m, pos, i - 1
@@ -178,16 +197,25 @@ def collect(state, text, turn, source_offset=0):
         entry = dict(factKind=kind, text=sentence, source=ref, status="candidate" if uncertain else "stated", version=1)
         previous = None
         if kind == "identifier":
-            slot, op, value = reference_edit(" ".join(sentence.split()))
+            slot, op, value, before, qualifier = reference_edit(" ".join(sentence.split()))
             key = "ref:" + slot
+            entry["slot"] = key
             last = next((f for f in reversed(facts) if f.get("slot") == key and f["status"] == "stated"), None)
-            if last and last["value"] == value:
-                continue
-            if last and op != "update":
+            goals = [f["text"] for f in facts if f.get("factKind") == "goal" and f["status"] == "stated"]
+            goals += [p["text"] for p in state.get("pins", ()) if p.get("kind") == "objective"]
+            if (op == "tentative" or (op == "replace" and
+                    (not last or last["value"] != before or not target_matches(qualifier, goals)))
+                    or (op == "set" and last and last["value"] != value)):
                 entry["status"] = "candidate"
             else:
+                if op in ("update", "replace"):
+                    for other in facts:
+                        if other.get("slot") == key and other["status"] == "candidate":
+                            other["status"] = "superseded"
+                if last and last["value"] == value:
+                    continue  # confirmed previous value: clear ambiguity, don't invent a semantic revision
                 previous = last
-                entry.update(slot=key, value=value, version=1 if not last else last["version"] + 1)
+                entry.update(value=value, version=1 if not last else last["version"] + 1)
                 if last:
                     entry["supersedes"] = last["source"]
         if fmt and not uncertain:
@@ -219,12 +247,6 @@ def collect(state, text, turn, source_offset=0):
                 continue
         if previous:
             previous["status"] = "superseded"
-        if kind == "identifier" and op == "update" and entry["status"] == "stated":
-            for row in facts:
-                if row.get("factKind") == "identifier" and row["status"] == "candidate":
-                    pending = reference_edit(" ".join(row["text"].split()))
-                    if pending and pending[0] == slot:
-                        row["status"] = "superseded"
         facts.append(entry)
 
 

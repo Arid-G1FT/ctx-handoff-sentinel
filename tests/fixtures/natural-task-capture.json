@@ -1392,6 +1392,324 @@
       "absent": [
         "Clay-47"
       ]
+    },
+    {
+      "name": "owned-object-not-deferred",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "Please prepare a roster. Use the batch marker Elm-4."
+        },
+        {
+          "id": "i1",
+          "text": "Next task: Prepare tomorrow's agenda now. Use the batch marker Mint-5."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Mint-5",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Mint-5"
+      ],
+      "absent": [
+        "Elm-4"
+      ]
+    },
+    {
+      "name": "future-suffix-preserves-owned-ban",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "Please prepare a roster. Use the batch marker Elm-4."
+        },
+        {
+          "id": "i1",
+          "text": "Never rename the cover. Next task: Prepare an agenda later. Use the batch marker Mint-5."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Elm-4"
+      ],
+      "absent": [
+        "Mint-5"
+      ]
+    },
+    {
+      "name": "working-ref-grounded-replacement",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "New task: Prepare the roster."
+        },
+        {
+          "id": "i1",
+          "text": "Our working batch ID is Delft-7."
+        },
+        {
+          "id": "i2",
+          "text": "Replace the batch ID Delft-7 with Moss-8 for the roster."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Replace the batch ID Delft-7 with Moss-8 for the roster",
+          "status": "stated",
+          "version": 2
+        }
+      ],
+      "present": [
+        "Moss-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "zh-sourced-same-slot-replacement",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "新任务：整理排期。"
+        },
+        {
+          "id": "i1",
+          "text": "本次核对的批次号是 Lin-27。"
+        },
+        {
+          "id": "i2",
+          "text": "更正：将批次号从Lin-27改为He-33。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "更正：将批次号从Lin-27改为He-33",
+          "status": "stated",
+          "version": 2
+        }
+      ],
+      "present": [
+        "He-33"
+      ],
+      "absent": []
+    },
+    {
+      "name": "old-value-not-active",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "Please prepare a roster. Use the batch marker Elm-4."
+        },
+        {
+          "id": "i1",
+          "text": "Replace the batch ID Mist-8 with Dark-4 for the roster."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Elm-4",
+          "status": "stated",
+          "version": 1
+        },
+        {
+          "kind": "identifier",
+          "text": "Replace the batch ID Mist-8 with Dark-4 for the roster",
+          "status": "candidate"
+        }
+      ],
+      "present": [
+        "Elm-4"
+      ],
+      "absent": []
+    },
+    {
+      "name": "replace-requires-current-item",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "Please prepare a roster. Use the batch marker Elm-4."
+        },
+        {
+          "id": "i1",
+          "text": "Replace the batch ID Elm-4 with Park-8 for the menu."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Replace the batch ID Elm-4 with Park-8 for the menu",
+          "status": "candidate"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Elm-4",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Elm-4"
+      ],
+      "absent": []
+    },
+    {
+      "name": "confirm-clears-unresolved-alternative",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "Please prepare a roster. Use the batch marker Elm-4."
+        },
+        {
+          "id": "i1",
+          "text": "Use the batch marker Sage-8."
+        },
+        {
+          "id": "i2",
+          "text": "Set the batch marker to Elm-4."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Elm-4",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Elm-4"
+      ],
+      "absent": [
+        "Sage-8"
+      ]
+    },
+    {
+      "name": "zh-object-time-is-not-defer",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "新任务：整理地图。内部批次号是 Mei-7。"
+        },
+        {
+          "id": "i1",
+          "text": "下一项任务：整理明天的排班。批次号是 Dao-3。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "批次号是 Dao-3",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Dao-3"
+      ],
+      "absent": [
+        "Mei-7"
+      ]
+    },
+    {
+      "name": "independent-future-replacement-reference",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "Please prepare a roster. Use the batch marker Elm-4."
+        },
+        {
+          "id": "i1",
+          "text": "For reference: Replace the batch ID Elm-4 with Away-8 for the roster."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Elm-4",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Elm-4"
+      ],
+      "absent": [
+        "Away-8"
+      ]
+    },
+    {
+      "name": "tentative-wording-keeps-cited-candidate",
+      "messages": [
+        {
+          "id": "s1",
+          "text": "Please prepare the town map. Use the batch marker Firm-4."
+        },
+        {
+          "id": "s2",
+          "text": "The current batch ID should read Pale-7."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "The current batch ID should read Pale-7",
+          "status": "candidate"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Firm-4",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Firm-4"
+      ],
+      "absent": []
+    },
+    {
+      "name": "old-must-match-case-exactly",
+      "messages": [
+        {
+          "id": "s1",
+          "text": "New task: Prepare a booth. The task ID is Oak-6."
+        },
+        {
+          "id": "s2",
+          "text": "Change the task ID from OAK-6 to Ace-7."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Change the task ID from OAK-6 to Ace-7",
+          "status": "candidate"
+        },
+        {
+          "kind": "identifier",
+          "text": "The task ID is Oak-6",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Oak-6"
+      ],
+      "absent": []
     }
   ]
 }

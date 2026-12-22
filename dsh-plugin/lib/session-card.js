@@ -1,5 +1,5 @@
 import { resumesTask, textOfContent } from './core.js'
-import { naturalRows, addNatural, reportedText, foldedCondition, uncertain, beforeReference, plannedScope, mentionsReference } from './natural-facts.js'
+import { naturalRows, addNatural, reportedText, foldedCondition, uncertain, beforeReference, currentPrefix, mentionsReference } from './natural-facts.js'
 
 export const success = (text) => ({ kind: 'success', text })
 export const failure = (text) => ({ kind: 'error', text })
@@ -60,7 +60,8 @@ export function taskBoundary(text) {
 // Purpose-limited task boundary: the handoff auditor still uses taskBoundary.
 export function captureTaskBoundary(text, existing = false) {
   if (containsCredential(text) || text.length > 8192) return { kind:'unknown' }
-  if (plannedScope(text)) return { kind:'same' }
+  text = currentPrefix(text)
+  if (!text) return {kind:'same'}
   text = beforeReference(text) || text
   if (reportedText(text)) {
     // An explicitly quoted example is not a new instruction. Other mixed
@@ -96,14 +97,16 @@ export function readSessionCard(session, pins, scope) {
   for (const event of ownEvents(session)) {
     if (event.seq < first) continue
     const original = userText(event)
-    if (!original || containsCredential(original) || plannedScope(original)) continue
-    const text = beforeReference(original) || original
+    if (!original || containsCredential(original)) continue
+    const prefix = currentPrefix(original)
+    if (!prefix) continue
+    const text = beforeReference(prefix) || prefix
     if (reportedText(text)) continue
     if (!Array.isArray(event.data.content) || !event.data.content.every(b => b?.type === 'text' && typeof b.text === 'string')) continue
     if (scope) {
       for (const row of naturalRows(text)) {
         if (event.seq === first && (row.line < firstLine || row.line === firstLine && row.clause < firstClause)) continue
-        addNatural(facts, row, event.seq, session.id)
+        addNatural(facts, row, event.seq, session.id, goal)
       }
     }
     if (foldedCondition(text)) continue

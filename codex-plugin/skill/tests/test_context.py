@@ -131,13 +131,15 @@ class ContextTests(unittest.TestCase):
     def test_scoped_reference_is_returned_after_report_not_verified(self):
         self.ask("New task: Prepare a paper index. Use the batch marker Folio-7.", turn_id="owner1")
         self.ask("Next task: Prepare a sample list. Use the batch marker ReEd-6.", turn_id="owner2")
-        self.ask("The batch marker is Blue-2.", turn_id="owner3")  # conflicting declaration
+        self.ask("Replace the batch ID ReEd-6 with PaNm-3 for the sample list.", turn_id="owner3")
+        self.ask("The batch marker is Blue-2.", turn_id="owner4")  # conflicting declaration
         self.assertNotIn("ReEd-6", self.event("SessionStart", source="compact"))
         sessions.save_assessment("one", self.root, {}, {"level": "yellow", "reportDigest": "r2"}, state_dir=self.store)
         recovery = self.event("PostToolUse", tool_name="noop", tool_use_id="receipt")
-        self.assertIn("ReEd-6", recovery)
-        self.assertIn("owner2#2", recovery)
-        for absent in ("Folio-7", "Blue-2"):
+        self.assertIn("PaNm-3", recovery)
+        self.assertIn("owner3#1", recovery)
+        self.assertIn("owner4#1", recovery)  # unresolved source pointer, never its value
+        for absent in ("Folio-7", "ReEd-6", "Blue-2"):
             self.assertNotIn(absent, recovery)
         self.assertNotIn("ReEd-6", str(self.state()["lastAssessment"]))
         self.assertNotIn("ReEd-6", self.event("PostToolUse", tool_name="noop", tool_use_id="duplicate"))
