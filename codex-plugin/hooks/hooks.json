@@ -61,6 +61,19 @@
           }
         ]
       }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(apply_patch|Write|Edit|write_file|edit_file)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"${PLUGIN_ROOT}/skill/scripts/codex_hook.py\"",
+            "commandWindows": "python -B -c \"import os,runpy,sys; from pathlib import Path; p=Path(os.environ['PLUGIN_ROOT'])/'skill'/'scripts'/'codex_hook.py'; sys.path.insert(0,str(p.parent)); runpy.run_path(str(p),run_name='__main__')\"",
+            "timeout": 20
+          }
+        ]
+      }
     ]
   }
 }

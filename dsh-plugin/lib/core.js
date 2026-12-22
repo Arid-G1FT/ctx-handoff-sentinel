@@ -411,7 +411,7 @@ export function applyGuardEvent(state, event) {
               ? state.lastCompaction?.seq ?? null : null,
             answerSeq: null,
             answerAt: null,
-            answerText: '',
+            answerText: '', answerTruncated: false,
           },
         }, time)
       }
@@ -427,13 +427,17 @@ export function applyGuardEvent(state, event) {
       const message = isObject(data.message) ? data.message : {}
       const text = textOfContent(message.content)
       if (text.trim().length === 0) return state
-      const answerText = `${state.probe.answerText}\n${text}`.slice(-MAX_ANSWER_TEXT)
-      return touch(state, { probe: { ...state.probe, answerText } }, time)
+      const joined = `${state.probe.answerText}\n${text}`
+      const answerText = joined.slice(-MAX_ANSWER_TEXT)
+      return touch(state, { probe: { ...state.probe, answerText,
+        answerTruncated: state.probe.answerTruncated === true || joined.length > MAX_ANSWER_TEXT } }, time)
     }
 
     case 'turn/end': {
       if (state.probe.status !== 'queued') return state
-      const report = parseReport(state.probe.answerText, time, numberOr(event.seq, 0), state.lastCompaction?.seq ?? null)
+      const parse = state.probe.requestedBy === 'manual' ? parseReport : parseCompleteReport
+      const report = state.probe.answerTruncated || data.error ? null :
+        parse(state.probe.answerText, time, numberOr(event.seq, 0), state.lastCompaction?.seq ?? null)
       const probe = {
         ...state.probe,
         status: 'answered',
@@ -662,6 +666,28 @@ function mergeFileRecord(files, write, time) {
  * Accepted forms: a `DSH_GUARD_JSON:` line, a ```json fenced block, or an
  * object carrying a `verdict` plus at least one report field.
  */
+// Live automatic model answers, not backward-compatible archived notices.
+// Do not extract a green example from prose or an earlier JSON object when the
+// actual final answer is absent/truncated. The complete envelope must parse.
+export function parseCompleteReport(text, at, seq, compactionSeq) {
+  if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > 65536) return null
+  const marker = 'DSH_GUARD_JSON:'
+  const parts = text.trim().split(marker)
+  if (parts.length > 2) return null
+  let raw = parts.at(-1).trim()
+  if (raw.startsWith('```')) {
+    const fenced = /^```(?:json)?\s*([\s\S]+?)\s*```$/iu.exec(raw)
+    if (!fenced) return null
+    raw = fenced[1]
+  }
+  try {
+    const value = JSON.parse(raw)
+    if (typeof value?.nextStep !== 'string' || !value.nextStep.trim() || !Array.isArray(value.verify) ||
+        !value.verify.some(row => typeof row === 'string' && row.trim())) return null
+    return normalizeReport(value, at, seq, compactionSeq)
+  } catch { return null }
+}
+
 export function parseReport(text, at, seq, forCompactionSeq) {
   if (typeof text !== 'string' || text.length === 0) return null
   const candidates = []

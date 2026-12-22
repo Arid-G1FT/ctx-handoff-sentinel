@@ -14,7 +14,7 @@ except ImportError:
 
 VERSION = "0.2.0"
 PLUGIN_ID = "ctx-guard@context-sentinel-local"
-HOOKS = ("session_start", "post_tool_use", "post_model_request", "user_prompt_submit", "session_end")
+HOOKS = ("session_start", "pre_tool_use", "post_tool_use", "post_model_request", "user_prompt_submit", "session_end")
 
 
 def _installed_version(home):

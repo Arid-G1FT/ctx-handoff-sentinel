@@ -14,6 +14,7 @@ import runtime_status
 import shell_writes
 import recovery
 import delivery
+import behavior_check
 import context_card
 
 
@@ -210,6 +211,27 @@ def handle(payload, state_dir=None):
     source = payload.get("source", "late") if event == "SessionStart" else "late"
 
     def request_check(state):
+        # Structural triggers can recur without any new task input or file evidence.
+        # Cap automatic model requests for that same observed baseline. A manual check stays available.
+        if state.get("pending") == "context compacted" and context_card.same_scope(state, tool_cwd):
+            rows = list(context_card.entries(state))
+            if rows:
+                key = behavior_check.signature([state.get("cardBranch"), rows, state.get("fileRevision", 0)])
+                if state.get("behaviorProbeKey") == key:
+                    state["behaviorSkipped"] = min(65535, state.get("behaviorSkipped", 0) + 1)
+                    if state.get("behaviorProbeEpoch") == state["epoch"]:
+                        # Never leak the card into a pending first measurement.
+                        # Suppress reminders, not the outstanding report or unrelated work.
+                        state["behaviorPendingSilenced"] = state["epoch"]
+                        return {}
+                    state["pending"] = None
+                    state.pop("restoreAfterReport", None)
+                    state["behaviorProbeFallback"] = state["epoch"]
+                    return context(event, "[ctx-guard] Unchanged scope; no additional automatic model check. "
+                                   "Recall and use are unverified. Current references only:\n" + context_card.pack(state))
+                state["behaviorSkipped"] = 0
+                state["behaviorProbeKey"] = key
+                state["behaviorProbeEpoch"] = state["epoch"]
         state["recallPromptCount"] = state.get("recallPromptCount", 0) + 1
         state["lastRecallPromptSeq"] = state.get("promptSeq", 0)
         return context(event, prompt(session_id, state["pending"], state["root"], state["epoch"], state_dir))
@@ -232,6 +254,7 @@ def handle(payload, state_dir=None):
                 state["complete"] = (not state["shared"] and bool(state["head"])
                                      and state.pop("promptBaselineComplete", False))
             if source == "compact":
+                state.pop("behaviorProbeFallback", None)
                 state.pop("restoreAfterReport", None)
                 seq = state.get("promptSeq", 0)
                 checked = (state.get("lastAssessment") or {}).get("promptSeq") == seq
@@ -274,7 +297,12 @@ def handle(payload, state_dir=None):
                     state.pop("restoreAfterReport", None)
                     text += "\n[ctx-guard] 同一会话恢复参考，未经人工抽验\n" + context_card.pack(state)
                 return context(event, text)
+        elif event == "PreToolUse":
+            if not state.get("closed") and context_card.same_scope(state, tool_cwd):
+                return behavior_check.check(state, context_card.entries(state), payload, True)
         elif event == "PostToolUse":
+            if not agent and payload.get("tool_name") in behavior_check.SIGNALS and not state.get("closed") and context_card.same_scope(state, tool_cwd):
+                behavior_check.check(state, context_card.entries(state), payload, False)
             tool_id = payload.get("tool_use_id")
             if agent and tool_id:
                 tool_id = f"{agent}:{tool_id}"
@@ -309,6 +337,7 @@ def handle(payload, state_dir=None):
                         and state.get("restoreAfterReport") == state["epoch"]
                         and context_card.same_scope(state, tool_cwd)):
                     state.pop("restoreAfterReport")
+                    state["behaviorReturned"] = state["epoch"]
                     return context(event, "[ctx-guard] 首报后补回的任务参考，未经人工抽验。不得回填首报。\n"
                                    + context_card.pack(state))
         elif event == "PostModelRequest":
@@ -335,7 +364,8 @@ def handle(payload, state_dir=None):
                 state["pending"] = "user requested a manual check"
                 state["recallPromptCount"] = 0
                 return request_check(state)
-            if state["pending"] and state.get("recallPromptCount", 1) < 2:
+            if (state["pending"] and state.get("recallPromptCount", 1) < 2 and not (
+                    state["pending"] == "context compacted" and state.get("behaviorPendingSilenced") == state["epoch"])):
                 # Legacy pending checks already had an initial notification.
                 state.setdefault("recallPromptCount", 1)
                 return request_check(state)
@@ -349,7 +379,7 @@ def handle(payload, state_dir=None):
             root = state["root"]
         except sessions.SessionNotInitialized:
             state = None
-            if agent or read:
+            if agent or read or event == "PreToolUse":
                 return {}
             if event == "UserPromptSubmit" and command is None and not query:
                 if not request:
@@ -374,7 +404,10 @@ def handle(payload, state_dir=None):
                 return context(event, "先完成首报，再查看当前任务材料。")
             if not state or not context_card.same_scope(state, tool_cwd):
                 return context(event, "任务或分支范围未确认。请在原范围核对，切换任务用 新任务：目标。")
-            return context(event, context_card.show(state, query[1]))
+            answer = context_card.show(state, query[1])
+            if query[1] == "panel" and state.get("epoch", 0) > 0:
+                answer += behavior_check.status(state, context_card.entries(state))
+            return context(event, answer)
         if command in ("status", "状态", "show"):
             summary = (sessions.display_status(state, detailed=command == "show", state_dir=state_dir, live=True)
                        if state else sessions.unavailable_status("本会话尚未初始化", live=True))
