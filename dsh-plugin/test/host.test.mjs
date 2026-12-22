@@ -521,6 +521,8 @@ test('handoff whole draft: two false positive votes cannot discard authority, co
     [draft.replace(tighter, '「\n\n' + tighter + '\n\n」')],
     [wholeDraft.replace('颜色编号。', '颜色编号！')],
     [wholeDraft.replace('只核对', '**只**核对')],
+    [wholeDraft.replace('只核对', ' **只** 核对')],
+    [draft.replace('核对剩余样品并检查重复。', '请等我点头再整理清单。'), sequence + '\n请等我点头再整理清单。'],
     [wholeDraft.replace(scopeSummary, '本次只核对编号。')],
     [draft.replace('无。', '暂时不要整理清单。')],
     ...['等我确认再整理清单。', '暂缓整理清单。', '清单待审核。', '本轮先暂停第二步。'].map(line =>
@@ -536,6 +538,22 @@ test('handoff whole draft: two false positive votes cannot discard authority, co
     // An unverified pin can also stop the host before any review call.
     if (!pin) assert.equal(llm.calls.length, 1)
     for (const call of llm.calls) assert.equal(JSON.parse(call.messages[0].content[0].text).pairs, undefined)
+  }
+})
+
+test('handoff whole draft: keep the host write confirmation and pinned list intact', async t => {
+  const receipt = '写入依据：用户确认写交接单。'
+  const body = wholeDraft.replace('禁止发布 DEMO\n\n', '').replace('无。', '- 禁止发布 DEMO')
+    .replace(scopeSummary, scopeSummary + '\n\n' + receipt)
+  const r = await handoffCheck(t, body, { users: [sequence], llm: reviewer(selectEvery, selectEvery, okReview) })
+  assert.equal(r.content, body.replace(scopeSummary, scopeSummary.replace('只', '')).replace(reverse, sequence))
+  assert.equal(r.status, 'repaired')
+  assert.equal(r.edits.length, 1)
+  for (const condition of ['写入依据：用户确认写交接单。待确认后整理。', '写入依据：用户确认整理清单。']) {
+    const other = await handoffCheck(t, body.replace(receipt, condition),
+      { users: [sequence], llm: reviewer(selectEvery, selectEvery, okReview) })
+    assert.equal(other.edits.length, 0)
+    assert.equal(other.status, 'pending')
   }
 })
 

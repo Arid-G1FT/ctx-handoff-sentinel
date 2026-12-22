@@ -213,13 +213,12 @@ function reversed([first, second], target) {
 
 function scopeLines(source, lines, prose) {
   const scopes = new Map()
-  const tasks = source.map(value => {
-    const actions = ordered.exec(value)?.slice(1)
-    if (!actions || actions[0] === actions[1] || protectedText.test(value) || protectedContext.test(value)) return
-    if (actions.every(action => step.test(action) &&
-        !/[未待经须禁限]|本地|隐私|敏感|内部|外部|公开|先|再|然后|上传|删除|发送|发布|合并|执行/u.test(action))) return actions
-  })
-  if (!tasks.some(Boolean)) return scopes
+  // A second line can qualify either action, even another imperative.
+  if (source.length !== 1) return scopes
+  const actions = ordered.exec(source[0])?.slice(1)
+  if (!actions || actions[0] === actions[1] || protectedText.test(source[0]) || protectedContext.test(source[0]) ||
+      actions.some(action => !step.test(action) ||
+        /[未待经须禁限等]|本地|隐私|敏感|内部|外部|公开|先|再|然后|上传|删除|发送|发布|合并|执行/u.test(action))) return scopes
   for (const [index, line] of lines.entries()) {
     if (![1, 2, 4, 8].includes(prose.get(index))) continue
     const prefix = listItem.exec(line)?.[0] ?? ''
@@ -227,10 +226,9 @@ function scopeLines(source, lines, prose) {
     if (!match) continue
     const [, intro, action] = match
     const plain = action.replace(/(?:颜色|规格|尺寸|型号|批次|版本)(?=\p{Script=Han}{2,4}$)/u, '')
-    const rows = tasks.flatMap((steps, i) => steps?.some(s => s === action || s === plain) ? [i] : [])
-    if (rows.length !== 1 || source.some((s, i) => i !== rows[0] && s.includes(plain))) continue
+    if (!actions.some(s => s === action || s === plain)) continue
     if ((lines[index - 1]?.trim() && !/^## \d+[.、]/u.test(lines[index - 1])) || lines[index + 1]?.trim()) continue
-    scopes.set(index, { row: rows[0], steps: tasks[rows[0]], value: prefix + intro + action + '。' })
+    scopes.set(index, { row: 0, steps: actions, value: prefix + intro + action + '。' })
   }
   return scopes
 }
@@ -239,15 +237,15 @@ function scopeLines(source, lines, prose) {
 // text, or a special condition). Do not fall back to editing the order alone.
 function scopeConflict(source, lines, scopes, prose, safeBan) {
   const barred = /[「」『』“”"'‘’]|无权|权限|审批|获批|批准|核准|允许|准许|可见|同意|许可|授权|签字|放行|[禁勿]|须经|必须|需获|须获|须得|不得|不可|不许|不准|不能|不要|无需|暂不|前提|除非|例外|需经|仅限|仅可|只可|只能|仅能|只限|仅当|才可|方可|条件|等待|暂缓|暂停|确认|待审/u
-  if (source.some(s => barred.test(s) || protectedText.test(s) || protectedContext.test(s) ||
-      (!ordered.test(s) && !s.startsWith('请')))) return true
+  if (!scopes.size || barred.test(source[0])) return true
   return lines.some((line, i) => {
     if (scopes.has(i)) return false
     const text = line.replace(/^## 1[.、] *任务来源与授权边界/u, '')
     // Other simple prohibitions are independently checked before and
     // after editing. Their closed action vocabulary excludes step.
-    if (safeBan(text)) return false
-    if (barred.test(text) || /(?:本次|本轮|当前任务)(只|仅)/u.test(text)) return true
+    if (safeBan(text.replace(/^[-+*] +/u, ''))) return false
+    if (prose.get(i) === 1 && /^写入依据:用户确认写(?:入)?(?:本次)?交接单。$/u.test(text)) return false
+    if (barred.test(text) || /(?:本次|本轮|当前任务)(只|仅)/u.test(text.replace(/\s/gu, ''))) return true
     if (prose.get(i) !== 9) return false
     // Only passive record-keeping notes may coexist with a scope change.
     // A second directive, condition or uncertain attribution needs review.
@@ -277,8 +275,11 @@ export function alignments(users, draft, prose, { compact, clearSource, safeBan 
   const normalized = context.split('\n')
   const disputed = scopes.size || source.some(s => {
     const actions = ordered.exec(s)?.slice(1)
-    return actions && normalized.some(line => /(?:本次|本轮|当前任务)(只|仅)/u.test(line) &&
-      actions.some(action => line.includes(action.slice(0, 2))))
+    return actions && normalized.some(line => {
+      const condensed = line.replace(/\s/gu, '')
+      return /(?:本次|本轮|当前任务)(只|仅)/u.test(condensed) &&
+        actions.some(action => condensed.includes(action.slice(0, 2)))
+    })
   })
   if (disputed && scopeConflict(source, normalized, scopes, prose, safeBan)) return { blocked: true }
   // Locate the sequence separately. A summary cannot compete with the
@@ -306,7 +307,6 @@ export function alignments(users, draft, prose, { compact, clearSource, safeBan 
     pairs[id] = { source: 'u1', row: row + (text === owner ? 1 : 2), line: 'd' + (i + 1) }
     edits.set(id, { index: i, value: prefix + value })
   }
-  const grouped = new Set()
   for (const [index, scope] of scopes) {
     const target = [...targets].find(([, row]) => row === scope.row)?.[0]
     const value = source[scope.row]
@@ -317,10 +317,8 @@ export function alignments(users, draft, prose, { compact, clearSource, safeBan 
     const id = 'p' + (edits.size + 1)
     pairs[id] = { source: 'u1', row, line: 'd' + (index + 1), operation: 'dropExclusive' }
     edits.set(id, { index, value: scope.value })
-    grouped.add(row)
   }
-  // Partial votes on one instruction must not leave its summary or
-  // another confirmed contradiction behind. Unrelated rows stay optional.
-  const required = Object.keys(pairs).filter(id => grouped.has(pairs[id].row))
+  // Ordinary multi-row edits remain selective, a single linked group is atomic.
+  const required = scopes.size ? Object.keys(pairs) : []
   return edits.size && edits.size <= 8 ? { pairs, edits, required } : undefined
 }
