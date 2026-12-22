@@ -43,13 +43,20 @@ _REJECT = re.compile(_SCHEMA["reject"], re.I)
 def ref_pattern(p, en, zh, op):
     pattern = p.replace("{SEN}", _SCHEMA["subjectEn"]).replace("{SZH}", _SCHEMA["subjectZh"])
     pattern = pattern.replace("{EN}", en).replace("{ZH}", zh).replace("{V}", _SCHEMA["value"])
-    if op == "replace" and "{SEN}" in p:
+    if op in ("replace", "instead") and "{SEN}" in p:
         pattern += "(?:" + _SCHEMA["qualifier"] + ")?"
     return re.compile(pattern, re.I | re.ASCII)
 
 
 _REF_PATTERNS = [(slot, op, ref_pattern(p, en, zh, op)) for slot, (en, zh) in _SCHEMA["slots"].items()
-                 for op in ("set", "update", "replace", "tentative") for p in _SCHEMA[op]]
+                 for op in ("set", "update", "replace", "instead", "tentative") for p in _SCHEMA[op]]
+
+
+_REV_HEADS = [(slot, ref_pattern(p, en, zh, "heading")) for slot, (en, zh) in _SCHEMA["slots"].items()
+              for p in _SCHEMA["revisionHead"]]
+_REF_CONTEXT = re.compile(_SCHEMA["referenceContext"], re.I)
+_PLACEHOLDER = re.compile(_SCHEMA["unresolved"], re.I)
+_EXCLUDED = re.compile(_SCHEMA["excluded"], re.I)
 
 
 def reference_edit(text):
@@ -57,17 +64,36 @@ def reference_edit(text):
         m = pattern.fullmatch(text)
         if not m:
             continue
-        values = m.groups()[:2 if op == "replace" else 1]
-        if all(2 <= len(v) <= 24 and not _REJECT.search(v) for v in values):
-            return slot, op, values[-1], values[0] if op == "replace" else None, (m[3] if m.lastindex == 3 else None)
+        replacement = op in ("replace", "instead")
+        values = m.groups()[:2 if replacement else 1]
+        if all(2 <= len(v) <= 24 and not _REJECT.search(v) and not _PLACEHOLDER.fullmatch(v) for v in values):
+            value = values[0] if op == "instead" else values[-1]
+            before = values[-1] if op == "instead" else values[0] if replacement else None
+            return slot, ("replace" if replacement else op), value, before, (m[3] if m.lastindex == 3 else None)
+    # A direct request to revise a known local field can invalidate a formerly
+    # certain value without confirming another. Record ONLY a neutral source
+    # pointer; don't ingest unknown/freeform data. No effect for historical,
+    # attributed, conditional, target-qualified, or guessed change requests.
+    if not _REF_CONTEXT.search(text):
+        for slot, head in _REV_HEADS:
+            if head.match(text):
+                return slot, "unresolved", None, None, None
     return None
+
 
 
 def target_matches(qualifier, goals):
     if not qualifier or qualifier.casefold() in ("this task", "the current task"):
         return True
     item = re.sub(r"^(?:the|this) ", "", qualifier.casefold())
-    return any(re.search(r"\b" + re.escape(item) + r"\b", goal, re.I) for goal in goals)
+    needle = re.compile(r"\b" + re.escape(item) + r"\b", re.I)
+    positive = False
+    for goal in goals:
+        parts = _EXCLUDED.split(goal, maxsplit=1)
+        if len(parts) == 2 and needle.search(parts[1]):
+            return False  # a mention inside an exclusion is not an assignment
+        positive |= bool(needle.search(parts[0]))
+    return positive
 
 
 LABELS = {"identifier": "任务标识", "goal": "目标", "constraint": "候选限制", "decision": "决策", "pending": "待核验", "acceptance": "验收条件"}
@@ -200,12 +226,16 @@ def collect(state, text, turn, source_offset=0):
             slot, op, value, before, qualifier = reference_edit(" ".join(sentence.split()))
             key = "ref:" + slot
             entry["slot"] = key
-            last = next((f for f in reversed(facts) if f.get("slot") == key and f["status"] == "stated"), None)
+            last = next((f for f in reversed(facts) if f.get("slot") == key and f["status"] in ("stated", "disputed")), None)
             goals = [f["text"] for f in facts if f.get("factKind") == "goal" and f["status"] == "stated"]
             goals += [p["text"] for p in state.get("pins", ()) if p.get("kind") == "objective"]
-            if (op == "tentative" or (op == "replace" and
+            if op == "unresolved":
+                if last:
+                    last["status"] = "disputed"
+                entry.update(status="candidate", text="Current identifier revision needs verification", redacted=True)
+            elif (op == "tentative" or (op == "replace" and
                     (not last or last["value"] != before or not target_matches(qualifier, goals)))
-                    or (op == "set" and last and last["value"] != value)):
+                    or (op == "set" and last and (last["value"] != value or last["status"] != "stated"))):
                 entry["status"] = "candidate"
             else:
                 if op in ("update", "replace"):
@@ -213,6 +243,8 @@ def collect(state, text, turn, source_offset=0):
                         if other.get("slot") == key and other["status"] == "candidate":
                             other["status"] = "superseded"
                 if last and last["value"] == value:
+                    if last["status"] == "disputed":
+                        last.update(status="stated", confirmedAt=ref)
                     continue  # confirmed previous value: clear ambiguity, don't invent a semantic revision
                 previous = last
                 entry.update(value=value, version=1 if not last else last["version"] + 1)

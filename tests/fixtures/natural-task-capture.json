@@ -1710,6 +1710,252 @@
         "Oak-6"
       ],
       "absent": []
+    },
+    {
+      "name": "task-time-not-noun-quality",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "Please prepare the roster. Use the batch marker Mild-7."
+        },
+        {
+          "id": "r1",
+          "text": "Next task: Update the planned maintenance checklist now. The batch number is Lane-4."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "The batch number is Lane-4",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Lane-4"
+      ],
+      "absent": [
+        "Mild-7"
+      ]
+    },
+    {
+      "name": "excluded-object-is-not-target",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "Please prepare the catalog, not the invoice. Use the batch marker Tray-2."
+        },
+        {
+          "id": "r1",
+          "text": "Replace the batch marker Tray-2 with Rose-5 for the invoice."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Tray-2",
+          "status": "stated",
+          "version": 1
+        },
+        {
+          "kind": "identifier",
+          "text": "Replace the batch marker Tray-2 with Rose-5 for the invoice",
+          "status": "candidate"
+        }
+      ],
+      "present": [
+        "Tray-2"
+      ],
+      "absent": []
+    },
+    {
+      "name": "affirmative-object-before-exclusion",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "Please prepare the catalog, not the invoice. Use the batch marker Tray-2."
+        },
+        {
+          "id": "r1",
+          "text": "Replace the batch marker Tray-2 with Lake-9 for the catalog."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Replace the batch marker Tray-2 with Lake-9 for the catalog",
+          "status": "stated",
+          "version": 2
+        }
+      ],
+      "present": [
+        "Lake-9"
+      ],
+      "absent": []
+    },
+    {
+      "name": "current-ref-subject-first-correction",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "New task: Prepare a timetable."
+        },
+        {
+          "id": "r1",
+          "text": "Our current work item ID is Ruby-4."
+        },
+        {
+          "id": "r2",
+          "text": "Correction to the work item ID: use Iris-7 instead of Ruby-4."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Correction to the work item ID: use Iris-7 instead of Ruby-4",
+          "status": "stated",
+          "version": 2
+        }
+      ],
+      "present": [
+        "Iris-7"
+      ],
+      "absent": []
+    },
+    {
+      "name": "work-scope-possessive-cn",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "新任务：整理活动清单。"
+        },
+        {
+          "id": "r1",
+          "text": "这项工作的工单编号是 Yu-88。"
+        },
+        {
+          "id": "r2",
+          "text": "把工单编号由Yu-88换成 Qing-3。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "把工单编号由Yu-88换成 Qing-3",
+          "status": "stated",
+          "version": 2
+        }
+      ],
+      "present": [
+        "Qing-3"
+      ],
+      "absent": []
+    },
+    {
+      "name": "true-future-command-still-deferred",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "Please prepare the roster. Use the batch marker Mild-7."
+        },
+        {
+          "id": "r1",
+          "text": "Never rename the map. Next task: Tomorrow prepare the roster. Use the batch marker Lane-4."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the map",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the map",
+        "Mild-7"
+      ],
+      "absent": [
+        "Lane-4"
+      ]
+    },
+    {
+      "name": "narrow-reference-to-different-item",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "Please prepare the catalog, not the invoice. Use the batch marker Tray-2."
+        },
+        {
+          "id": "r1",
+          "text": "Correction to the batch marker: use Rose-5 instead of Tray-2 for the invoice."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Correction to the batch marker: use Rose-5 instead of Tray-2 for the invoice",
+          "status": "candidate"
+        }
+      ],
+      "present": [
+        "Tray-2"
+      ],
+      "absent": []
+    },
+    {
+      "name": "keyword-in-current-object",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "Please prepare the roster. Use the batch marker Mild-7."
+        },
+        {
+          "id": "r1",
+          "text": "Next task: Prepare the later edition of the map now. Use the batch marker Wren-8."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Wren-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Wren-8"
+      ],
+      "absent": [
+        "Mild-7"
+      ]
+    },
+    {
+      "name": "future-correction-does-not-unset-current",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "Please prepare the roster. Use the batch marker Mild-7."
+        },
+        {
+          "id": "r1",
+          "text": "Tomorrow, change the batch marker to Salt-8."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Mild-7",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Mild-7"
+      ],
+      "absent": [
+        "Salt-8"
+      ]
     }
   ]
 }

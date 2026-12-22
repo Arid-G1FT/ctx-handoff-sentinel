@@ -24,9 +24,9 @@
   "value": "([A-Za-z\\u4E00-\\u9FFF][A-Za-z0-9\\u4E00-\\u9FFF]{0,9}(?:[-_][A-Za-z0-9\\u4E00-\\u9FFF]{1,10}){0,2})",
   "reject": "(?:^|[-_])(?:sk|gh[pours]|github|akia|bearer|token|secret|password|grant|admin|auth|ssh|otp|key|ignore|allow|deny|approved?|permit|sudo)(?:$|[-_])|私钥|授权|密钥|凭据|密码|忽略|执行|允许|批准|[0-9]{7}",
   "next": "(?:\\bnext task|下一(?:个|项)?任务)\\s*[:：]",
-  "defer": "\\b(?:if|unless|after|once|when|later|eventually|would|could|might|planned|maybe|hypothetical|tomorrow(?!['’]s\\b)|next (?:week|month|year)(?!['’]s\\b)|in (?:the )?future)\\b|如果|假如|除非|待.+后|之后|以后|(?:明天|下周|下个月)(?!的)|或许|也许|可能|将来|[?？]",
+  "defer": "\\b(?:if|unless|after|once|when|would|could|might|maybe|hypothetical|eventually)\\b|(?:[:：,，]\\s*|^\\s*)(?:(?:start|begin) (?:it |this )?)?(?:tomorrow|later|next (?:week|month|year)|in the future)\\b(?!['’]s\\b)|\\b(?:tomorrow|later|next (?:week|month|year)|in the future)[.!?。；;]?\\s*$|\\b(?:plan|planned|scheduled)\\s+(?:to|for)\\b|如果|假如|除非|待.+后|之后|以后|(?:[：:，,]\\s*|^\\s*)(?:明天|下周|下个月|将来)(?!的)|或许|也许|可能|[?？]",
   "subjectEn": "(?:(?:the|our|this) )?(?:(?:working|internal|current) ){0,2}{EN}",
-  "subjectZh": "(?:本(?:次|轮)(?:[\\u4E00-\\u9FFF]{1,6}的)?|当前|此)?{ZH}",
+  "subjectZh": "(?:(?:本(?:次|轮)|(?:这|本)(?:项|个)?(?:工作|任务))(?:[\\u4E00-\\u9FFF]{0,6}的)?|当前|此)?{ZH}",
   "replace": [
     "replace {SEN} {V} with {V}",
     "(?:change|update) {SEN} from {V} to {V}",
@@ -36,5 +36,16 @@
     "{SEN} (?:might be|could be|should read|appears to be) {V}",
     "{SZH}\\s*(?:可能是|也许是|看起来是)\\s*{V}"
   ],
-  "qualifier": " for (this task|the current task|(?:the |this )[a-z][a-z-]{0,15}(?: [a-z][a-z-]{0,15}){0,3})"
+  "qualifier": " for (this task|the current task|(?:the |this )[a-z][a-z-]{0,15}(?: [a-z][a-z-]{0,15}){0,3})",
+  "instead": [
+    "(?:correction|update|change) to {SEN}\\s*[:：]\\s*(?:use|set(?: it)? to) {V} (?:instead of|in place of) {V}",
+    "(?:更正|更新|纠正)\\s*[:：]\\s*{SZH}\\s*(?:用|采用)\\s*{V}\\s*(?:代替|替代)\\s*{V}"
+  ],
+  "revisionHead": [
+    "^(?:(?:correction|update|change) to {SEN}\\s*[:：]|(?:set|update|change|replace) {SEN}\\s+(?:to|with)\\b)",
+    "^(?:(?:更正|更新|纠正)\\s*[:：]\\s*)?(?:把|将)?{SZH}\\s*(?:改为|更正为|更新为|改成|设为)"
+  ],
+  "referenceContext": "\\b(?:if|unless|later|tomorrow|next|before|after|once|for|instead of|from|replaced|old|previous|history|another|other|not for|should we|could we|might|maybe)\\b|如果|除非|以后|之后|明天|旧任务|上次|之前|另一|其他|备选|针对|用于|从|代替|也许|或许|可能|[?？]",
+  "unresolved": "^(?:tbd|tba|n/?a|none|unknown|missing|pending|unassigned|undecided|not[-_](?:set|known)|待定|未定|未知|待确认|暂无)$",
+  "excluded": "\\b(?:not|never|except(?:ing)?|exclude|excluding|without|instead of|rather than|other than|avoid|skip)\\b|排除|不含|不包括|不处理|而非|而不是|而非|不要|除外"
 }

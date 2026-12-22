@@ -1,5 +1,5 @@
 import { resumesTask, textOfContent } from './core.js'
-import { naturalRows, addNatural, reportedText, foldedCondition, uncertain, beforeReference, currentPrefix, mentionsReference } from './natural-facts.js'
+import { naturalRows, addNatural, reportedText, foldedCondition, uncertain, beforeReference, currentPrefix, mentionsReference, futureReference } from './natural-facts.js'
 
 export const success = (text) => ({ kind: 'success', text })
 export const failure = (text) => ({ kind: 'error', text })
@@ -61,7 +61,7 @@ export function taskBoundary(text) {
 export function captureTaskBoundary(text, existing = false) {
   if (containsCredential(text) || text.length > 8192) return { kind:'unknown' }
   text = currentPrefix(text)
-  if (!text) return {kind:'same'}
+  if (!text || futureReference(text)) return {kind:'same'}
   text = beforeReference(text) || text
   if (reportedText(text)) {
     // An explicitly quoted example is not a new instruction. Other mixed
@@ -99,7 +99,7 @@ export function readSessionCard(session, pins, scope) {
     const original = userText(event)
     if (!original || containsCredential(original)) continue
     const prefix = currentPrefix(original)
-    if (!prefix) continue
+    if (!prefix || futureReference(prefix)) continue
     const text = beforeReference(prefix) || prefix
     if (reportedText(text)) continue
     if (!Array.isArray(event.data.content) || !event.data.content.every(b => b?.type === 'text' && typeof b.text === 'string')) continue

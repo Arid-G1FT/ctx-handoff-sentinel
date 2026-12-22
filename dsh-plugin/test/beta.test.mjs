@@ -1074,3 +1074,33 @@ test('P2: natural facts are source-scoped, reversible and never allow an action'
   assert.match(l.describe(task,1,rows),/matching-write/)
   assert.doesNotMatch(l.describe(task,2,rows),/matching-write/)
 })
+
+test('uncertain identifier correction quarantines old value in native recovery, not human history', async t => {
+  const h=harness(await project(t),{autoProbe:false});t.after(h.close)
+  await h.user('New task: Prepare a map. Our working batch ID is Lake-72.')
+  await h.user('Correction to the batch ID: choose the one on the blue slip.')
+  const {captureTaskBoundary,readSessionCard}=await import('../lib/session-card.js')
+  const {recoveryText}=await import('../lib/session-recovery.js')
+  const first=h.session.eventAt(0), b=captureTaskBoundary(first.data.content[0].text)
+  assert.equal(b.kind,'start')
+  const scope={first:first.seq,line:b.line,clause:b.clause}
+  const read=()=>readSessionCard(h.session,[],scope)
+  const card=read()
+  assert.equal(card.facts.find(f=>f.value==='Lake-72').status,'disputed')
+  assert.ok(card.facts.some(f=>f.redacted && f.status==='candidate'))
+  const compact={id:'check',seq:h.session.seq,summary:null}
+  const snapshot={...h.session, surface:{nodes:[]}, eventAt:h.session.eventAt.bind(h.session)}
+  const pack=recoveryText(snapshot,card,compact,2048)
+  assert.ok(pack && !pack.includes('Lake-72') && !pack.includes('blue slip'))
+  assert.ok(pack.includes(card.facts.find(f=>f.redacted).id))
+  await h.user('For reference: set the batch ID to Ghost-8.')
+  assert.equal(read().facts.find(f=>f.value==='Lake-72').status,'disputed')
+  await h.user('Set the batch ID to Lake-72.')
+  assert.equal(read().facts.find(f=>f.value==='Lake-72').status,'stated')
+  assert.equal(read().facts.find(f=>f.value==='Lake-72').version,1)
+  await h.user('Set the batch ID to TBD.')
+  assert.equal(read().facts.find(f=>f.value==='Lake-72').status,'disputed')
+  await h.user('Set the batch ID to Dune-4.')
+  assert.equal(read().facts.find(f=>f.value==='Dune-4').version,2)
+  assert.ok(!read().facts.some(f=>f.text.includes('Ghost-8')))
+})

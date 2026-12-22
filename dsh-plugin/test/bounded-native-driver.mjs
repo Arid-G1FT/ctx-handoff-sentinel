@@ -83,7 +83,7 @@ export function apply(ctx) {
       {type:'text',text:'New task: Prepare a roster. Use the batch marker Elm-27.'}]})
     await a.whenIdle()
     a.followup({id:randomUUID(),role:'user',source:{kind:'user'},content:[
-      {type:'text',text:'Next task: Prepare the weekly brief. Never edit a.py. Never edit b.py. Our current batch ID is Ash-13. Replace the batch ID Ash-13 with Lark-21 for the weekly brief.'}]})
+      {type:'text',text:'Next task: Prepare the planned weekly brief now. Never edit a.py. Never edit b.py. Our current work item ID is Ash-13. Correction to the work item ID: use Lark-21 instead of Ash-13.'}]})
     await a.whenIdle()
     const s = a.session
     const panel = async () => (await ctx.commands.execute(a,'/guard panel',[],AbortSignal.timeout(5000))).result.text

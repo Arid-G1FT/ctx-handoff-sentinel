@@ -66,7 +66,7 @@ function scopeGaps(session, card, compaction) {
   const gaps = tracked.filter((item) => !active.has(item.seq) &&
     (!known || !omitted.has(item.seq) || !summaryLines.has(item.text)))
   const requirements = card.requirements.filter((item) => item.seq < compaction.seq)
-  const uncertainRefs = (card.facts ?? []).filter(f=>f.kind==='identifier' && f.status==='candidate' &&
+  const uncertainRefs = (card.facts ?? []).filter(f=>f.kind==='identifier' && ['candidate','disputed'].includes(f.status) &&
     f.seq < compaction.seq && !active.has(f.seq))
   return { gaps, requirements, known, uncertainRefs }
 }
