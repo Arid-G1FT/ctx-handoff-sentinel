@@ -65,7 +65,8 @@ export function captureTaskBoundary(text, existing = false) {
     const onlyQuotation = /^(?:(?:here is |here's )?(?:a |an )?(?:quote|quotation|example)\s*[:：]|(?:例如|举例|示例|引用)\s*[:：])/iu.test(text)
     // Pure reported examples have no power to rotate the task. An explicit
     // marker before ambiguous mixed material is still quarantined.
-    const onlyReport = /^(?:the|that) (?:document|email|example) says\b|^(?:according to|for reference)\b|^(?:文档写道|原话|转述|引述)/iu.test(text)
+    const onlyReport = /^(?:according to|for reference|for instance)\b|^(?:文档写道|文档写着|据称|原话|转述|引述)/iu.test(text) ||
+      /^(?:(?!please\b|do\b|never\b|new\b|switch\b)[a-z][\w'-]*\s+){1,5}(?:said|says|told|writes|wrote|instructed|replied)\b/iu.test(text)
     return { kind:onlyQuotation || onlyReport ? 'same' : 'unknown' }
   }
   if (containsCredential(text) || text.length > 8192) return { kind:'unknown' }

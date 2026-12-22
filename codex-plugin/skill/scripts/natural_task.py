@@ -69,7 +69,7 @@ def segments(text):
 
 
 SWITCH = re.compile(r"^(?:(?:新任务|换个任务|切换任务|new task|switch (?:the )?tasks?)\s*[:：]\s*|(?:switch (?:the )?tasks? to|切换[到为](?:新)?任务)\s*(?:[:：]\s*|\s+))(\S[^\n]*)", re.I)
-REPORTED = re.compile(r"\\b(?:said|says|told|wrote|quoted|quotation|according to|for reference|suppose)\\b|转述|引述|据称|文档写道|原话", re.I)
+REPORTED = re.compile(r"\b(?:said|says|told|writes|wrote|quoted?|quotation|instructed|replied|according to|for reference|for instance|suppose|hypothetical)\b|转述|引述|据称|文档写道|原话", re.I)
 
 
 def owned_scope(text):
