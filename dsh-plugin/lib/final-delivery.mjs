@@ -125,23 +125,25 @@ export async function finalDelivery(cards, session) {
             !Array.isArray(p.artifacts) || !p.artifacts.length || new Set(p.artifacts).size !== p.artifacts.length ||
             !p.artifacts.every(k=>originals.has(k)) || !text(item.value) ||
             receiptRows.filter(i=>i.value === item.value).length !== 1) return
+        // A receipt is produced by one named step. Other steps may require it
+        // as input but do not define what that original verified.
+        const producer=card.steps.find(s=>s.id===p.step && s.requires.includes(item.id))
+        if (!producer) { next='请标明哪一个步骤实际产出并核对这项回执。'; return }
         const bytes = await original(dir,p.file,262144,budget)
         if (bytes.hash !== p.sha256) { state='conflict'; next='回执原件已变更，请重新核对其来源。'; return }
         const r = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes.data))
-        if (!obj(r) || r.channel !== channel || r.stage !== stage[channel] || r.id !== item.value || r.source !== item.source ||
+        if (!obj(r) || r.channel !== channel || r.stage !== stage[channel] || r.step !== producer.id || r.id !== item.value || r.source !== item.source ||
             !text(r.issuer) || !Object.hasOwn(current.delivery.issuers,channel) ||
             current.delivery.issuers[channel] !== r.issuer ||
             (channel === 'acceptance' && r.issuer === current.delivery.author) ||
             !['PASS','FAIL'].includes(r.status) || !complete(r.scope,scopeKeys) ||
             !complete(r.target,targetKeys) || !Array.isArray(r.basis) || !obj(r.artifacts)) return
-        const related = card.steps.filter(s=>s.requires.includes(item.id))
-        if (!related.length) { next='把回执关联到它实际核对的步骤。'; return }
-        if (basis.some(b => ['material','result'].includes(b.kind) && related.some(s=>s.requires.includes(b.id)) && !p.artifacts.includes(b.id))) {
+        if (basis.some(b => ['material','result'].includes(b.kind) && producer.requires.includes(b.id) && !p.artifacts.includes(b.id))) {
           next='回执未包含本步骤所依赖的全部产物。'; return
         }
         const applies = b => b.kind === 'goal' || (
           ['decision','constraint','ban','permission'].includes(b.kind) &&
-          related.some(s=>s.requires.includes(b.id) || (b.kind==='ban' && (b.blocks.includes(s.id)||b.blocks.includes('*')))))
+          (producer.requires.includes(b.id) || (b.kind==='ban' && (b.blocks.includes(producer.id)||b.blocks.includes('*')))))
         const relevant = basis.filter(applies)
         if (!relevant.every(b=>match(rows.get(b.id)))) { next='回到原始目标和本步骤的有效约束核对。'; return }
         const artefacts = Object.fromEntries(p.artifacts.map(k=>[k,originals.get(k)]))
@@ -161,7 +163,7 @@ export async function finalDelivery(cards, session) {
         next = '修复未通过的检查，再取得同版回执。'
       }
       try { await chk() } catch { /* missing, unreadable, or malformed original */ }
-      proofs.set(item.id,{state,next,receiptState:receiptState ?? state})
+      proofs.set(item.id,{state,next,producerStep:text(p?.step)?p.step:null,receiptState:receiptState ?? state})
     }
     // The ordinary reconciler independently checks that the current observation
     // contains this evidence claim and source. A valid original alone is not enough.
@@ -180,7 +182,7 @@ export async function finalDelivery(cards, session) {
         put(item,state,proof.state==='PASS'?'在当前会话实际恢复的事实中核对这项回执引用。':proof.next)
       } else if (!match(r) && !problems.has(r.id)) put(item,'unverified','对照来源核实当前有效的任务事实。')
       return {id:r.id,kind:item.kind,source:r.source,context:r.status,steps:r.steps,
-        ...(r.effective?{revision:r.effective}:{}), ...(r.channel?{channel:r.channel,receiptState:proof.receiptState}:{}),
+        ...(r.effective?{revision:r.effective}:{}), ...(r.channel?{channel:r.channel,producerStep:proof.producerStep,receiptState:proof.receiptState}:{}),
         state:problems.get(r.id)?.state ?? 'PASS', ...(problems.has(r.id)?{next:problems.get(r.id).next}:{})}
     })
     const steps = checked.steps.map(s=>{
@@ -197,7 +199,7 @@ export async function finalDelivery(cards, session) {
     for (let ix=0;ix<pending.length;ix++) {
       const step=pending[ix]
       for (const claim of items) {
-        if (!claim.channel || claim.state!=='PASS' || !claim.steps.includes(step.id)) continue
+        if (!claim.channel || claim.state!=='PASS' || claim.producerStep!==step.id) continue
         claim.state='unverified'
         claim.next=need(step)
         for (const id of claim.steps) {

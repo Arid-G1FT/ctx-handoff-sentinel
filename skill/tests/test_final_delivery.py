@@ -60,10 +60,10 @@ class FinalDeliveryTests(unittest.TestCase):
         for k in CHANNELS:
             row = dict(id=k,kind="evidence",source=k+"-record",channel=k,value="check-"+k)
             self.claims[k] = row
-            self.receipts[k] = dict(id=row["value"],source=row["source"],channel=k,stage=STAGES[k],status="PASS",
+            self.receipts[k] = dict(id=row["value"],source=row["source"],channel=k,step="step-"+k,stage=STAGES[k],status="PASS",
                  issuer=self.issuers[k],scope=self.scope.copy(),target=self.target.copy(),
                  basis=[self.goal.copy(),self.rule.copy()],artifacts={"document":self.reviewed_artifact()})
-            row["proof"] = dict(file="proof-"+k+".json",artifacts=["document"])
+            row["proof"] = dict(file="proof-"+k+".json",step="step-"+k,artifacts=["document"])
             self.refresh(k)
         self.items = [self.goal,self.rule,self.art,*self.claims.values()]
         self.steps = [dict(id="step-"+k,value=k,requires=["goal","decision","document",k]) for k in CHANNELS]
@@ -87,6 +87,21 @@ class FinalDeliveryTests(unittest.TestCase):
         content = raw(self.receipts[k])
         (self.d/self.claims[k]["proof"]["file"]).write_bytes(content)
         self.claims[k]["proof"]["sha256"] = digest(content)
+
+    def shared_flow(self, name):
+        release=self.steps[4]
+        release["requires"].append("test")
+        if name in ("flow-missing","flow-restored"):
+            release["requires"].append("deployment-checklist")
+            if name=="flow-restored":
+                check=dict(id="deployment-checklist",kind="constraint",source="owner#4",value="check deployment health")
+                self.items.append(check)
+                self.observed.append({k:check[k] for k in ("id","value","source")})
+                self.receipts["release"]["basis"].append(check.copy())
+                self.refresh("release")
+        elif name=="flow-upstream-fail":
+            self.receipts["test"]["status"]="FAIL"
+            self.refresh("test")
 
     def prepare(self):
         def write(k,v):
@@ -243,6 +258,39 @@ class FinalDeliveryTests(unittest.TestCase):
         self.assertEqual(r["steps"][-1]["state"],"pending")
         self.assertIn("release",r["steps"][-1]["issues"])
         self.assertEqual(r["evidence"]["merge"],"PASS")
+
+    def test_shared_result_is_input_at_release_not_output(self):
+        self.shared_flow("flow-missing")
+        got=self.run_both()
+        self.assertEqual({k:got["evidence"][k] for k in CHANNELS},
+                         dict(commit="PASS",merge="PASS",test="PASS",acceptance="PASS",release="unverified"))
+        self.assertEqual(got["steps"][2]["state"],"ready")
+        self.assertEqual(got["steps"][4]["state"],"pending")
+        self.assertEqual(got["steps"][4]["issues"],["deployment-checklist"])
+        self.assertEqual(got["receiptEvidence"]["release"],"PASS")
+        self.assertIn("deployment-checklist",got["next"])
+        self.steps[4]["requires"].remove("deployment-checklist")
+        self.assertEqual(set(self.run_both()["evidence"].values()),{"PASS"})
+
+    def test_shared_failure_propagates_forward_only(self):
+        self.shared_flow("flow-upstream-fail")
+        got=self.run_both()
+        self.assertEqual(got["evidence"],dict(commit="PASS",merge="PASS",test="FAIL",acceptance="PASS",release="unverified"))
+        self.assertEqual(got["receiptEvidence"]["release"],"PASS")
+        self.assertEqual(got["steps"][-1]["state"],"ready")
+
+    def test_restored_release_checklist_does_not_change_test_receipt_basis(self):
+        self.shared_flow("flow-restored")
+        self.assertEqual(set(self.run_both()["evidence"].values()),{"PASS"})
+
+    def test_producer_step_is_explicit_and_pinned_by_receipt(self):
+        self.steps[4]["requires"].append("test")
+        self.claims["test"]["proof"].pop("step")
+        self.assertEqual(self.run_both()["evidence"]["test"],"unverified")
+        self.claims["test"]["proof"]["step"]="step-release"
+        self.assertEqual(self.run_both()["evidence"]["test"],"unverified")
+        self.claims["test"]["proof"]["step"]="step-test"
+        self.assertEqual(set(self.run_both()["evidence"].values()),{"PASS"})
 
     def test_non_owner_command_is_rejected(self):
         p=subprocess.run(["node",str(ROOT/"tests/compat/final-command.mjs"),str(self.cwd),str(self.cards),

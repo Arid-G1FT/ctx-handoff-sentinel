@@ -49,10 +49,12 @@ def launch(dsh):
                          .replace("ctx46-native-smoke","ctx52-final-native").replace("autoProbe: false",
                              "autoProbe: false\n    taskCardDir: "+json.dumps(str(cards))),encoding="utf8")
         cases=[]
+        flow_failures=[]
         modes=["positive", "negative", "unknown", "stale-snapshot", "scope-mismatch", "changed-artifact",
                "changed-receipt", "different-task", "commit-only", "merged-not-deployed",
                "same-bytes-same-origin", "rebound-path", "rebound-source", "renewed-origin",
-               "digest-only", "pending-deploy-checklist", "resolved-deploy-checklist"]
+               "digest-only", "pending-deploy-checklist", "resolved-deploy-checklist",
+               "flow-baseline","flow-missing","flow-restored","flow-upstream-fail"]
         for idx,name in enumerate(modes):
             f=FinalDeliveryTests("test_exact_and_stage_progress")
             sid=f"ctx52-{name}"
@@ -93,6 +95,8 @@ def launch(dsh):
                     f.observed.append({k:check[k] for k in ("id","value","source")})
                     f.receipts["release"]["basis"].append(check.copy())
                     f.refresh("release")
+            elif name.startswith("flow-"):
+                f.shared_flow(name)
             elif name=="different-task":
                 f.current["scope"]=dict(f.scope,task="other")
             elif name in ("commit-only","merged-not-deployed"):
@@ -107,7 +111,15 @@ def launch(dsh):
             expected={"negative":"FAIL","unknown":"unverified","stale-snapshot":"historical","scope-mismatch":"historical",
                       "changed-artifact":"unverified","changed-receipt":"conflict","different-task":"unverified","digest-only":"unverified",
                       "rebound-path":"conflict","rebound-source":"conflict"}.get(name,"PASS")
-            assert out["evidence"]["test"]==expected,(name,out["evidence"])
+            if name.startswith("flow-"):
+                intended=dict(commit="PASS",merge="PASS",test="FAIL" if name=="flow-upstream-fail" else "PASS",
+                              acceptance="PASS",release="unverified" if name in ("flow-missing","flow-upstream-fail") else "PASS")
+                test_state="pending" if name=="flow-upstream-fail" else "ready"
+                if (out["evidence"]!=intended or out["receiptEvidence"]["release"]!="PASS" or
+                    out["steps"][2]["state"]!=test_state or (name=="flow-missing" and out["steps"][4]["issues"]!=["deployment-checklist"])):
+                    flow_failures.append((name,out["evidence"],out["steps"][2],out["steps"][4]))
+            else:
+                assert out["evidence"]["test"]==expected,(name,out["evidence"])
             if name in ("commit-only","merged-not-deployed"):
                 assert out["evidence"]["commit"]=="PASS" and out["evidence"]["release"]=="unverified"
                 assert out["evidence"]["merge"]==("unverified" if name=="commit-only" else "PASS")
@@ -133,6 +145,8 @@ def launch(dsh):
         if run.returncode or not dest.is_file():
             raise RuntimeError((run.stdout+run.stderr)[-2600:])
         print(dest.read_text(encoding="utf8"))
+        if flow_failures:
+            raise AssertionError(("Both real host commands agree but violate directed prerequisites",flow_failures))
 
 
 if __name__=="__main__":
