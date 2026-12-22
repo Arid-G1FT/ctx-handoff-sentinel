@@ -34,6 +34,7 @@ def run(dsh):
             out.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, out)
         shutil.copyfile(source/"test/transfer-native-driver.mjs", driver/"index.js")
+        shutil.copyfile(source/"test/transfer-child.mjs",driver/"transfer-child.mjs")
         (driver/"package.json").write_text(json.dumps(dict(name="@local/ctx51-transfer-native",
              version="0.0.0",private=True,type="module",main="index.js")), encoding="utf8")
         (profile/"package.json").write_text(json.dumps({"name":"dsh-profile-headless","private":True,
@@ -50,12 +51,22 @@ def run(dsh):
         env.update(DSH_HOME=str(home), DSH_PERMISSION_MODE="read-only", CTX51_RECEIPT=str(receipt), HOME=str(tmp),
                    USERPROFILE=str(tmp), APPDATA=str(tmp/"roaming"), NO_COLOR="1")
         env.update(CTX51_CODEX_HOOK=str(market/"ctx-guard/skill/scripts/codex_hook.py"), CTX51_PYTHON=sys.executable,
-                   CTX_GUARD_TRANSFER_DIR=str(tmp/"private-exchange"), CTX_GUARD_STATE_DIR=str(tmp/"codex"))
+                   CTX_GUARD_TRANSFER_DIR=str(tmp/"private-exchange"), CTX_GUARD_SOURCE_DIR=str(tmp/"native-source"), CTX_GUARD_STATE_DIR=str(tmp/"codex"))
         out = subprocess.run([str(cli),"--profile","headless","--patch",str(patch)],env=env,cwd=task,
-                             capture_output=True,encoding="utf8",errors="replace",timeout=75)
+                             capture_output=True,encoding="utf8",errors="replace",timeout=130)
         if not receipt.is_file() or out.returncode:
             raise RuntimeError((out.stdout+out.stderr)[-2600:])
-        print(receipt.read_text(encoding="utf8"))
+        summary=json.loads(receipt.read_text(encoding="utf8"))
+        # The source process has exited. No DSH log/agent survives or is opened by the receiver.
+        payload={"cwd":str(task),"session_id":summary.pop("offlineRecipient"),"turn_id":"after-exit",
+                 "hook_event_name":"UserPromptSubmit","prompt":"guard transfer read"}
+        checked=subprocess.run([sys.executable,"-B",env["CTX51_CODEX_HOOK"]],input=json.dumps(payload),
+                               env=env,cwd=task,encoding="utf8",capture_output=True,timeout=12,check=True)
+        rejected=json.loads(json.loads(checked.stdout)["systemMessage"])
+        if rejected.get("status")!="blocked" or rejected.get("hostState")!="unknown":
+            raise RuntimeError("unreachable DSH source incorrectly accepted")
+        summary["offlineDshSource"]="unknown-blocked"
+        print(json.dumps(summary))
 
 
 if __name__ == "__main__":

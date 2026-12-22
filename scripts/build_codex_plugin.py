@@ -22,7 +22,7 @@ def build(market):
         shutil.copyfile(PLUGIN / "skill/scripts" / (name + ".py"), scripts / (name + ".py"))
     runtime = scripts / "transfer-runtime"
     runtime.mkdir()
-    for name in ("transfer-codex.mjs", "transfer.js", "transfer-evidence.js", "project-scope.js", "card-host.js", "task-card.js"):
+    for name in ("transfer-codex.mjs", "transfer.js", "transfer-witness.js", "transfer-evidence.js", "project-scope.js", "card-host.js", "task-card.js"):
         shutil.copyfile(ROOT / "dsh-plugin/lib" / name, runtime / name)
     (runtime / "package.json").write_text('{"type":"module"}', encoding="utf-8")
     catalog = {

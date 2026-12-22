@@ -23,7 +23,8 @@ import { isAbsolute, resolve } from 'node:path'
 import { reconcileTaskCard } from './lib/card-host.js'
 import { createReadLedger } from './lib/read-evidence.js'
 import { projectScope } from './lib/project-scope.js'
-import { dshRows, runTransfer, invalidateSource } from './lib/transfer.js'
+import { dshSourceWitnesses } from './lib/transfer-witness.js'
+import { dshRows, runTransfer } from './lib/transfer.js'
 import { defaultMemoryDir, executeMemory } from './lib/project-memory.js'
 import { explicitCommand, failure, lookupSession, readSessionCard, success, captureTaskBoundary, userText } from './lib/session-card.js'
 import { availableRules, probeInputs, recoveryStatus, recoveryText, latestCompaction, noticeReport, renderPanel } from './lib/session-recovery.js'
@@ -413,13 +414,15 @@ export function apply(ctx, config) {
     return {rows:dshRows(card.facts,session.id),localUnresolved:unresolved}
   }
   const acceptedTransfers = new WeakMap()
+  const senderWitnesses = dshSourceWitnesses()
+  ctx.effect(()=>()=>senderWitnesses.close())
   // Register separately: invalidation never alters P2's task/recovery flow.
   ctx.on('session/event',(session,e)=>{
     if(!isMainSession(session) || session.eventAt?.(e.seq)?.seq!==e.seq || e.seq<(session.inheritedEventCount??0) ||
        e.data?.source?.kind!=='user')return
     if((e.type==='user/message' && !resumesTask(userText(e))) ||
        (e.type==='command/run' && e.data?.name==='guard' && ['pin','unpin','reset'].includes(parseGuardCommand(e.data.args??'').verb)))
-      return invalidateSource('dsh',session.id)
+      senderWitnesses.retire(session.id)
   })
   const finishRecovery = (session, compaction) => {
     if (!options.autoProbe || compaction === null || !isMainSession(session)) return
@@ -1108,8 +1111,12 @@ export function apply(ctx, config) {
         const current = () => !invocation.signal?.aborted && task === currentTask(session) &&
           changed === task.changed && !guestTurns.has(session) && agentOf(session) === agent
         const data = {host:'dsh',session:session.id,cwd:session.header.cwd,cardDirectory:options.taskCardDir,
-          ...transferBoundaries(session,task)}
-        const reply = await runTransfer(data,command.text,current)
+          issueWitness:(origin,target)=>senderWitnesses.issue(session.id,origin,target,()=>task===currentTask(session) &&
+            changed===task.changed && isMainSession(session) && !guestTurns.has(session) && agentOf(session)===agent),...transferBoundaries(session,task)}
+        let reply = await runTransfer(data,command.text,current)
+        const revoking=/^revoke ([0-9a-f]{24})$/u.exec(command.text)
+        if(revoking && senderWitnesses.retire(session.id,revoking[1]) && reply.status!=='revoked')
+          reply={status:'revoked-at-source',exchangeCleanup:'unknown'}
         if (!current()) return failure('Scope changed; do not use this response.')
         if(command.text.startsWith('accept ') && reply.status==='accepted-reference' && !reply.alreadyAccepted){
           acceptedTransfers.set(session,{task,changed,receipt:reply.receipt})

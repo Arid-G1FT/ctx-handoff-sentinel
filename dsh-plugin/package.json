@@ -33,6 +33,7 @@
     "lib/client.js",
     "lib/card-host.js",
     "lib/transfer.js",
+    "lib/transfer-witness.js",
     "lib/transfer-evidence.js",
     "lib/task-card.js",
     "lib/natural-facts.js",

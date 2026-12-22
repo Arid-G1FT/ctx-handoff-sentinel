@@ -1,7 +1,8 @@
+import {hook as callHook,withoutNode} from './transfer-child.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,29 +16,34 @@ async function fixture(t){
   const tmp=await realpath(await mkdtemp(join(tmpdir(),'ctx51-')))
   const repo=join(tmp,'repo'), dir=join(tmp,'private-exchange')
   await mkdir(repo);execFileSync('git',['init','-q','-b','main',repo])
-  const old=process.env.CTX_GUARD_TRANSFER_DIR;process.env.CTX_GUARD_TRANSFER_DIR=dir
-  t.after(async()=>{if(old===undefined)delete process.env.CTX_GUARD_TRANSFER_DIR;else process.env.CTX_GUARD_TRANSFER_DIR=old;await rm(tmp,{recursive:true,force:true})})
+  const vars={CTX_GUARD_TRANSFER_DIR:dir,CTX_GUARD_SOURCE_DIR:join(tmp,'witness'),CTX_GUARD_STATE_DIR:join(tmp,'codex-state')}
+  const old=Object.fromEntries(Object.keys(vars).map(k=>[k,process.env[k]]));Object.assign(process.env,vars)
+  const cleanup=[]
+  t.after(async()=>{for(const cb of cleanup)cb?.(); for(const [k,v] of Object.entries(old)){if(v===undefined)delete process.env[k];else process.env[k]=v}
+    await rm(tmp,{recursive:true,force:true})})
+  const python=execFileSync(process.env.PYTHON??'python',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).trim()
+
   const run=(args,env,input)=>{const result=spawnSync(process.env.PYTHON??'python',args,{encoding:'utf8',env:{...process.env,...env},input:JSON.stringify(input),cwd:repo});assert.equal(result.status,0,result.stderr);return result.stdout}
   const market=join(tmp,'market')
   run(['-B',join(root,'scripts/build_codex_plugin.py'),'--output',market],{},'')
   const hook=join(market,'ctx-guard/skill/scripts/codex_hook.py')
   function codex(id='codex-root'){
     let turn=0
-    const event=(eventName,extra={})=>JSON.parse(run(['-B',hook],{CTX_GUARD_STATE_DIR:join(tmp,'codex-state'),CTX_GUARD_TASK_CARD_DIR:join(tmp,'cards')},{
-      session_id:id,cwd:repo,hook_event_name:eventName,...extra
-    }))
-    event('SessionStart',{source:'startup'})
-    const text=(prompt,extra={})=>event('UserPromptSubmit',{prompt,turn_id:'turn'+(++turn),...extra})
-    const command=(c,extra)=>{const out=text('guard transfer '+c,extra);const msg=out.systemMessage??out.hookSpecificOutput?.additionalContext??''
+    let noNode=false
+    const event=(eventName,extra={})=>callHook(python,hook,{session_id:id,cwd:repo,hook_event_name:eventName,...extra},
+      {...(noNode?withoutNode(process.env):process.env),CTX_GUARD_TASK_CARD_DIR:join(tmp,'cards')})
+    const start=event('SessionStart',{source:'startup'})
+    const text=async(prompt,extra={})=>{await start;return event('UserPromptSubmit',{prompt,turn_id:'turn'+(++turn),...extra})}
+    const command=async(c,extra)=>{const out=await text('guard transfer '+c,extra);const msg=out.systemMessage??out.hookSpecificOutput?.additionalContext??''
       return msg?JSON.parse(msg.slice(msg.indexOf('{'))):null}
-    return {text,command}
+    return {text,command,nodeAvailable(v){noNode=!v}}
   }
   function dsh(id='dsh-root'){
     const events=[],handlers=[],registered=new Map(),session={id,header:{id,cwd:repo,delegationDepth:0},seq:0,eventAt:i=>events[i]}
     const agent={id,session},state=initialGuardState(session.header)
     let projection
     const ctx={commands:{register:d=>registered.set(d.name,d)},agents:{get:key=>key===id?agent:null,roots:()=>[agent]},
-      logger:()=>({info(){},warn(){},error(){}}),on:(k,fn)=>handlers.push([k,fn]),effect:f=>f(),get:()=>undefined,
+      logger:()=>({info(){},warn(){},error(){}}),on:(k,fn)=>handlers.push([k,fn]),effect:f=>{cleanup.push(f())},get:()=>undefined,
       sessionProjections:{register:p=>{projection=p},stateOf:()=>state}}
     apply(ctx,{autoProbe:false,taskCardDir:join(tmp,'cards')})
     const feed=async(type,data)=>{const seq=session.seq;const row={type,data,seq,time:seq+1};events.push(row);session.seq++
@@ -105,7 +111,7 @@ test('fail closed: revised decisions, unregistered source, target session/task/b
   assert.equal((await d.command('read')).status,'blocked')
   execFileSync('git',['symbolic-ref','HEAD','refs/heads/main'],{cwd:f.repo})
   const p=join(f.dir,target+'.json');const old=JSON.parse(await readFile(p));old.schema=99;await writeFile(p,JSON.stringify(old))
-  assert.equal((await c.command('revoke '+target)).status,'blocked')
+  assert.equal((await c.command('revoke '+target)).status,'revoked-at-source')
   const ctx={host:'codex',session:'fixture',cwd:f.repo,rows:[{kind:'goal',source:'user',status:'stated',ref:null,version:1,text:objective}]}
   assert.equal((await runTransfer(ctx,'here')).status,'blocked')
 })
@@ -173,5 +179,41 @@ test('changing a source fact requires a new preview/accept for both native hosts
     const preview=await b.command('preview');assert.match(preview.rows[0].text,/HTML/)
     assert.equal((await b.command('accept '+first.receipt)).status,'blocked')
     assert.equal((await b.command('accept '+second.receipt)).rows[0].version,2)
+  }
+})
+
+test('both source authorities survive the original offline-invalidation cases, old receipt never revives',async t=>{
+  const f=await fixture(t)
+  for(const dir of ['codex-to-dsh','dsh-to-codex']){
+    const c=f.codex('c-'+dir),d=f.dsh('d-'+dir),[a,b]=dir==='codex-to-dsh'?[c,d]:[d,c]
+    await a.text(objective);await b.text(objective);await a.text('Use CSV as the output format.')
+    const target=(await b.command('here')).target
+    const select=async value=>{const found=(await a.command('list')).items.find(r=>r.kind==='decision' && r.text.includes(value));assert.ok(found,value)
+      return a.command('offer '+target+' '+found.key)}
+    const csv=await select('CSV')
+    assert.equal((await b.command('preview')).receipt,csv.receipt);await b.command('accept '+csv.receipt)
+    assert.match((await b.command('read')).rows[0].text,/CSV/)
+    if(dir==='codex-to-dsh'){
+      const location=process.env.CTX_GUARD_STATE_DIR
+      await rename(location,location+'-offline')
+      try{const result=await b.command('read');assert.equal(result.status,'blocked');assert.equal(result.hostState,'unknown')}
+      finally{await rename(location+'-offline',location)}
+      assert.equal((await b.command('read')).status,'accepted-reference')
+    }
+    const moved=f.dir+'-offline'
+    await rename(f.dir,moved);assert.equal((await b.command('read')).status,'blocked')
+    await rename(moved,f.dir);assert.equal((await b.command('read')).status,'accepted-reference','verified unchanged source')
+    if(dir==='codex-to-dsh') a.nodeAvailable(false); else await rename(f.dir,moved)
+    try{await a.text('Change the output format from CSV to HTML.')}
+    finally{if(dir==='codex-to-dsh') a.nodeAvailable(true);else await rename(moved,f.dir)}
+    assert.equal((await b.command('read')).status,'blocked')
+    assert.equal((await b.command('accept '+csv.receipt)).status,'blocked')
+    const html=await select('HTML');assert.notEqual(html.receipt,csv.receipt)
+    assert.equal((await b.command('accept '+html.receipt)).status,'blocked')
+    const preview=await b.command('preview');assert.match(preview.rows[0].text,/HTML/);await b.command('accept '+html.receipt)
+    if(dir==='codex-to-dsh') a.nodeAvailable(false); else await rename(f.dir,moved)
+    try{assert.equal((await a.command('revoke '+target)).status,'revoked-at-source')}
+    finally{if(dir==='codex-to-dsh') a.nodeAvailable(true);else await rename(moved,f.dir)}
+    assert.equal((await b.command('read')).status,'blocked')
   }
 })

@@ -4,6 +4,7 @@ import { mkdir, open, realpath, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { localAbsolute, privateDirectory, readRecord, writeResult } from './card-host.js'
+import { verifySource } from './transfer-witness.js'
 import { evidenceRows, outsideRepository } from './transfer-evidence.js'
 import { projectScope } from './project-scope.js'
 
@@ -34,19 +35,11 @@ const normalize = s => s.normalize('NFC').replace(/\s+/gu,' ').trim()
 const outputs = rows => rows.map(r=>({...r,verification:r.kind==='evidence'?'must-recheck-original-receipt':'owner-statement-not-independent-evidence'}))
 const same = (a,b) => a.kind===b.kind && normalize(a.text)===normalize(b.text) && a.version===b.version
 const sameList = (a,b) => JSON.stringify(a)===JSON.stringify(b)
-const originKey=(host,session)=>digest('source-session',host,session)
+export const originKey=(host,session)=>digest('source-session',host,session)
 const originFile=k=>'active-'+k+'.json'
 async function activeOffer(dir, record){
   const p=await readRecord(join(dir,originFile(record.offer.origin)),4096)
   return p!==null && obj(p,['schema','target','receipt']) && p.schema===1 && p.target===record.target && p.receipt===record.offer.receipt
-}
-// Called only for an owned session event. Absence of an opted-in pointer is a no-op.
-export async function invalidateSource(host,session){
-  if(!['codex','dsh'].includes(host)||typeof session!=='string'||!nativeId.test(session))return
-  try{
-    const dir=await store(false), file=join(dir,originFile(originKey(host,session)))
-    if(await readRecord(file,4096)!==null)await unlink(file)
-  }catch { /* A missing or untrusted directory never triggers repair or expanded access. */ }
 }
 const home = () => process.env.CTX_GUARD_TRANSFER_DIR ?? join(homedir(),'.ctx-guard-transfers')
 async function store(create) {
@@ -61,13 +54,13 @@ async function store(create) {
 }
 function validateRecord(v) {
   if(!obj(v,['schema','target','host','project','goal','offer','accepted','previewed','revoked']) ||
-     v.schema!==1 || !['codex','dsh'].includes(v.host) || !id.test(v.target) || !id.test(v.goal) ||
+     v.schema!==2 || !['codex','dsh'].includes(v.host) || !id.test(v.target) || !id.test(v.goal) ||
      !/^[0-9a-f]{64}$/u.test(v.project) || typeof v.revoked!=='boolean') throw Error('unsupported record')
   if(v.offer===null){if(v.accepted!==null||v.previewed!==null)throw Error('bad record');return}
   const o=v.offer
-  if(v.revoked || !obj(o,['source','origin','nonce','host','rows','receipt']) || !id.test(o.source) || !id.test(o.origin) || typeof o.nonce!=='string' || !/^[a-f0-9-]{36}$/u.test(o.nonce) || !['codex','dsh'].includes(o.host) || o.host===v.host ||
+  if(v.revoked || !obj(o,['source','origin','nonce','witness','host','rows','receipt']) || !id.test(o.source) || !id.test(o.origin) || typeof o.nonce!=='string' || !/^[a-f0-9-]{36}$/u.test(o.nonce) || !['codex','dsh'].includes(o.host) || o.host===v.host ||
      !Array.isArray(o.rows)||o.rows.length<1||o.rows.length>8||!o.rows.every(r=>completeRow(r)&&nativeRef(o.host,r)) ||
-     new Set(o.rows.map(r=>r.ref)).size!==o.rows.length || o.receipt!==digest(1,v.target,o.source,o.origin,o.nonce,o.host,o.rows) ||
+     new Set(o.rows.map(r=>r.ref)).size!==o.rows.length || o.receipt!==digest(1,v.target,o.source,o.origin,o.nonce,o.witness,o.host,o.rows) ||
      (v.previewed!==null&&v.previewed!==o.receipt)||(v.accepted!==null&&(v.accepted!==o.receipt||v.previewed!==o.receipt))) throw Error('bad record')
 }
 
@@ -121,7 +114,7 @@ export async function runTransfer(ctx, command, stillCurrent=()=>true) {
       let v=await readRecord(join(dir,file),32*1024)
       if(v!==null){validateRecord(v); if(v.target!==target||v.project!==project||v.goal!==goal)return err('different-task-or-branch')}
       if(verb==='here'){
-        if(!v){v={schema:1,target,host:ctx.host,project,goal,offer:null,accepted:null,previewed:null,revoked:false};await save(v)}
+        if(!v){v={schema:2,target,host:ctx.host,project,goal,offer:null,accepted:null,previewed:null,revoked:false};await save(v)}
         return v.revoked?err('revoked'):ok('receiving-address',{target})
       }
       if(!v)return err('unregistered-target')
@@ -132,15 +125,18 @@ export async function runTransfer(ctx, command, stillCurrent=()=>true) {
         if(rows.some(r=>!r))return err('unknown-private-or-unsourced-selection')
         if(v.offer){
           if(v.offer.source!==self)return err('existing-offer')
-          const live=await activeOffer(dir,v)
+          const live=await activeOffer(dir,v) && await verifySource(v.offer)
           if(live && sameList(v.offer.rows,rows))return ok('offered',{receipt:v.offer.receipt})
           if(live && v.accepted)return err('existing-offer')
         }
-        const origin=originKey(ctx.host,ctx.session),nonce=randomUUID(),receipt=digest(1,target,self,origin,nonce,ctx.host,rows)
-        v.offer={source:self,origin,nonce,host:ctx.host,rows,receipt};v.previewed=null;v.accepted=null;await save(v)
+        const origin=originKey(ctx.host,ctx.session),nonce=randomUUID()
+        const witness=ctx.host==='dsh'?await ctx.issueWitness?.(origin,target):ctx.witness
+        if(typeof witness!=='string'||!/^[a-f0-9-]{36}$/u.test(witness))return err('source-version-unavailable')
+        const receipt=digest(1,target,self,origin,nonce,witness,ctx.host,rows)
+        v.offer={source:self,origin,nonce,witness,host:ctx.host,rows,receipt};v.previewed=null;v.accepted=null;await save(v)
         if(!stillCurrent())return err('source-changed')
         await writeResult(dir,originFile(origin),{schema:1,target,receipt})
-        if(!stillCurrent()){await invalidateSource(ctx.host,ctx.session);return err('source-changed')}
+        if(!stillCurrent())return err('source-changed')
         return ok('offered',{receipt})
       }
       if(verb==='revoke'){
@@ -148,19 +144,20 @@ export async function runTransfer(ctx, command, stillCurrent=()=>true) {
         v.offer=null;v.accepted=null;v.previewed=null;v.revoked=true;await save(v);return ok('revoked')
       }
       if(v.host!==ctx.host || !v.offer)return err('no-source-offer')
-      if(!await activeOffer(dir,v))return err('source-changed-revoke-or-reoffer')
+      if(!await activeOffer(dir,v)||!await verifySource(v.offer))return {...err('source-changed-revoke-or-reoffer'),hostState:'unknown'}
       const {rows,receipt,host}=v.offer
       const alreadyAccepted=v.accepted===receipt
       if(ctx.localUnresolved===true || conflicts(rows,ctx.rows))return err('local-decision-or-constraint-conflict')
       if(verb==='preview'){
         if(v.previewed!==receipt){v.previewed=receipt;await save(v)}
+        if(!stillCurrent()||!await verifySource(v.offer))return {...err('source-changed-revoke-or-reoffer'),hostState:'unknown'}
         return ok('preview-only',{host,sourceInstance:v.offer.source,receipt,rows:outputs(rows),authority:'none',hostState:'unknown'})
       }
       if(verb==='accept'){
         if(words[0]!==receipt || v.previewed!==receipt)return err('preview-this-version-first')
         if(v.accepted!==receipt){v.accepted=receipt;await save(v)}
       }
-      if(v.accepted!==receipt || !await activeOffer(dir,v) || !stillCurrent() || projectScope({header:{cwd:ctx.cwd}})!==project)return err('not-accepted-or-scope-changed')
+      if(v.accepted!==receipt || !await activeOffer(dir,v) || !await verifySource(v.offer) || !stillCurrent() || projectScope({header:{cwd:ctx.cwd}})!==project)return err('not-accepted-or-scope-changed')
       return ok('accepted-reference',{host,sourceInstance:v.offer.source,receipt,alreadyAccepted,rows:outputs(rows),authority:'none',hostState:'unknown'})
     } finally {try{await lock.close()}finally{await unlink(join(dir,target+'.lock'))}}
   } catch {return err('untrusted-unavailable-or-incompatible-store')}

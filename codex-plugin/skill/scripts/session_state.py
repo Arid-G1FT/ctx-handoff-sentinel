@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
+import uuid
 
 import recovery
 import runtime_status
@@ -158,7 +159,21 @@ def mutate(session_id, root, change, state_dir=None, source="late"):
                         active.pop("liveReads", None)
                         advance_revision(active, file_ledger=True)
                 db.execute("UPDATE sessions SET data=? WHERE id=?", (json.dumps(other, ensure_ascii=False), other_id))
+        def portable_boundary(s):
+            # Current native P1 projection already loaded by this host. This includes changes
+            # through pin/phase APIs rather than a user prompt. No extra history is read.
+            return json.dumps([s.get(k) for k in ("cardBranch","scopeChanged","naturalFacts","pins","phaseSource","taskSwitches")],
+                              sort_keys=True,separators=(",",":"))
+        previous_boundary = portable_boundary(state) if state.get("transferGeneration") else None
         result = change(state)
+        if previous_boundary is not None and portable_boundary(state) != previous_boundary:
+            state["transferGeneration"] = str(uuid.uuid4())
+        # Opt-in public-to-the-local-peer projection: one opaque key / version. This commits
+        # atomically with the actual P1 state; no Node binary or exchange disk is involved.
+        if state.get("transferGeneration"):
+            origin = hashlib.sha256(json.dumps(["source-session", "codex", session_id], separators=(",", ":")).encode()).hexdigest()[:24]
+            db.execute("CREATE TABLE IF NOT EXISTS ctx_guard_source_v1 (origin TEXT PRIMARY KEY, generation TEXT NOT NULL)")
+            db.execute("INSERT OR REPLACE INTO ctx_guard_source_v1 (origin,generation) VALUES (?,?)", (origin,state["transferGeneration"]))
         db.execute("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?)",
                    (session_id, root, json.dumps(state, ensure_ascii=False)))
     return result

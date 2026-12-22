@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import uuid
 
 import context_card
 
@@ -12,9 +13,8 @@ BLOCKED = {"status": "blocked", "reason": "current-task-or-local-runtime-unavail
 
 
 def invalidate(state, cwd):
-    # Do not start a process or read another session when there has never been an outgoing offer.
-    if state.get("transferOffered"):
-        run_bridge({"host": "codex", "session": state["sessionId"], "invalidate": True}, cwd)
+    if state.get("transferGeneration"):
+        state["transferGeneration"] = str(uuid.uuid4())
 
 def execute(command, state, cwd, turn):
     if not (isinstance(turn, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", turn)
@@ -32,11 +32,19 @@ def execute(command, state, cwd, turn):
     local = {r["text"] for r in rows if r["status"] == "stated"}
     imports_need_check = any(p.get("kind", "constraint") in ("critical", "constraint", "decision")
                              and p.get("text") not in local for p in context_card.sessions.effective_pins(state)[0])
-    caller = {"localUnresolved": imports_need_check, "host": "codex", "session": state["sessionId"], "cwd": cwd, "rows": rows,
+    generation = state.get("transferGeneration") or str(uuid.uuid4())
+    revoking = command == "revoke " + str(state.get("transferTarget", "")) and bool(state.get("transferTarget"))
+    if revoking:
+        invalidate(state, cwd)
+    caller = {"witness": generation, "localUnresolved": imports_need_check, "host": "codex", "session": state["sessionId"], "cwd": cwd, "rows": rows,
               "cardDirectory": os.environ.get("CTX_GUARD_TASK_CARD_DIR"), "command": command}
     result = run_bridge(caller, cwd)
     if result.get("status") == "offered":
         state["transferOffered"] = True
+        state["transferGeneration"] = generation
+        state["transferTarget"] = command.split()[1]
+    if revoking and result.get("status") not in ("revoked",):
+        return {"status": "revoked-at-source", "exchangeCleanup": "unknown"}
     return result
 
 
