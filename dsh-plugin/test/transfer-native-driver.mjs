@@ -29,9 +29,9 @@ export function apply(ctx){
       const dCmd=async s=>{const {result}=await ctx.commands.execute(a,'/guard transfer '+s,[],AbortSignal.timeout(5000))
         return JSON.parse(result.text)}
       const [src,dst,say]=direction==='codex-to-dsh'?[cCmd,dCmd,cText]:[dCmd,cCmd,dText]
-      await cText('Please prepare a timetable.');await dText('Please prepare a timetable.');await say('Do not send the timetable.')
+      await cText('Please prepare a timetable.');await dText('Please prepare a timetable.');await say('未经我批准，不得发布')
       const address=await dst('here'),pick=(await src('list')).items.find(x=>x.kind==='constraint')
-      assert.ok(pick);const off=await src('offer '+address.target+' '+pick.key);assert.equal(off.status,'offered',JSON.stringify(off))
+      assert.ok(pick);assert.equal(pick.text,'未经我批准，不得发布');const off=await src('offer '+address.target+' '+pick.key);assert.equal(off.status,'offered',JSON.stringify(off))
       assert.equal((await dst('read')).status,'blocked')
       const prev=await dst('preview');assert.equal(prev.status,'preview-only')
       assert.equal((await dst('accept '+prev.receipt)).status,'accepted-reference')

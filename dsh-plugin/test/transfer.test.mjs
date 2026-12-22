@@ -10,7 +10,7 @@ import { initialGuardState } from '../lib/core.js'
 import { runTransfer } from '../lib/transfer.js'
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..')
 const objective='Please prepare a timetable.'
-const restriction='Do not send the timetable.'
+const restriction='未经我批准，不得发布'
 async function fixture(t){
   const tmp=await realpath(await mkdtemp(join(tmpdir(),'ctx51-')))
   const repo=join(tmp,'repo'), dir=join(tmp,'private-exchange')
@@ -64,7 +64,7 @@ for(const direction of ['codex-to-dsh','dsh-to-codex'])test(direction+' through 
   await dst.text(objective)
   const {target}=await dst.command('here');assert.match(target,/^[a-f0-9]{24}$/)
   const items=(await src.command('list')).items
-  const keep=items.find(r=>r.kind==='constraint');assert.ok(keep)
+  const keep=items.find(r=>r.kind==='constraint');assert.ok(keep);assert.equal(keep.text,restriction)
   const send='offer '+target+' '+keep.key
   const offer=await src.command(send);assert.equal(offer.status,'offered',JSON.stringify({offer,source:items.filter(x=>x.kind==='goal'),target:(await dst.command('list')).items}))
   assert.equal((await src.command(send)).receipt,offer.receipt,'retry is idempotent')
