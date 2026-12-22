@@ -35,4 +35,4 @@
 ## 验证
 
 - 本地契约及交付反例：`python -B -m unittest discover -s skill/tests -p test_final_delivery.py`。同时测试**构建出的** Codex 入口和 DSH 注册的命令 handler；后者的宿主事件是合成的。
-- 本机有 DSH 时：`python -B tests/compat/final_delivery_native.py --dsh "<已有 dsh 可执行文件>"`。不安装服务，不复制日常 profile，临时 DSH profile 与打包 Codex 检查器使用相同正/负/未知/跨任务/旧版/源文件与回执变更/提交未合并/合并未部署样例。真实 DSH 命令调度，零模型调用；并不是 Codex 聊天 UI、真实用户项目或模型效果的验收。
+- 本机有 DSH 时：`python -B tests/compat/final_delivery_native.py --dsh "<已有 dsh 可执行文件>"`。不安装服务，不复制日常 profile，临时 DSH profile 与打包 Codex 检查器使用相同正/负/未知/跨任务/旧版/源文件与回执变更/提交未合并/合并未部署样例。额外的跨阶段样例从打包 Codex Hook 捕获原始目标和禁令，核实压缩后阻止冲突操作；再在已安装 DSH 用真实主会话捕获、回读其原话。改变来源后原测试回执只能是历史；独立对合成产物重验并绑定新回执，仅恢复测试 PASS，独立验收和部署仍未核实。该样例由隔离测试采集器准备任务卡，不代表生产自动采集。真实 DSH 命令调度，零远程模型调用（一个本地脚本流）；并不是 Codex 聊天 UI、真实用户项目或模型效果的验收。

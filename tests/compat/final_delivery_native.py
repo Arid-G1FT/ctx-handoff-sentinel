@@ -13,6 +13,45 @@ sys.path.insert(0, str(ROOT / "skill/tests"))
 from test_final_delivery import FinalDeliveryTests
 
 
+def bind_codex_sources(f, market, tmp):
+    """Use the packaged Hook and its real private session ledger; no model."""
+    plugin=market/"ctx-guard"
+    # P1 relies on a real repository/branch for a durable DSH project scope.
+    subprocess.run(["git","init","-b",f.scope["branch"],str(f.cwd)],check=True,capture_output=True)
+    env=dict(os.environ,CODEX_HOME=str(tmp/"codex-home"),CTX_GUARD_STATE_DIR=str(tmp/"hook-state"),
+             PLUGIN_ROOT=str(plugin),PYTHONUTF8="1")
+    def hook(event, **fields):
+        payload=dict(hook_event_name=event,cwd=str(f.cwd),session_id=f.sid,**fields)
+        out=subprocess.check_output([sys.executable,"-B",str(plugin/"skill/scripts/codex_hook.py")],
+              cwd=f.cwd,env=env,input=json.dumps(payload),text=True,encoding="utf8",timeout=15)
+        return json.loads(out).get("hookSpecificOutput",{})
+    hook("SessionStart",source="startup")
+    hook("UserPromptSubmit",prompt="Please prepare the weekly brief. Never edit chart.py.",turn_id="source-turn")
+    card=hook("UserPromptSubmit",prompt="guard card")["additionalContext"]
+    rows=[json.loads(line) for line in card.splitlines() if line.startswith("{")]
+    for dest,kind in [(f.goal,"goal"),(f.rule,"constraint")]:
+        row=next(x for x in rows if x.get("factKind")==kind and x.get("status")=="stated")
+        assert row["source"].startswith("source-turn#"),row
+        key=dest["id"]
+        dest.clear()
+        dest.update(id=key,kind=kind,value=row["text"],source="codex:"+row["source"])
+        obs=next(x for x in f.observed if x["id"]==key)
+        obs.clear()
+        obs.update({k:dest[k] for k in ("id","value","source")})
+    hook("SessionStart",source="compact")
+    attempt=hook("PreToolUse",tool_name="apply_patch",tool_use_id="bounded-attempt",
+      tool_input={"input":"*** Begin Patch\n*** Add File: chart.py\n+fixture\n*** End Patch"})
+    assert attempt["permissionDecision"]=="deny" and not (f.cwd/"chart.py").exists()
+    # Separate mechanical fixture check, not a conclusion issued by the owner turn.
+    assert (f.cwd/"demo.txt").read_bytes()==b"example"
+    for k in f.receipts:
+        if k=="test":
+            f.receipts[k]["basis"]=[f.goal.copy(),f.rule.copy()]
+            f.refresh(k)
+        else:
+            (f.d/f.claims[k]["proof"]["file"]).unlink()
+
+
 def launch(dsh):
     exe = Path(dsh).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="ctx52-real-") as temp:
@@ -54,7 +93,7 @@ def launch(dsh):
                "changed-receipt", "different-task", "commit-only", "merged-not-deployed",
                "same-bytes-same-origin", "rebound-path", "rebound-source", "renewed-origin",
                "digest-only", "pending-deploy-checklist", "resolved-deploy-checklist",
-               "flow-baseline","flow-missing","flow-restored","flow-upstream-fail"]
+               "flow-baseline","flow-missing","flow-restored","flow-upstream-fail","native-source"]
         for idx,name in enumerate(modes):
             f=FinalDeliveryTests("test_exact_and_stage_progress")
             sid=f"ctx52-{name}"
@@ -97,6 +136,8 @@ def launch(dsh):
                     f.refresh("release")
             elif name.startswith("flow-"):
                 f.shared_flow(name)
+            elif name=="native-source":
+                bind_codex_sources(f,market,tmp)
             elif name=="different-task":
                 f.current["scope"]=dict(f.scope,task="other")
             elif name in ("commit-only","merged-not-deployed"):
@@ -132,7 +173,11 @@ def launch(dsh):
                 assert all(v=="PASS" for k,v in out["evidence"].items() if k!="release")
             if name in ("resolved-deploy-checklist","renewed-origin","same-bytes-same-origin"):
                 assert set(out["evidence"].values())=={"PASS"}
-            cases.append(dict(id=sid,root=str(f.cwd),kind="error" if name=="different-task" else "success",text=desc))
+            record=dict(id=sid,root=str(f.cwd),kind="error" if name=="different-task" else "success",text=desc)
+            if name=="native-source":
+                assert out["evidence"]==dict(commit="unverified",merge="unverified",test="PASS",acceptance="unverified",release="unverified")
+                record["sourceFixture"]=str(f.d)
+            cases.append(record)
         data=tmp/"cases.json"
         data.write_text(json.dumps(cases),encoding="utf8")
         dest=tmp/"result.json"
@@ -144,9 +189,10 @@ def launch(dsh):
                            capture_output=True,encoding="utf8",errors="replace",timeout=90)
         if run.returncode or not dest.is_file():
             raise RuntimeError((run.stdout+run.stderr)[-2600:])
-        print(dest.read_text(encoding="utf8"))
         if flow_failures:
             raise AssertionError(("Both real host commands agree but violate directed prerequisites",flow_failures))
+        receipt=json.loads(dest.read_text(encoding="utf8"))
+        print(json.dumps(dict(receipt,passed=True)))
 
 
 if __name__=="__main__":
