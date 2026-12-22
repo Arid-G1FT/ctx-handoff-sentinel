@@ -282,12 +282,13 @@ function scopeLines(source, lines, prose) {
 // Fail closed on a possible unmatched summary too (punctuation, quoted
 // text, or a special condition). Do not fall back to editing the order alone.
 function scopeConflict(source, lines, scopes, prose, safeBan) {
-  const barred = /[「」『』“”"'‘’]|无权|权限|审批|获批|批准|核准|允许|准许|可见|同意|许可|授权|签字|放行|[禁勿]|须经|必须|需获|须获|须得|不得|不可|不许|不准|不能|不要|无需|暂不|前提|除非|例外|需经|仅限|仅可|只可|只能|仅能|只限|仅当|才可|方可|条件|等待|暂缓|暂停|确认|待审|点头|等我|等候|等到|等通知|第二步需|请示|签批|征得|认可|过目|主管|经办|交给|委托|负责|经手|指派|移交|转交|(?<!理)由|方能|获准|准予|核可|需等|须先|需先|须待|需待|待命|签核|复核后|审核后|才准|才能/u
+  const barred = /[「」『』“”"'‘’]|无权|权限|审批|获批|批准|核准|允许|准许|可见|同意|许可|授权|签字|放行|[禁勿]|须经|必须|需获|须获|须得|不得|不可|不许|不准|不能|不要|无需|暂不|前提|除非|例外|需经|仅限|仅可|只可|只能|仅能|只限|仅当|才可|方可|条件|等待|暂缓|暂停|确认|待审|点头|等我|等候|等到|等通知|第二步需|请示|签批|征得|认可|过目|主管|经办|交给|委托|负责|经手|指派|移交|转交|由|方能|获准|准予|核可|需等|须先|需先|须待|需待|待命|签核|复核后|审核后|才准|才能/u
   if (barred.test(source[0])) return true
   const verbs = ordered.exec(source[0]).slice(1).map(action => action.slice(0, 2))
   return lines.some((line, i) => {
     if (scopes.has(i)) return false
     const text = line.replace(/^## 1[.、] *任务来源与授权边界/u, '')
+      .replace(/^## 4[.、] *关键决策与理由/u, '')
     // Other simple prohibitions are independently checked before and
     // after editing. Their closed action vocabulary excludes step.
     if (safeBan(text.replace(/^[-+*] +/u, ''))) return false

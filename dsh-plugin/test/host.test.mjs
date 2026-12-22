@@ -649,7 +649,8 @@ test('handoff resolution: unrelated attributes cannot identify an object or chan
 
 test('handoff resolution: an independent approval still vetoes restoring an owner condition', async t => {
   const limit = '请等我点头再整理清单。'
-  for (const approval of ['清单需主管签批。', '整理清单须先征得主管认可。', '整理清单需等主管过目。', '清单由王五整理。']) {
+  for (const approval of ['清单需主管签批。', '整理清单须先征得主管认可。', '整理清单需等主管过目。', '清单由王五整理。',
+    '清单的整理由王五完成。', '清单的核对由王五完成。']) {
     const body = scopeCase('本次只核对陶瓷样品编号。', limit).replace('记录 2', approval)
     const r = await handoffCheck(t, body, { users: [sequence + '\n' + limit], llm: reviewer(selectEvery, selectEvery, okReview) })
     assert.equal(r.status, 'pending')
