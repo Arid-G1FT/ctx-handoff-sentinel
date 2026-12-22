@@ -739,6 +739,30 @@
         }
       ],
       "absent": []
+    },
+    {
+      "name": "explicit-switch-after-mixed-language-sentence",
+      "messages": [
+        {
+          "id": "x1",
+          "text": "Please prepare a chart. Use CSV as the output format."
+        },
+        {
+          "id": "x2",
+          "text": "The timetable is finished. 新任务：整理练习周报。还缺教练的回执。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "还缺教练的回执",
+          "status": "stated",
+          "clause": 3
+        }
+      ],
+      "absent": [
+        "Use CSV as the output format"
+      ]
     }
   ]
 }

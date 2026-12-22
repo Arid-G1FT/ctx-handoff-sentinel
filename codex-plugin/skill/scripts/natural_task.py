@@ -51,7 +51,7 @@ def segments(text):
     for m in TERMINATOR.finditer(text):
         prefix = text[start:m.start()].rstrip()
         following = text[m.end():].lstrip()
-        if m.group() == "." and following and (ABBREV.search(prefix) or not EN_HEAD.match(following)):
+        if m.group() == "." and following and (ABBREV.search(prefix) or not (EN_HEAD.match(following) or SWITCH.match(following))):
             continue
         if LIMIT.match(prefix) and not ACCEPT.match(following) and re.match(r"^(?:until|if|when|after|before|without)\b|^(?:直到|如果|只有|待|未获|要是)", following, re.I):
             continue
