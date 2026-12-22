@@ -23,7 +23,7 @@ import { reconcileTaskCard } from './lib/card-host.js'
 import { createReadLedger } from './lib/read-evidence.js'
 import { projectScope } from './lib/project-scope.js'
 import { defaultMemoryDir, executeMemory } from './lib/project-memory.js'
-import { explicitCommand, failure, lookupSession, readSessionCard, success, taskBoundary, userText } from './lib/session-card.js'
+import { explicitCommand, failure, lookupSession, readSessionCard, success, captureTaskBoundary, userText } from './lib/session-card.js'
 import { recoveryStatus, recoveryText, latestCompaction, noticeReport, renderPanel } from './lib/session-recovery.js'
 import {
   ADVICE_MARKER,
@@ -311,13 +311,14 @@ export function apply(ctx, config) {
     const text = userText(committed)
     if (text === '') return
     guestTurns.delete(session)
-    const boundary = taskBoundary(text)
+    const plainOwnerText = committed.data.content.every(b => b?.type === 'text' && typeof b.text === 'string')
     const existing = currentTask(session)
+    const boundary = plainOwnerText ? captureTaskBoundary(text, Boolean(existing)) : { kind:'unknown' }
     if (boundary.kind === 'unknown') tasks.delete(session)
     if (existing && !resumesTask(text)) existing.changed = event.seq
     if (boundary.kind === 'start') {
       const project = existing?.project ?? projectScope(session)
-      if (project !== null) tasks.set(session, { project, first: event.seq, line: boundary.line })
+      if (project !== null) tasks.set(session, { project, first: event.seq, line: boundary.line, clause: boundary.clause ?? 0 })
     }
   }
 
@@ -1000,7 +1001,12 @@ export function apply(ctx, config) {
       if (command.verb === 'panel' || command.verb === 'find' || command.verb === 'read') {
         if (ownerCommand(agent, invocation) === null) return failure('会话资料只接受当前主会话的所有者命令。')
         const pins = trustedPins(session, state)
-        if (command.verb !== 'panel') return lookupSession(session, readSessionCard(session, pins), command.verb, command.text)
+        if (command.verb !== 'panel') {
+          const scoped = currentTask(session)
+          const legacy = readSessionCard(session, pins)
+          legacy.facts = scoped ? readSessionCard(session, pins, scoped).facts : []
+          return lookupSession(session, legacy, command.verb, command.text)
+        }
         if (command.text !== '') return failure('用法：`/guard panel`')
         const compaction = latestCompaction(session)
         const task = currentTask(session)

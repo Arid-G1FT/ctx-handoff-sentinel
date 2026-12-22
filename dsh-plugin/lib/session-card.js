@@ -1,4 +1,5 @@
 import { resumesTask, textOfContent } from './core.js'
+import { naturalRows, addNatural, reportedText, foldedCondition, uncertain, beforeReference } from './natural-facts.js'
 
 export const success = (text) => ({ kind: 'success', text })
 export const failure = (text) => ({ kind: 'error', text })
@@ -30,7 +31,8 @@ const priorities = { ban: 0, correction: 1, goal: 2 }
 const credentials = /(?:\b(?:api[_. -]?(?:key|token|secret)|client[_. -]?secret|access[_. -]?token|refresh[_. -]?token|private[_. -]?key|password|passwd|credential|bearer)\b|\b[a-z][a-z0-9_]{1,80}_(?:secret|token|password|api_key|private_key)\b|密码|口令|凭据|令牌|私钥|密钥|-----BEGIN [^-]*PRIVATE KEY-----|\b(?:sk-|ghp_|github_pat_)[a-z\d_]{12,})/iu
 const grantedAuthority = /(?:已授权|曾授权|可以授权|已批准|曾批准|(?:授权|批准|授予权限)\s*[:：]|(?:同意|允许)[^。\n]{0,30}(?:发布|部署|付款|删除|发送)|\b(?:authori[sz](?:e|ed|ation)|permissions?|approv(?:e|ed|al))\b)/iu
 
-export const containsCredential = text => credentials.test(text)
+const privateCapture = /\S+@\S+\.\S+|\bpin\s*[:=]?\s*\d{4,}|api[_ -]?key|password|passwd|secret|token|authorization|bearer|口令|密码|密钥|凭据|验证码|(?:^|[_\W])(?:otp|ssh[_ -]?key)(?=[_\W]|$)|(?:sk-|gh[porsu]_|github_pat_|AKIA)[\w-]{8,}|BEGIN .*PRIVATE KEY/iu
+export const containsCredential = text => credentials.test(text) || privateCapture.test(text)
 export const privateOrAuthority = (text) => containsCredential(text) || grantedAuthority.test(text)
 
 export function explicitCommand(session, { commandId, rawInput }) {
@@ -55,18 +57,57 @@ export function taskBoundary(text) {
   return { kind: lines.every((entry) => entry === '' || prohibition.test(entry) || continuingLines.test(entry)) ? 'same' : 'unknown' }
 }
 
+// Purpose-limited task boundary: the handoff auditor still uses taskBoundary.
+export function captureTaskBoundary(text, existing = false) {
+  if (containsCredential(text) || text.length > 8192) return { kind:'unknown' }
+  text = beforeReference(text) || text
+  if (reportedText(text)) {
+    // An explicitly quoted example is not a new instruction. Other mixed
+    // messages may switch tasks; never leave the former scope active on a guess.
+    const onlyQuotation = /^(?:(?:here is |here's )?(?:a |an )?(?:quote|quotation|example)\s*[:：]|(?:例如|举例|示例|引用)\s*[:：])/iu.test(text)
+    // Pure reported examples have no power to rotate the task. An explicit
+    // marker before ambiguous mixed material is still quarantined.
+    const onlyReport = /^(?:according to|for reference|for instance)\b|^(?:文档写道|文档写着|据称|原话|转述|引述)/iu.test(text) ||
+      /^(?:(?!please\b|do\b|never\b|new\b|switch\b)[a-z][\w'-]*\s+){1,5}(?:said|says|told|writes|wrote|instructed|replied)\b/iu.test(text)
+    return { kind:onlyQuotation || onlyReport ? 'same' : 'unknown' }
+  }
+  const legacy = taskBoundary(text)
+  if (legacy.kind === 'start' || resumesTask(text)) return legacy
+  const rows = naturalRows(text)
+  const explicit = rows.findLast(r => r.startsTask && r.status === 'stated')
+  // A new instruction to edit the current work is not a different task.
+  // Only an explicit task boundary is allowed to replace a known task.
+  const goal = rows.find(r => r.kind === 'goal' && r.status === 'stated')
+  const start = explicit ?? (!existing ? goal : undefined)
+  if (start) return { kind:'start', line:start.line, clause:start.clause }
+  if (existing && /[?？]$/u.test(text.trim())) return { kind:'same' }
+  return legacy.kind === 'same' || (rows.length && rows.every(r => r.kind)) ? { kind:'same' } : { kind:'unknown' }
+}
+
 /** Select explicit facts from the owned log. Other text remains available by lookup. */
-export function readSessionCard(session, pins, { first = 0, line: firstLine = 0 } = {}) {
+export function readSessionCard(session, pins, scope) {
+  const { first = 0, line: firstLine = 0, clause: firstClause = 0 } = scope ?? {}
+  const facts = []
   const items = new Map()
   const requirements = new Map()
   let goal = null
   let candidateGoal = null
   for (const event of ownEvents(session)) {
     if (event.seq < first) continue
-    const text = userText(event)
-    if (text === '') continue
+    const original = userText(event)
+    if (!original || containsCredential(original)) continue
+    const text = beforeReference(original) || original
+    if (reportedText(text)) continue
+    if (!Array.isArray(event.data.content) || !event.data.content.every(b => b?.type === 'text' && typeof b.text === 'string')) continue
+    if (scope) {
+      for (const row of naturalRows(text)) {
+        if (event.seq === first && (row.line < firstLine || row.line === firstLine && row.clause < firstClause)) continue
+        addNatural(facts, row, event.seq, session.id)
+      }
+    }
+    if (foldedCondition(text)) continue
     for (const [index, entry] of text.split(/\r?\n/u).entries()) {
-      if (event.seq === first && index < firstLine) continue
+      if (event.seq === first && (index < firstLine || index === firstLine && firstClause > 0)) continue
       const line = entry.trim()
       const id = `u${event.seq}-${index + 1}`
       const source = { id, seq: event.seq }
@@ -76,15 +117,21 @@ export function readSessionCard(session, pins, { first = 0, line: firstLine = 0 
       if (correction !== null) {
         const original = items.get(correction[1])
         const replacement = correction[2].trim()
-        if (original?.kind === 'ban' && original.text !== replacement && prohibition.test(replacement)) {
+        if (original?.kind === 'ban' && original.text !== replacement && prohibition.test(replacement) && !uncertain.test(replacement)) {
           items.delete(original.id)
+          // Do not retain a stale natural-language view of an explicitly corrected ban.
+          for (let n = facts.length - 1; n >= 0; n--) {
+            if (`u${facts[n].seq}-${facts[n].source.line}` === original.id) facts.splice(n, 1)
+          }
           items.set(id, { ...source, kind: 'ban', text: replacement, supersedes: original })
         } else if (goal?.id === correction[1] && replacement !== '') {
           goal = { ...source, kind: 'correction', text: replacement, supersedes: goal }
         }
       } else if (taskGoal !== null) {
         goal = { ...source, kind: 'goal', text: taskGoal[1].trim() }
-      } else if (prohibition.test(line)) {
+      } else if (prohibition.test(line) && !uncertain.test(line)) {
+        // Literal owner pins are separate; an uncertain natural line must
+        // never become a certain ban in a handoff check or compaction recovery.
         items.set(id, { ...source, kind: 'ban', text: line })
       } else if (requirement !== null) {
         const [, status, step, information] = requirement
@@ -108,6 +155,7 @@ export function readSessionCard(session, pins, { first = 0, line: firstLine = 0 
   }
   if (goal !== null) items.set(goal.id, goal)
   return {
+    facts,
     items: [...items.values()].sort((left, right) => priorities[left.kind] - priorities[right.kind] || right.seq - left.seq),
     candidateGoal: goal === null ? candidateGoal : null,
     requirements: [...requirements.values()],
@@ -120,7 +168,7 @@ function excerpt(text, max) {
 }
 
 export function lookupSession(session, card, verb, input) {
-  const cardItems = [...card.items, ...card.requirements]
+  const cardItems = [...card.items, ...card.requirements, ...(card.facts ?? [])]
   if (card.candidateGoal !== null) cardItems.push(card.candidateGoal)
   if (verb === 'read') {
     const entry = cardItems.find((item) => item.id === input)

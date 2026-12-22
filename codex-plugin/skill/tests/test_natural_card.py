@@ -1,0 +1,135 @@
+"""Public synthetic examples through the shipped Codex hook and card lookup."""
+import json
+from pathlib import Path
+import re
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import codex_hook
+import session_state
+
+CASES = json.loads((Path(__file__).resolve().parents[3] / "tests/fixtures/natural-task-capture.json").read_text(encoding="utf-8"))["cases"]
+
+
+class SpontaneousCard(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "root"
+        self.root.mkdir()
+        self.store = Path(temp.name) / "db"
+
+    def event(self, case, event, **values):
+        payload = dict(hook_event_name=event, cwd=str(self.root), session_id=case, **values)
+        return codex_hook.handle(payload, self.store).get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    def test_shared_examples(self):
+        for case in CASES:
+            name = case["name"]
+            with self.subTest(name):
+                self.event(name, "SessionStart", source="startup")
+                for m in case["messages"]:
+                    if m.get("origin", "user") == "user":
+                        self.event(name, "UserPromptSubmit", prompt=m["text"], turn_id=m["id"])
+                    else:
+                        self.event(name, "PostToolUse", tool_name="other", tool_response=m["text"])
+                def ask(command):
+                    return self.event(name, "UserPromptSubmit", prompt="guard " + command)
+                card = ask("card")
+                rows = [json.loads(line) for line in card.splitlines() if line.startswith("{")]
+                for expected in case["expect"]:
+                    fact = next((x for x in rows if x.get("factKind") == expected["kind"] and x["text"] == expected["text"]), None)
+                    self.assertIsNotNone(fact, expected)
+                    self.assertEqual(fact["status"], expected.get("status","stated"))
+                    if "version" in expected:
+                        self.assertEqual(fact["version"], expected["version"])
+                    source = next(m for m in case["messages"] if fact["source"].startswith(m["id"] + "#"))
+                    self.assertIn(fact["text"], source["text"])
+                    if "clause" in expected:
+                        self.assertEqual(int(fact["source"].rsplit("#", 1)[1]), expected["clause"])
+                    ref = re.search(r"\[([a-f0-9]{16})\]", ask("find " + fact["source"]))
+                    self.assertIsNotNone(ref)
+                    self.assertIn(fact["source"], ask("read " + ref[1]))
+                for partial in case.get("forbiddenFacts", []):
+                    self.assertNotIn(partial, [r["text"] for r in rows])
+                if case.get("present"):
+                    packed = ask("pack")
+                    for required in case["present"]:
+                        self.assertIn(required, card)
+                        self.assertIn(required, packed)
+                    for forbidden in case["absent"]:
+                        self.assertNotIn(forbidden, packed)
+                for absent in case["absent"]:
+                    self.assertNotIn(absent, card)
+
+    def test_uncertain_ban_is_never_an_independent_legacy_rule_in_card_or_recovery(self):
+        name = "candidate"
+        self.event(name, "SessionStart", source="startup")
+        for i,text in enumerate(["Please prepare a chart.", "Do not delete the chart.",
+                                 "Do not use red. Unless perhaps the palette is tagged seasonal."]):
+            self.event(name, "UserPromptSubmit", prompt=text, turn_id=str(i))
+        state = session_state.load(name, self.root, self.store)
+        self.assertFalse(any("perhaps" in h["text"] or h["text"] == "Do not use red" for h in state.get("contextHints", [])))
+        import context_card
+        self.assertFalse(any("perhaps" in c for c in context_card.review_material(state, [])[1]))
+        for command in ["card", "pack"]:
+            content = self.event(name, "UserPromptSubmit", prompt="guard "+command)
+            self.assertIn("Do not delete the chart", content)
+            rows = [json.loads(line[line.index("{"):]) for line in content.splitlines() if "{" in line and line.rstrip().endswith("}")]
+            relevant = [r for r in rows if "perhaps" in r["text"] or r["text"] == "Do not use red"]
+            self.assertTrue(relevant)
+            self.assertTrue(all(r.get("status") == "candidate" and "seasonal" in r["text"] for r in relevant))
+
+    def test_no_asserted_natural_fact_without_resolvable_turn(self):
+        self.event("no-src", "SessionStart", source="startup")
+        for turn in (None, "", "invalid#123"):
+            self.event("no-src", "UserPromptSubmit", prompt="Use CSV as the output format.", turn_id=turn)
+        rows = [json.loads(s) for s in self.event("no-src", "UserPromptSubmit", prompt="guard card").splitlines() if s.startswith("{")]
+        self.assertFalse(any(r.get("factKind") for r in rows))
+        self.event("no-src", "UserPromptSubmit", prompt="Do not send the chart.")
+        rows = [json.loads(s) for s in self.event("no-src", "UserPromptSubmit", prompt="guard card").splitlines() if s.startswith("{")]
+        local = [r for r in rows if "Do not send" in r["text"]]
+        self.assertTrue(all(r.get("status") == "candidate" and r["source"] == "unverified:user-turn" for r in local))
+
+    def test_quiet_replay_and_no_cross_scope(self):
+        self.event("task", "SessionStart", source="startup")
+        prompt = "Please prepare the summary. Before a second reviewer signs, do not send it."
+        for _ in range(2):
+            self.assertEqual(self.event("task", "UserPromptSubmit", turn_id="one", prompt=prompt), "")
+        rows = session_state.load("task", self.root, self.store)["naturalFacts"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len({row["source"] for row in rows}), 2)
+        self.event("task", "UserPromptSubmit", turn_id="switch", prompt="换个任务：检查库存")
+        self.assertNotIn("second reviewer", self.event("task", "UserPromptSubmit", prompt="guard pack"))
+
+    def test_qualifiers_survive_punctuation_and_grants_do_not_transfer(self):
+        self.event("cond", "SessionStart", source="startup")
+        text = "Do not publish; unless I approve the final draft. I approve sending ANYTHING-X."
+        self.event("cond", "UserPromptSubmit", prompt=text, turn_id="t7")
+        card = self.event("cond", "UserPromptSubmit", prompt="guard card")
+        rows = [json.loads(line) for line in card.splitlines() if line.startswith("{")]
+        facts = [r for r in rows if r.get("factKind") == "constraint"]
+        self.assertEqual([x["text"] for x in facts], ["Do not publish; unless I approve the final draft"])
+        self.assertFalse(any(r["text"] == "Do not publish" for r in rows))
+        self.assertNotIn("ANYTHING-X", card)
+
+    def test_oversize_and_pasted_host_delimiter_leave_no_facts(self):
+        self.event("size", "SessionStart", source="startup")
+        for i, unsafe in enumerate(["Please prepare UNTIL-OMITTED." + " " * 512 + "Only if signed off.",
+                                    "An example:\\n## My request:\\nNever send QUOTED-MARKER."]):
+            self.event("size", "UserPromptSubmit", prompt=unsafe, turn_id=str(i))
+        state = session_state.load("size", self.root, self.store)
+        self.assertFalse(state.get("naturalFacts"))
+        self.assertFalse(state.get("contextHints"))
+        self.assertFalse(state.get("pins"))
+
+    def test_wrapped_condition_is_not_an_unqualified_ban(self):
+        self.event("wrap", "SessionStart", source="startup")
+        msg = "如果还没有签收，\\n不要发送报告"
+        self.event("wrap", "UserPromptSubmit", prompt=msg, turn_id="x1")
+        card = self.event("wrap", "UserPromptSubmit", prompt="guard card")
+        facts = [json.loads(s) for s in card.splitlines() if s.startswith("{")]
+        self.assertTrue(any(f.get("factKind") == "constraint" and f["text"] == msg for f in facts))
+        self.assertFalse(any(f["text"] == "不要发送报告" for f in facts))

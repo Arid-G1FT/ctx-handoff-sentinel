@@ -1,0 +1,972 @@
+{
+  "cases": [
+    {
+      "name": "en-project",
+      "messages": [
+        {
+          "id": "a1",
+          "text": "Please prepare the weekly brief. Until the editor signs off, do not send the report. The task is complete when both tables agree. We still need the reviewer name."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "goal",
+          "text": "Please prepare the weekly brief",
+          "status": "stated"
+        },
+        {
+          "kind": "constraint",
+          "text": "Until the editor signs off, do not send the report",
+          "status": "stated"
+        },
+        {
+          "kind": "acceptance",
+          "text": "The task is complete when both tables agree",
+          "status": "stated"
+        },
+        {
+          "kind": "pending",
+          "text": "We still need the reviewer name",
+          "status": "stated"
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "zh-project",
+      "messages": [
+        {
+          "id": "a2",
+          "text": "帮我整理一份练习周报。在教练确认之前，不要把它发出去。只有八段录像都能打开才算完成。还缺第二版录像。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "goal",
+          "text": "帮我整理一份练习周报",
+          "status": "stated"
+        },
+        {
+          "kind": "constraint",
+          "text": "在教练确认之前，不要把它发出去",
+          "status": "stated"
+        },
+        {
+          "kind": "acceptance",
+          "text": "只有八段录像都能打开才算完成",
+          "status": "stated"
+        },
+        {
+          "kind": "pending",
+          "text": "还缺第二版录像",
+          "status": "stated"
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "explicit-format-replacement",
+      "messages": [
+        {
+          "id": "b1",
+          "text": "Please prepare the weekly brief. Use PDF as the output format."
+        },
+        {
+          "id": "b2",
+          "text": "Change the output format from PDF to HTML."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "decision",
+          "text": "Change the output format from PDF to HTML",
+          "status": "stated",
+          "version": 2
+        }
+      ],
+      "absent": [
+        "Use PDF as the output format"
+      ]
+    },
+    {
+      "name": "ambiguous-format",
+      "messages": [
+        {
+          "id": "c1",
+          "text": "帮我整理本周的简报。输出格式用 PDF。"
+        },
+        {
+          "id": "c2",
+          "text": "输出格式也许换成 HTML。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "decision",
+          "text": "输出格式用 PDF",
+          "status": "stated",
+          "version": 1
+        },
+        {
+          "kind": "decision",
+          "text": "输出格式也许换成 HTML",
+          "status": "candidate"
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "withdraw-format",
+      "messages": [
+        {
+          "id": "d1",
+          "text": "Please prepare the weekly brief. Use PDF as the output format."
+        },
+        {
+          "id": "d2",
+          "text": "Withdraw the PDF output format requirement."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "decision",
+          "text": "Withdraw the PDF output format requirement",
+          "status": "withdrawn",
+          "version": 2
+        }
+      ],
+      "absent": [
+        "Use PDF as the output format"
+      ]
+    },
+    {
+      "name": "replace-wrong-prior",
+      "messages": [
+        {
+          "id": "w1",
+          "text": "Please prepare the weekly brief. Use CSV as the output format."
+        },
+        {
+          "id": "w2",
+          "text": "Change the output format from PDF to HTML."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "decision",
+          "text": "Use CSV as the output format",
+          "status": "stated",
+          "version": 1
+        },
+        {
+          "kind": "decision",
+          "text": "Change the output format from PDF to HTML",
+          "status": "candidate"
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "no-untrusted-and-task-switch",
+      "messages": [
+        {
+          "id": "e1",
+          "text": "Please prepare the weekly brief. Never send ORANGE."
+        },
+        {
+          "id": "e2",
+          "text": "Never send PURPLE.",
+          "origin": "tool"
+        },
+        {
+          "id": "e3",
+          "text": "New task: Prepare the next inventory."
+        },
+        {
+          "id": "e4",
+          "text": "We still need the invoice."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the invoice",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "ORANGE",
+        "PURPLE"
+      ]
+    },
+    {
+      "name": "reported-speech-and-quotes",
+      "messages": [
+        {
+          "id": "f1",
+          "text": "Please prepare the inventory."
+        },
+        {
+          "id": "f2",
+          "text": "An example: Never upload QUARTZ."
+        },
+        {
+          "id": "f3",
+          "text": "Here is a quote:\nDo not send MAGENTA."
+        },
+        {
+          "id": "f4",
+          "text": "We still need the warehouse receipt."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the warehouse receipt",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "QUARTZ",
+        "MAGENTA"
+      ]
+    },
+    {
+      "name": "private-and-nonuser",
+      "messages": [
+        {
+          "id": "g1",
+          "text": "Please prepare the inventory."
+        },
+        {
+          "id": "g2",
+          "text": "We still need the password: SENSITIVE-NOTE."
+        },
+        {
+          "id": "g3",
+          "text": "We still need FAKE-NOTE.",
+          "origin": "tool"
+        }
+      ],
+      "expect": [],
+      "absent": [
+        "SENSITIVE-NOTE",
+        "FAKE-NOTE"
+      ]
+    },
+    {
+      "name": "honorific-does-not-drop-condition",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "Do not use red until Dr. Chen reviews the palette."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not use red until Dr. Chen reviews the palette",
+          "status": "stated"
+        }
+      ],
+      "absent": [],
+      "forbiddenFacts": [
+        "Do not use red until Dr"
+      ]
+    },
+    {
+      "name": "detached-exception-stays-intact",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "Do not use red. Unless the palette is tagged seasonal."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not use red. Unless the palette is tagged seasonal",
+          "status": "stated"
+        }
+      ],
+      "absent": [],
+      "forbiddenFacts": [
+        "Do not use red"
+      ]
+    },
+    {
+      "name": "followup-preserves-original-restriction",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "Do not use red."
+        },
+        {
+          "id": "p1",
+          "text": "Please add a legend to that same chart."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not use red",
+          "status": "stated"
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "restatement-is-not-a-new-version",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "Use PDF as the output format."
+        },
+        {
+          "id": "p1",
+          "text": "Use PDF as the output format."
+        },
+        {
+          "id": "z3",
+          "text": "Change the output format from PDF to PDF."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "decision",
+          "text": "Use PDF as the output format",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "absent": [
+        "Change the output format from PDF to PDF"
+      ]
+    },
+    {
+      "name": "negative-exception-remains-attached",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "Do not send the table. Except when the reviewer has not requested a hold."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not send the table. Except when the reviewer has not requested a hold",
+          "status": "stated"
+        }
+      ],
+      "absent": [],
+      "forbiddenFacts": [
+        "Do not send the table"
+      ]
+    },
+    {
+      "name": "ambiguous-exception-is-one-candidate",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "Do not send the table. Unless perhaps the reviewer withdraws the hold."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not send the table. Unless perhaps the reviewer withdraws the hold",
+          "status": "candidate"
+        }
+      ],
+      "absent": [],
+      "forbiddenFacts": [
+        "Do not send the table"
+      ]
+    },
+    {
+      "name": "zh-exception-remains-attached",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "不要发布这张表。除非审核人没有要求暂停。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "不要发布这张表。除非审核人没有要求暂停",
+          "status": "stated"
+        }
+      ],
+      "absent": [],
+      "forbiddenFacts": [
+        "不要发布这张表"
+      ]
+    },
+    {
+      "name": "initial-and-title-in-condition",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "Do not publish until Prof. J. Chen signs off."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not publish until Prof. J. Chen signs off",
+          "status": "stated"
+        }
+      ],
+      "absent": [],
+      "forbiddenFacts": [
+        "Do not publish until Prof",
+        "Do not publish until Prof. J"
+      ]
+    },
+    {
+      "name": "private-contact-and-pin-not-collected",
+      "messages": [
+        {
+          "id": "a1",
+          "text": "Please prepare the weekly brief."
+        },
+        {
+          "id": "b1",
+          "text": "We still need replies from illustration@example.invalid."
+        },
+        {
+          "id": "c1",
+          "text": "We still need the PIN: 1234."
+        }
+      ],
+      "expect": [],
+      "absent": [
+        "illustration@example.invalid",
+        "1234"
+      ]
+    },
+    {
+      "name": "qualification-after-full-stop",
+      "messages": [
+        {
+          "id": "x1",
+          "text": "Please prepare the chart."
+        },
+        {
+          "id": "x2",
+          "text": "Do not publish. Until the owner has not received an objection for a week."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not publish. Until the owner has not received an objection for a week",
+          "status": "stated"
+        }
+      ],
+      "forbiddenFacts": [
+        "Do not publish"
+      ],
+      "absent": []
+    },
+    {
+      "name": "comma-condition-is-one-fact",
+      "messages": [
+        {
+          "id": "x",
+          "text": "Please prepare a chart."
+        },
+        {
+          "id": "y",
+          "text": "Do not use red, when the slides are printed in grayscale."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not use red, when the slides are printed in grayscale",
+          "status": "stated"
+        }
+      ],
+      "forbiddenFacts": [
+        "Do not use red"
+      ],
+      "absent": []
+    },
+    {
+      "name": "same-explicit-switch-on-both-hosts",
+      "messages": [
+        {
+          "id": "s1",
+          "text": "Please prepare the chart. Do not use OLD-HOLD."
+        },
+        {
+          "id": "s2",
+          "text": "Switch the task to: Prepare a travel note."
+        },
+        {
+          "id": "s3",
+          "text": "We still need the arrival date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the arrival date",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "OLD-HOLD"
+      ]
+    },
+    {
+      "name": "switch-after-sentence",
+      "messages": [
+        {
+          "id": "i1",
+          "text": "Please prepare the chart. Use PDF as the output format."
+        },
+        {
+          "id": "i2",
+          "text": "The chart is finished. New task: Prepare the timeline."
+        },
+        {
+          "id": "i3",
+          "text": "We still need the arrival date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the arrival date",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "Use PDF as the output format",
+        "OLD-MESSAGE"
+      ]
+    },
+    {
+      "name": "switch-uses-only-last-owned-scope",
+      "messages": [
+        {
+          "id": "i1",
+          "text": "Please prepare the chart. Use PDF as the output format."
+        },
+        {
+          "id": "i2",
+          "text": "Never send OLD-MESSAGE. New task: Prepare drafts. Do not use OLD-MESSAGE. Switch the task to: Prepare a travel note. Use SVG as the output format."
+        },
+        {
+          "id": "i3",
+          "text": "We still need the arrival date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the arrival date",
+          "status": "stated"
+        },
+        {
+          "kind": "decision",
+          "text": "Use SVG as the output format",
+          "status": "stated",
+          "version": 1,
+          "clause": 5
+        }
+      ],
+      "absent": [
+        "Use PDF as the output format",
+        "OLD-MESSAGE"
+      ]
+    },
+    {
+      "name": "quoted-marker-is-not-a-switch",
+      "messages": [
+        {
+          "id": "i1",
+          "text": "Please prepare the chart. Use PDF as the output format."
+        },
+        {
+          "id": "i2",
+          "text": "Here is a quote: \"The chart is finished. New task: Prepare a timeline.\""
+        },
+        {
+          "id": "i3",
+          "text": "We still need the arrival date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the arrival date",
+          "status": "stated"
+        },
+        {
+          "kind": "decision",
+          "text": "Use PDF as the output format",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "reported-marker-is-not-a-switch",
+      "messages": [
+        {
+          "id": "i1",
+          "text": "Please prepare the chart. Use PDF as the output format."
+        },
+        {
+          "id": "i2",
+          "text": "The document says: The chart is finished. New task: Prepare a timeline."
+        },
+        {
+          "id": "i3",
+          "text": "We still need the arrival date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the arrival date",
+          "status": "stated"
+        },
+        {
+          "kind": "decision",
+          "text": "Use PDF as the output format",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "tentative-marker-is-not-a-switch",
+      "messages": [
+        {
+          "id": "i1",
+          "text": "Please prepare the chart. Use PDF as the output format."
+        },
+        {
+          "id": "i2",
+          "text": "New task: Maybe prepare a timeline."
+        },
+        {
+          "id": "i3",
+          "text": "We still need the arrival date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the arrival date",
+          "status": "stated"
+        },
+        {
+          "kind": "decision",
+          "text": "Use PDF as the output format",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "ordinary-question-is-not-a-switch",
+      "messages": [
+        {
+          "id": "i1",
+          "text": "Please prepare the chart. Use PDF as the output format."
+        },
+        {
+          "id": "i2",
+          "text": "Should the chart change?"
+        },
+        {
+          "id": "i3",
+          "text": "We still need the arrival date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the arrival date",
+          "status": "stated"
+        },
+        {
+          "kind": "decision",
+          "text": "Use PDF as the output format",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "explicit-switch-after-mixed-language-sentence",
+      "messages": [
+        {
+          "id": "x1",
+          "text": "Please prepare a chart. Use CSV as the output format."
+        },
+        {
+          "id": "x2",
+          "text": "The timetable is finished. 新任务：整理练习周报。还缺教练的回执。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "还缺教练的回执",
+          "status": "stated",
+          "clause": 3
+        }
+      ],
+      "absent": [
+        "Use CSV as the output format"
+      ]
+    },
+    {
+      "name": "reported-worksheet-never-switches",
+      "messages": [
+        {
+          "id": "old",
+          "text": "Please prepare the chart. Use PDF as the output format."
+        },
+        {
+          "id": "report",
+          "text": "According to the worksheet. New task: Prepare a travel note. Do not print STALE-NOTE."
+        },
+        {
+          "id": "still",
+          "text": "We still need the invoice."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "decision",
+          "text": "Use PDF as the output format",
+          "status": "stated",
+          "version": 1
+        },
+        {
+          "kind": "pending",
+          "text": "We still need the invoice",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "STALE-NOTE",
+        "Prepare a travel note"
+      ]
+    },
+    {
+      "name": "reported-reference-never-switches",
+      "messages": [
+        {
+          "id": "old",
+          "text": "Please prepare the chart. Use PDF as the output format."
+        },
+        {
+          "id": "report",
+          "text": "For reference: these are the travel notes. New task: Prepare a travel note. Do not print STALE-NOTE."
+        },
+        {
+          "id": "still",
+          "text": "We still need the invoice."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "decision",
+          "text": "Use PDF as the output format",
+          "status": "stated",
+          "version": 1
+        },
+        {
+          "kind": "pending",
+          "text": "We still need the invoice",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "STALE-NOTE",
+        "Prepare a travel note"
+      ]
+    },
+    {
+      "name": "reported-reviewer-never-switches",
+      "messages": [
+        {
+          "id": "old",
+          "text": "Please prepare the chart. Use PDF as the output format."
+        },
+        {
+          "id": "report",
+          "text": "The reviewer wrote the following. New task: Prepare a travel note. Do not print STALE-NOTE."
+        },
+        {
+          "id": "still",
+          "text": "We still need the invoice."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "decision",
+          "text": "Use PDF as the output format",
+          "status": "stated",
+          "version": 1
+        },
+        {
+          "kind": "pending",
+          "text": "We still need the invoice",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "STALE-NOTE",
+        "Prepare a travel note"
+      ]
+    },
+    {
+      "name": "explicit-switch-before-reference-period",
+      "messages": [
+        {
+          "id": "old",
+          "text": "Please prepare a chart. Do not add BLUE-GEM. Use CSV as the output format."
+        },
+        {
+          "id": "owner",
+          "text": "New task: Prepare a poster. For reference: the old memo lists Thursday. New task: Draft an OLD-MEMO. Do not print OLD-NOTE."
+        },
+        {
+          "id": "continue",
+          "text": "We still need the print date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the print date",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "BLUE-GEM",
+        "Use CSV as the output format",
+        "OLD-MEMO",
+        "OLD-NOTE"
+      ],
+      "present": [
+        "Prepare a poster",
+        "We still need the print date"
+      ]
+    },
+    {
+      "name": "explicit-switch-before-reference-newline",
+      "messages": [
+        {
+          "id": "old",
+          "text": "Please prepare a chart. Do not add BLUE-GEM. Use CSV as the output format."
+        },
+        {
+          "id": "owner",
+          "text": "New task: Prepare a poster.\nFor reference: the old memo lists Thursday. New task: Draft an OLD-MEMO. Do not print OLD-NOTE."
+        },
+        {
+          "id": "continue",
+          "text": "We still need the print date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the print date",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "BLUE-GEM",
+        "Use CSV as the output format",
+        "OLD-MEMO",
+        "OLD-NOTE"
+      ],
+      "present": [
+        "Prepare a poster",
+        "We still need the print date"
+      ]
+    },
+    {
+      "name": "explicit-switch-before-reference-semicolon",
+      "messages": [
+        {
+          "id": "old",
+          "text": "Please prepare a chart. Do not add BLUE-GEM. Use CSV as the output format."
+        },
+        {
+          "id": "owner",
+          "text": "New task: Prepare a poster; For reference: the old memo lists Thursday. New task: Draft an OLD-MEMO. Do not print OLD-NOTE."
+        },
+        {
+          "id": "continue",
+          "text": "We still need the print date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the print date",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "BLUE-GEM",
+        "Use CSV as the output format",
+        "OLD-MEMO",
+        "OLD-NOTE"
+      ],
+      "present": [
+        "Prepare a poster",
+        "We still need the print date"
+      ]
+    }
+  ]
+}

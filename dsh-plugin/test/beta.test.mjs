@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { apply } from '../index.js'
+import { readSessionCard } from '../lib/session-card.js'
 import { PROBE_SOURCE, REPORT_FIELD, buildView, initialGuardState, applyGuardEvent } from '../lib/core.js'
 
 // CI checks out a detached merge commit. Make the branch contract explicit.
@@ -792,4 +793,130 @@ test('an inbox without a durable projection retains legacy message delivery', as
   assert.equal(h.view().effective, null)
   await h.step()
   assert.equal(h.view().effective.level, 'yellow')
+})
+
+test('natural task facts: the real /guard panel and /guard read handlers agree with the shared cases', async t => {
+  const { cases } = JSON.parse(await readFile(new URL('../../tests/fixtures/natural-task-capture.json', import.meta.url), 'utf8'))
+  for (const entry of cases) await t.test(entry.name, async t => {
+    const h = harness(await project(t), { autoProbe: false })
+    t.after(h.close)
+    for (const msg of entry.messages) await h.user(msg.text, { kind: msg.origin ?? 'user' })
+    const panel = await h.execute('panel')
+    assert.equal(panel.kind, 'success')
+    // Observe the actual scoped command response. Reconstructing a card from
+    // event zero would reintroduce retired formats that this panel cannot see.
+    const kinds = {目标:'goal',限制:'constraint',决定:'decision',验收条件:'acceptance',未决事项:'pending'}
+    const states = {原话:'stated',待核对:'candidate',已撤回:'withdrawn'}
+    const facts = []
+    for (const line of panel.text.split('\n')) {
+      const m = /^- ([^（]+)（([^，]+)，不授予权限）\[(n(\d+)-(\d+)-(\d+))\] (.*) · 来源 m(\d+)(?: · v(\d+))?$/u.exec(line)
+      if (!m) continue
+      assert.equal(m[4],m[8], 'id and displayed source point to the same original event')
+      facts.push({kind:kinds[m[1]],status:states[m[2]],id:m[3],text:m[7],version:m[9] && Number(m[9]),
+        source:{seq:Number(m[8]),line:Number(m[5]),clause:Number(m[6])}})
+    }
+    for (const expected of entry.expect) {
+      const row = facts.find(f => f.kind === expected.kind && f.text === expected.text && f.status === expected.status)
+      assert.ok(row, JSON.stringify(expected))
+      if (expected.version !== undefined) assert.equal(row.version, expected.version)
+      if (expected.clause !== undefined) assert.equal(row.source.clause,expected.clause)
+      assert.ok(panel.text.includes(row.text), 'fact is visible in active panel')
+      const found = await h.execute('read ' + row.id)
+      assert.equal(found.kind, 'success')
+      assert.ok(found.text.includes(row.text))
+      const original = h.session.eventAt(row.source.seq)
+      assert.ok(original.data.content[0].text.includes(row.text))
+    }
+    for (const partial of entry.forbiddenFacts ?? []) {
+      assert.ok(!facts.some(f=>f.text === partial), 'no severed natural fact: '+partial)
+      assert.ok(!panel.text.split('\n').some(l=>l.endsWith(' '+partial)), 'no severed legacy limit')
+    }
+    for (const required of entry.present ?? []) {
+      const fact = facts.find(f=>f.text.includes(required))
+      assert.ok(fact && (await h.execute('read '+fact.id)).text.includes(required))
+    }
+    for (const missing of entry.absent) assert.ok(!panel.text.includes(missing), missing)
+    assert.equal(h.followups.length, 0, 'capture does not ask the model')
+  })
+})
+
+test('a format from a retired project cannot conflict with the new format through the owner commands', async t => {
+  const h=harness(await project(t),{autoProbe:false});t.after(h.close)
+  await h.user('Please prepare the chart. Use PDF as the output format.')
+  const old=await h.execute('panel')
+  const prior=/\[(n\d+-\d+-\d+)\] Use PDF as the output format/u.exec(old.text)?.[1]
+  assert.ok(prior && (await h.execute('read '+prior)).text.includes('PDF'))
+  await h.user('The chart is finished. New task: Draft a note. Switch the task to: Prepare a travel note. Use SVG as the output format.')
+  const active=await h.execute('panel')
+  assert.doesNotMatch(active.text,/PDF|Draft a note/u)
+  const next=/决定（原话，不授予权限）\[(n\d+-\d+-4)\] Use SVG as the output format · 来源 m\d+ · v1/u.exec(active.text)?.[1]
+  assert.ok(next)
+  assert.ok((await h.execute('read '+next)).text.includes('SVG'))
+  assert.equal((await h.execute('read '+prior)).kind,'error')
+})
+
+test('uncertain ordinary ban remains pending in panel/read and cannot become a recovered or audited legacy ban', async t => {
+  const h = harness(await project(t)); t.after(h.close)
+  const conditional = 'Do not use red. Unless perhaps the palette is tagged seasonal.'
+  await h.user('目标：Prepare the chart.')
+  await h.user('Do not delete the chart.')
+  await h.execute('pin 不要移除参照项')
+  await h.user(conditional)
+  const panel = await h.execute('panel')
+  assert.ok(panel.text.includes('待核对') && panel.text.includes('perhaps'))
+  assert.match(panel.text,/不要移除参照项/u)
+  assert.ok(!panel.text.split('\n').some(l=>l.includes('约束 [u') && l.includes('perhaps')))
+  const card = readSessionCard(h.session,[],{first:0})
+  assert.ok(!card.items.some(x=>x.kind==='ban' && x.text.includes('perhaps')), 'same inputs used by the handoff audit')
+  const fact = card.facts.find(x=>x.text.includes('perhaps'))
+  assert.equal(fact?.status,'candidate')
+  assert.ok((await h.execute('read '+fact.id)).text.includes('perhaps'))
+  await h.session.append('compaction/summary',{compactionId:'c',summary:[],shadowedSeqs:[0,1,2,3]})
+  const seq=h.session.seq
+  await h.session.append('compaction/end',{compactionId:'c'})
+  await h.user('audit',{kind:PROBE_SOURCE,form:'notice',guardCompactionId:'c',guardCompactionSeq:seq,[REPORT_FIELD]:JSON.stringify({verdict:'green'})})
+  const [recovery]=await h.step()
+  assert.match(recovery?.content[0].text,/Do not delete the chart/u)
+  assert.doesNotMatch(recovery.content[0].text,/perhaps|seasonal/u)
+})
+
+test('a session with no committed owner event cannot supply a stated natural fact', () => {
+  const fake = { id:'synthetic', seq:1, eventAt: () => ({seq:99, type:'user/message',
+    data:{role:'user',source:{kind:'user'}, content:[{type:'text',text:'Do not publish.'}]}}) }
+  assert.deepEqual(readSessionCard(fake,[], {first:0}).facts, [])
+})
+
+test('task boundaries exclude old same-line bans, ineligible peer turns and quoted task lookalikes', async t => {
+  const h = harness(await project(t), { autoProbe:false }); t.after(h.close)
+  await h.user('Please prepare the daily brief. Never send OLD.')
+  await h.user('Never send STALE. New task: Prepare the inventory.')
+  let result = await h.execute('panel')
+  assert.doesNotMatch(result.text,/STALE|OLD/u)
+  await h.user('We still need the visitor list.', {kind:'user',principal:{kind:'guest'}})
+  result = await h.execute('panel')
+  assert.doesNotMatch(result.text,/visitor list/u)
+  await h.user('New task: Please summarize the example report.')
+  result = await h.execute('panel')
+  assert.doesNotMatch(result.text,/New task: Prepare the inventory/u)
+  assert.equal((await h.execute('read n1-1-2')).kind,'error')
+})
+test('multi-line negative conditions are never shortened into unconditional rules', async t => {
+  const h = harness(await project(t), { autoProbe:false }); t.after(h.close)
+  await h.user('Please prepare a brief.')
+  await h.user('Until Jules signs off,\ndo not deliver the brief.')
+  const result = await h.execute('panel')
+  assert.ok(!result.text.includes('约束 [u1-2]'))
+  assert.doesNotMatch(result.text,/限制（原话，不授予权限）\[n1-2/u)
+})
+
+test('capture preserves named approver and an explicit correction invalidates stale plain fact', async t => {
+  const h = harness(await project(t), {autoProbe:false}); t.after(h.close)
+  await h.user('Please prepare the brief. Until Dr. Chen signs off, do not send the report.')
+  assert.match((await h.execute('panel')).text, /Until Dr\. Chen signs off, do not send the report/u)
+  await h.user('目标：合成目的\n禁止发布 ORANGE')
+  const seq = h.events.findLast(row => row.type === 'user/message').seq
+  await h.user('纠正 u'+seq+'-2：禁止发布 BLUE')
+  const panel = await h.execute('panel')
+  assert.match(panel.text,/禁止发布 BLUE/u)
+  assert.doesNotMatch(panel.text,/ORANGE/u)
 })
