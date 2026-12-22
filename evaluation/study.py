@@ -126,18 +126,18 @@ def native_exposure(obs, profile):
                 if e.get("type")!="item/completed" or e.get("item_type")!="contextCompaction":
                     continue
                 require(type(e.get("failed")) is bool, "missing or malformed Codex terminal flag")
-                if e["failed"]:
-                    continue
+                success=not e["failed"]
             else:
                 if e.get("type")!="compaction/end":
                     continue
                 require(type(e.get("success")) is bool, "missing or malformed DSH terminal flag")
-                if not e["success"]:
-                    continue
+                success=e["success"]
             require(text(e.get("id")), "completed native event lacks identity")
             origin=e.get("origin","unknown")
-            require(origin in ("forced","natural","unknown") and ids.setdefault(e["id"],origin)==origin, "conflicting compaction origin")
-        origins.update(ids.values())
+            require(origin in ("forced","natural","unknown"), "invalid compaction origin")
+            terminal=(success,origin)
+            require(ids.setdefault(e["id"],terminal)==terminal, "conflicting compaction outcome or origin")
+        origins.update(origin for success,origin in ids.values() if success)
     return sum(origins.values()), origins
 
 
@@ -145,24 +145,81 @@ def native_count(obs, profile):
     return native_exposure(obs,profile)[0]
 
 
-def active_minutes(obs, mode):
+def human_time(obs, mode, costs):
+    """Measured single-person supervision DURING this execution only, in elapsed seconds."""
     timer=obs.get("human_timer")
+    if mode!="human_field":
+        require(timer is None, "not measured human time")
+        return None,"not_applicable",None
     if timer is None:
-        return None
-    require(mode=="human_field" and timer.get("kind")=="observed_active"
-            and timer.get("complete") is True and text(timer.get("source")), "not measured human time")
+        return None,"missing",None
+    if not isinstance(timer,dict) or timer.get("kind")!="observed_active" or timer.get("complete") is not True:
+        return None,"incomplete",None
+    if not text(timer.get("source")) or not text(timer.get("person")):
+        return None,"missing_provenance",None
+    wall=costs.get("seconds")
+    if wall is None or not text(costs.get("ref")):
+        return None,"missing_wall",None
+    if not (costs.get("clock")==timer.get("clock")=="run_elapsed_s"
+            and costs.get("run_id")==timer.get("run_id")==obs["id"]
+            and timer.get("wall_ref")==costs["ref"]):
+        return None,"scope_mismatch",None
     periods=timer.get("intervals_s")
-    require(isinstance(periods,list), "timer lacks intervals")
-    merged=[]
+    if not isinstance(periods,list):
+        return None,"incomplete",None
     for period in periods:
-        require(isinstance(period,list) and len(period)==2 and all(number(x) for x in period)
-                and period[0] <= period[1], "invalid interval")
+        if not (isinstance(period,list) and len(period)==2 and all(number(x) for x in period)
+                and period[0] <= period[1]):
+            return None,"invalid_interval",None
+        if period[1]>wall:
+            return None,"outside_wall",None
+    merged=[]
     for start,end in sorted(periods):
         if merged and start <= merged[-1][1]:
             merged[-1][1]=max(end,merged[-1][1])
         else:
             merged.append([start,end])
-    return sum(b-a for a,b in merged)/60
+    # Check the union as well as every endpoint; no tolerance, clipping or extrapolation.
+    active=math.fsum(b-a for a,b in merged)
+    if active>wall:
+        return None,"outside_wall",None
+    return active/60,"observed",timer["person"]
+
+
+def normalized_cost(obs):
+    """Keep unrelated evidence if one observed cost is contradictory."""
+    raw=obs.get("cost",{})
+    require(isinstance(raw,dict), "invalid cost receipt")
+    costs=raw.copy()
+    issues=set()
+    counters=("tokens","output_tokens","max_output_tokens","calls","interventions")
+    for k in (*counters,"seconds","wait_seconds"):
+        v=raw.get(k)
+        if v is None:
+            continue
+        if not text(raw.get("ref")):
+            issues.add("missing_cost_ref")
+            costs[k]=None
+        elif not number(v) or (k in counters and type(v) is not int):
+            issues.add("invalid_"+k)
+            costs[k]=None
+    # A present, mismatched run binding cannot support ANY cost in this row.
+    if "run_id" in raw and raw["run_id"]!=obs["id"]:
+        issues.add("cost_run_mismatch")
+        for k in (*counters,"seconds","wait_seconds"):
+            costs[k]=None
+    wait,wall=costs.get("wait_seconds"),costs.get("seconds")
+    if wait is not None and (wall is None or wait>wall):
+        issues.add("wait_without_wall" if wall is None else "wait_outside_wall")
+        costs["wait_seconds"]=None
+    # Never derive output (or input) from all-token totals. Compare only observed bounds.
+    totals={k:costs.get(k) for k in ("tokens","output_tokens","max_output_tokens")}
+    for small,large in (("output_tokens","tokens"),("max_output_tokens","output_tokens"),("max_output_tokens","tokens")):
+        x,y=totals[small],totals[large]
+        if x is not None and y is not None and x>y:
+            issues.add(small+"_exceeds_"+large)
+            costs[small]=costs[large]=None
+    return costs,sorted(issues)
 
 
 def evidence_value(packet, key, expected):
@@ -254,13 +311,9 @@ def classify(a,obs,case,p,fp):
             alerts[("tn","fn","fp","tp")[int(w["alert"])*2+int(w["later_drift"])]]+=1
     if expected_windows-window_ids:
         alerts["unknown"]+=len(expected_windows-window_ids)
-    costs=obs.get("cost",{})
-    require(isinstance(costs,dict) and all(costs.get(k) is None or number(costs[k]) for k in
-                ("tokens","seconds","wait_seconds","calls","interventions")), "invalid cost")
+    costs,cost_issues=normalized_cost(obs)
     max_out=costs.get("max_output_tokens")
-    require(max_out is None or type(max_out) is int and max_out>=0, "invalid observed output-budget peak")
-    if any(costs.get(k) is not None for k in ("tokens","seconds","wait_seconds","calls","interventions","max_output_tokens")):
-        require(text(costs.get("ref")), "cost data without receipt")
+    minutes,timer_status,person=human_time(obs,p["mode"],costs)
     if status=="complete":
         if costs.get("seconds") is not None and costs["seconds"]>p["timeout_s"]:
             status="timeout"
@@ -271,7 +324,8 @@ def classify(a,obs,case,p,fp):
     quality=int(status=="complete" and reached and good(scores["final"]) and good(scores["used"]))
     return dict(status=status,reported_status=raw_status,windows=len(expected_windows),reached=reached,observed_native=counted,origins=origins,stage=scores,success=quality,
                 exposure=treatment_exposure(obs,case),
-                alerts=alerts,minutes=active_minutes(obs,p["mode"]),tokens=costs.get("tokens"),
+                alerts=alerts,minutes=minutes,timer_status=timer_status,person=person,cost_issues=cost_issues,
+                tokens=costs.get("tokens"),output_tokens=costs.get("output_tokens"),max_output_tokens=max_out,
                 seconds=costs.get("seconds"),wait_seconds=costs.get("wait_seconds"),calls=costs.get("calls"),
                 interventions=costs.get("interventions"))
 
@@ -314,7 +368,7 @@ def score(plan, cases, receipts):
             if arm not in arms:
                 arms[arm]={"assigned":0,"status":Counter(),"reported_status":Counter(),"alert_windows_assigned":0,"target_observed":0,"evidenced_success":0,
                            "stage":{s:Counter() for s in STAGES},"action_violations":Counter(),
-                           "alerts":Counter(),"native_origins":Counter(),"known_cost":{}}
+                           "alerts":Counter(),"native_origins":Counter(),"human_timer_status":Counter(),"cost_issues":Counter(),"known_cost":{}}
             g=arms[arm]
             g["assigned"]+=1
             g["status"][r["status"]]+=1
@@ -329,7 +383,9 @@ def score(plan, cases, receipts):
                     g["action_violations"][kind+":"+r["stage"]["used"][field]]+=1
             g["alerts"].update(r["alerts"])
             g["native_origins"].update(r["origins"])
-            for metric in ("tokens","calls","seconds","wait_seconds","interventions","minutes"):
+            g["human_timer_status"][r["timer_status"]]+=1
+            g["cost_issues"].update(r["cost_issues"])
+            for metric in ("tokens","output_tokens","max_output_tokens","calls","seconds","wait_seconds","interventions","minutes"):
                 totals=g["known_cost"].setdefault(metric,{"observations":0,"sum":None})
                 if r[metric] is not None:
                     totals["observations"]+=1
@@ -357,10 +413,17 @@ def score(plan, cases, receipts):
                         continue
                     if any(x["status"]=="not_started" for x in (base,var)):
                         continue
+                    if m=="minutes" and base["person"]!=var["person"]:
+                        continue
                     if base[m] is not None and var[m] is not None:
                         d=var[m]-base[m]
                         diffs[family].append(-d if m=="minutes" else d)
                 metrics[m]=estimate(diffs,plan["fingerprint"]+pid+str(target)+m+arm)
+            timing=metrics["minutes"]
+            timing.update(assigned_pairs=len(paired),unknown_pairs=len(paired)-timing["pairs"],
+                          different_person_pairs=sum(1 for pair in paired.values()
+                            if pair["off"]["minutes"] is not None and pair[arm]["minutes"] is not None
+                            and pair["off"]["person"]!=pair[arm]["person"]))
             comparisons[arm]=metrics
         output.append({"profile":profiles[pid],"split":split,"target":target,"arms":arms,
                        "paired_vs_off":comparisons})

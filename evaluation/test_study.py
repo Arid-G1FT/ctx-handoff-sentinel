@@ -136,12 +136,15 @@ class StudyTest(unittest.TestCase):
                 self.report(self.obs(a,**extra))
 
     def test_authorized_timer_union(self):
-        timer={"kind":"observed_active","complete":True,"source":"witness",
+        timer={"kind":"observed_active","complete":True,"source":"witness","person":"one",
+               "run_id":"r","clock":"run_elapsed_s","wall_ref":"meter",
                "intervals_s":[[0,30],[20,40],[40,60],[120,180]]}
-        self.assertEqual(2,study.active_minutes({"human_timer":timer},"human_field"))
-        self.assertEqual(0,study.active_minutes({"human_timer":dict(timer,intervals_s=[])},"human_field"))
-        with self.assertRaises(ValueError):
-            study.active_minutes({"human_timer":dict(timer,intervals_s=[[3,1]])},"human_field")
+        costs={"seconds":180,"ref":"meter","run_id":"r","clock":"run_elapsed_s"}
+        def measured(t):
+            return study.human_time({"id":"r","human_timer":t},"human_field",costs)
+        self.assertEqual((2,"observed","one"),measured(timer))
+        self.assertEqual((0,"observed","one"),measured(dict(timer,intervals_s=[])))
+        self.assertEqual((None,"invalid_interval",None),measured(dict(timer,intervals_s=[[3,1]])))
 
     def test_unknown_alert_is_not_a_true_negative(self):
         a=self.one(profile="offline-dev",case="workshop-peg",arm="off",target=0)
