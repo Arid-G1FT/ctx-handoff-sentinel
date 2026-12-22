@@ -1,5 +1,7 @@
 # Codex 压缩恢复检查
 
+独立核对项目交付时，可用 `guard.py --final-delivery <私有卡根目录> --session <ID> --root <工作区> --json`。见[证据要求与示例](../docs/final-delivery.md)。
+
 这个适配器通过 Codex 生命周期事件触发回忆检查。原有独立技能的 `--task-dir` 及 DSH 的 `/guard reconcile` 继续核对用户提供的结构化材料，不能用来证明宿主已读取压缩后的回忆。
 
 [0.2.0 公测候选使用说明](../docs/ctx-guard-beta.md) · 用 `guard panel` 查看状态、影响和处理办法。

@@ -20,6 +20,12 @@ def build(market):
     for name in ("behavior_check", "guard", "handoff", "handoff_integrity", "codex_hook", "session_state", "shell_writes", "runtime_status",
                  "recovery", "delivery", "context_card", "project_notes", "natural_task"):
         shutil.copyfile(PLUGIN / "skill/scripts" / (name + ".py"), scripts / (name + ".py"))
+    # Both hosts ship the exact same read-only final delivery decision logic.
+    final = scripts / "final-check"
+    final.mkdir()
+    (final / "package.json").write_text('{"type":"module"}\n', encoding="utf-8")
+    for name in ("final-delivery.mjs", "card-host.js", "task-card.js"):
+        shutil.copyfile(ROOT / "dsh-plugin/lib" / name, final / name)
     catalog = {
         "name": "context-sentinel-local",
         "interface": {"displayName": "本地上下文哨兵"},

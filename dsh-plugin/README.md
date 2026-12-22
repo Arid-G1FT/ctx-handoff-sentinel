@@ -1,5 +1,7 @@
 # DSH Context Guard（上下文交接哨兵）
 
+`/guard reconcile final` 可分别核对提交、合并、测试、独立验收、实际部署。见[证据要求与示例](../docs/final-delivery.md)。
+
 [0.4.20 公测候选使用说明](../docs/ctx-guard-beta.md) · 只安装本插件即可。用 `/guard panel` 查看当前任务和待核验步骤。
 
 | 结果 | 判定 | 动作 |
