@@ -32,6 +32,7 @@
     "lib/handoff-restore.js",
     "lib/client.js",
     "lib/card-host.js",
+    "lib/final-delivery.mjs",
     "lib/task-card.js",
     "lib/natural-facts.js",
     "lib/session-card.js",

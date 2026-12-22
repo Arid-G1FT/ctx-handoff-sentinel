@@ -841,6 +841,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--assessment", help="override the assessment sidecar output path")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--save-report", action="store_true", help="best-effort save of stdin report and assessment")
+    mode.add_argument("--final-delivery", metavar="PRIVATE_CARD_ROOT", help="read-only artifact/receipt check for this session")
     mode.add_argument("--read-only", action="store_true", help="check stdin against the existing ledger without writes")
     mode.add_argument("--reconcile", metavar="JSON", help="attach scoped references to a current check, or preview a saved pair")
     parser.add_argument("--epoch", help="expected integer compaction epoch for --session")
@@ -850,6 +851,19 @@ def main(argv: list[str] | None = None) -> int:
 
     root = os.path.realpath(args.root)
     try:
+        if args.final_delivery:
+            if (not args.session or args.epoch is not None or args.report != "-" or args.assessment
+                    or args.state_dir or args.pins or args.session_files or args.baseline != 'HEAD'):
+                raise ValueError("final delivery takes only --root, --session, --final-delivery and --json")
+            here = Path(__file__).resolve()
+            helper = here.parent / "final-check" / "final-delivery.mjs"
+            if not helper.is_file() and here.parents[2].name == 'codex-plugin':  # Source checkout only.
+                helper = here.parents[3] / "dsh-plugin/lib/final-delivery.mjs"
+            node = shutil.which("node")
+            if not node or not helper.is_file():
+                raise ValueError("final delivery unavailable: Node.js or the bundled checker is missing")
+            return subprocess.run([node, str(helper), root, args.final_delivery, args.session,
+                                   "json" if args.json else "text"], check=False).returncode
         if args.epoch is not None and not args.session:
             raise ValueError("--epoch requires --session")
         try:
