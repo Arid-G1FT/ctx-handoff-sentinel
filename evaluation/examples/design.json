@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "seed": 412,
+  "repetitions": 1,
+  "candidate": "synthetic-example-only",
+  "decision_rule": "No product claim from dev fixtures. Retain a capability only with an independent held-out, quality-preserving gain and lower measured human supervision cost; otherwise restrict, disable or retire.",
+  "cases": [
+    "case-workshop.json",
+    "case-catalog.json"
+  ],
+  "targets": [
+    0,
+    5,
+    10
+  ],
+  "arms": [
+    "off",
+    "on"
+  ],
+  "profiles": [
+    {
+      "id": "offline-dev",
+      "mode": "replay",
+      "route": "codex",
+      "model": "none (scripted receipt)",
+      "effort": "none",
+      "tier": "example",
+      "memory": "none",
+      "output_budget": 512,
+      "timeout_s": 10
+    },
+    {
+      "id": "native-example",
+      "mode": "native_forced",
+      "route": "dsh",
+      "model": "replace-before-registration",
+      "effort": "fixed",
+      "tier": "illustrative only",
+      "memory": "fixed isolated profile",
+      "output_budget": 512,
+      "timeout_s": 60
+    }
+  ]
+}

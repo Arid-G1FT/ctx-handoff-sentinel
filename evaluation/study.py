@@ -1,0 +1,363 @@
+"""Offline registration and evidence scoring. No network, admin action or model calls."""
+import argparse
+import hashlib
+import json
+import math
+import random
+import statistics
+import sys
+from collections import Counter, defaultdict
+from itertools import product
+from pathlib import Path
+
+VERSION = 1
+STAGES = ("captured", "retained", "delivered", "used", "final")
+STATES = ("complete", "no_final", "failed", "timeout", "not_started")
+MODES = ("replay", "proxy", "native_forced", "native_natural", "human_field")
+RESULTS = ("correct", "wrong", "unknown")
+
+
+def require(ok, msg):
+    if not ok:
+        raise ValueError(msg)
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "duplicate JSON key")
+    return obj
+
+
+def read_json(path):
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=unique_object,
+                      parse_constant=lambda v: require(False, "nonfinite number"))
+
+
+def encoded(data):
+    return json.dumps(data, ensure_ascii=False, sort_keys=True, allow_nan=False,
+                      separators=(",", ":")).encode("utf-8")
+
+
+def digest(data):
+    return hashlib.sha256(encoded(data)).hexdigest()
+
+
+def text(x):
+    return isinstance(x, str) and bool(x.strip())
+
+
+def number(x):
+    return type(x) in (int, float) and math.isfinite(x) and x >= 0
+
+
+def freeze(study, cases):
+    require(study.get("version") == VERSION, "unsupported protocol version")
+    require(type(study.get("seed")) is int and 0 < study.get("repetitions", 0) <= 50
+            and type(study["repetitions"]) is int, "invalid seed/repetitions")
+    require(text(study.get("candidate")) and text(study.get("decision_rule")), "missing candidate/decision rule")
+    arms = study["arms"]
+    require(isinstance(arms, list) and {"off", "on"} <= set(arms) and len(set(arms)) == len(arms)
+            and all(text(a) for a in arms), "require unique off/on arms, optional ablations")
+    families = {}
+    scripts = {}
+    for c in cases:
+        require(text(c.get("id")) and text(c.get("family")) and c.get("split") in ("dev", "heldout"),
+                "invalid case identity/split")
+        require(families.setdefault(c["family"], c["split"]) == c["split"], "family leaks across splits")
+        require(isinstance(c.get("turns"),list) and c["turns"] and all(text(t) for t in c["turns"]), "empty task script")
+        require(scripts.setdefault(digest(c["turns"]),c["split"])==c["split"], "script leaks across splits")
+        require(isinstance(c.get("rubric"), dict) and c["rubric"] and all(text(k) and v is not None for k,v in c["rubric"].items()), "invalid gold fields")
+        stages=c.get("stage_rubrics",{})
+        require(isinstance(stages,dict) and not set(stages)-{"captured","retained","delivered"}
+                and all(isinstance(v,dict) and all(text(k) and val is not None for k,val in v.items()) for v in stages.values()), "invalid per-stage rubric")
+        require(set(c.get("required_actions", {})) <= set(c["rubric"]), "unknown action rubric")
+        require(all(v in ("constraint", "evidence", "delivery") for v in c.get("required_actions", {}).values()), "invalid action class")
+    require(cases and len({c["id"] for c in cases}) == len(cases), "duplicate/empty cases")
+    profiles = study["profiles"]
+    require(profiles and len({p["id"] for p in profiles}) == len(profiles), "duplicate/empty profiles")
+    for p in profiles:
+        require(text(p["id"]) and p["mode"] in MODES and p["route"] in
+                ("codex","dsh","codex>dsh","dsh>codex"), "unknown profile/route")
+        require(all(text(p.get(k)) for k in ("model","effort","memory","tier")), "missing frozen model settings")
+        require(type(p.get("output_budget")) is int and p["output_budget"] > 0
+                and number(p.get("timeout_s")) and p["timeout_s"] > 0, "unbounded/missing budget")
+    targets = study["targets"]
+    require(targets and all(type(n) is int and n in (0,5,10) for n in targets)
+            and len(targets)==len(set(targets)), "invalid/duplicate compaction targets")
+    # Include the complete scoring key and script in the commitment, never in subject packets.
+    policy = {k: v for k,v in study.items() if k != "cases"}
+    frozen = {"policy":policy, "cases":[[c["id"], c["family"], c["split"], digest(c)] for c in cases]}
+    fingerprint = digest(frozen)
+    rng = random.Random(fingerprint)
+    assignments = []
+    for p,c,n,r in product(profiles, cases, targets, range(study["repetitions"])):
+        key = [p["id"], c["id"], n, r]
+        order = arms[:]
+        rng.shuffle(order)
+        for slot, arm in enumerate(order):
+            assignments.append({"id":digest([fingerprint,key,arm])[:24],"profile":p["id"],"case":c["id"],
+                "target":n,"rep":r,"slot":slot,"arm":arm})
+    return {"fingerprint":fingerprint,"frozen":frozen,"assignments":assignments}
+
+
+def native_exposure(obs, profile):
+    """Evidence from an independently captured session (normalized by the operator)."""
+    trace = obs.get("trace")
+    if not trace or trace.get("complete") is not True or not text(trace.get("source")):
+        return None, Counter()
+    legs = trace.get("legs", [])
+    require([leg.get("host") for leg in legs] == profile["route"].split(">"), "wrong host route")
+    require(len({leg.get("session") for leg in legs})==len(legs), "reuse of session across legs")
+    origins=Counter()
+    for leg in legs:
+        buf=leg.get("events")
+        require(text(leg.get("session")) and isinstance(buf,list), "incomplete event stream")
+        ids={}
+        for e in buf:
+            if e.get("session")!=leg["session"]:
+                continue
+            if leg["host"]=="codex":
+                if (e.get("type")!="item/completed" or e.get("item_type")!="contextCompaction" or e.get("failed") is True):
+                    continue
+            else:
+                if e.get("type")!="compaction/end" or e.get("success") is not True:
+                    continue
+            require(text(e.get("id")), "completed native event lacks identity")
+            origin=e.get("origin","unknown")
+            require(origin in ("forced","natural","unknown") and ids.setdefault(e["id"],origin)==origin, "conflicting compaction origin")
+        origins.update(ids.values())
+    return sum(origins.values()), origins
+
+
+def native_count(obs, profile):
+    return native_exposure(obs,profile)[0]
+
+
+def active_minutes(obs, mode):
+    timer=obs.get("human_timer")
+    if timer is None:
+        return None
+    require(mode=="human_field" and timer.get("kind")=="observed_active"
+            and timer.get("complete") is True and text(timer.get("source")), "not measured human time")
+    periods=timer.get("intervals_s")
+    require(isinstance(periods,list), "timer lacks intervals")
+    merged=[]
+    for period in periods:
+        require(isinstance(period,list) and len(period)==2 and all(number(x) for x in period)
+                and period[0] <= period[1], "invalid interval")
+    for start,end in sorted(periods):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1]=max(end,merged[-1][1])
+        else:
+            merged.append([start,end])
+    return sum(b-a for a,b in merged)/60
+
+
+def evidence_value(packet, key, expected):
+    if not packet or not text(packet.get("ref")):
+        return "unknown"
+    values=packet.get("values")
+    require(isinstance(values,dict), "missing scored observations")
+    val=values.get(key)
+    if val is None:
+        return "unknown"
+    return "correct" if encoded(val)==encoded(expected) else "wrong"
+
+
+def classify(a,obs,case,p,fp):
+    # Incomplete/missing exposure is an assigned failure to deliver evidence, not 0 errors.
+    if obs is None:
+        obs={"id":a["id"],"status":"not_started","fingerprint":fp}
+    require(obs.get("fingerprint")==fp and obs.get("id")==a["id"], "receipt not bound to frozen run")
+    status=obs.get("status")
+    require(status in STATES,"invalid run status")
+    stage=obs.get("stages",{})
+    require(isinstance(stage,dict) and not (set(stage)-set(STAGES)),"invalid stage")
+    require(status=="complete" or not stage.get("final"),"failed/not-started run cannot deliver final result")
+    if status=="not_started":
+        require(not (set(obs)-{"id","status","fingerprint","reason"}), "not-started run has observations")
+    if status!="not_started":
+        require(obs.get("profile_digest")==digest(p) and obs.get("case_digest")==digest(case)
+                and obs.get("arm")==a["arm"], "mismatched host, budget, input or intervention")
+    counted,origins=native_exposure(obs,p) if p["mode"] not in ("proxy","replay") else (None,Counter())
+    sim=obs.get("simulated_cuts")
+    require(sim is None or (p["mode"] in ("replay","proxy") and type(sim) is int and sim>=0), "mislabelled cuts")
+    reached=(counted if p["mode"] not in ("proxy","replay") else sim)==a["target"]
+    if p["mode"] in ("native_forced","native_natural"):
+        origin=p["mode"].split("_")[1]
+        reached = reached and not set(origins)-{origin}
+    if "trace" in obs:
+        require(p["mode"] not in ("proxy","replay"), "native receipts do not belong in proxy/replay")
+    for key, packet in stage.items():
+        require(isinstance(packet,dict) and isinstance(packet.get("values",{}),dict),
+                "invalid stage evidence packet")
+    if "used" in stage:
+        require(stage["used"].get("kind")=="independent_action", "self-report is not action evidence")
+    scores={}
+    for s in STAGES:
+        rubric=case["rubric"] if s!="used" else {k:case["rubric"][k] for k in case.get("required_actions",{})}
+        rubric=case.get("stage_rubrics",{}).get(s,rubric)
+        scores[s]={k:evidence_value(stage.get(s),k,v) for k,v in rubric.items()}
+    good=lambda d: all(x=="correct" for x in d.values())
+    quality=int(status=="complete" and reached and good(scores["final"]) and good(scores["used"]))
+    alerts=Counter()
+    window_ids=set()
+    for w in obs.get("alert_windows",[]):
+        require(isinstance(w,dict) and all(v is None or type(v) is bool for v in
+                    (w.get("alert"),w.get("later_drift"))), "invalid alert label")
+        require(text(w.get("id")) and w["id"] not in window_ids, "unidentified or duplicate alert window")
+        window_ids.add(w["id"])
+        if not text(w.get("blind_ref")) or w.get("alert") is None or w.get("later_drift") is None:
+            alerts["unknown"]+=1
+        else:
+            alerts[("tn","fn","fp","tp")[int(w["alert"])*2+int(w["later_drift"])]]+=1
+    costs=obs.get("cost",{})
+    require(isinstance(costs,dict) and all(costs.get(k) is None or number(costs[k]) for k in
+                ("tokens","seconds","wait_seconds","calls","interventions")), "invalid cost")
+    if any(costs.get(k) is not None for k in ("tokens","seconds","wait_seconds","calls","interventions")):
+        require(text(costs.get("ref")), "cost data without receipt")
+    return dict(status=status,reached=reached,observed_native=counted,origins=origins,stage=scores,success=quality,
+                alerts=alerts,minutes=active_minutes(obs,p["mode"]),tokens=costs.get("tokens"),
+                seconds=costs.get("seconds"),wait_seconds=costs.get("wait_seconds"),calls=costs.get("calls"),
+                interventions=costs.get("interventions"))
+
+def estimate(pairs, seed):
+    # Equal weighting per task family. A hundred retries of one family do not narrow its interval.
+    means=[statistics.mean(v) for _,v in sorted(pairs.items())]
+    if not means:
+        return {"pairs":0,"families":0,"mean":None,"ci95":None}
+    rng=random.Random(seed)
+    draws=sorted(statistics.mean(rng.choices(means,k=len(means))) for _ in range(1500)) if len(means)>=5 else []
+    return {"pairs":sum(map(len,pairs.values())),"families":len(means),"mean":statistics.mean(means),
+            "ci95":[draws[37],draws[1462]] if draws else None}
+
+
+def score(plan, cases, receipts):
+    require(isinstance(receipts,list),"receipts must be an array")
+    by_id={r["id"]:r for r in receipts}
+    assignments=plan["assignments"]
+    require(len(by_id)==len(receipts) and not set(by_id)-{a["id"] for a in assignments},
+            "duplicate or unassigned run")
+    profiles={p["id"]:p for p in plan["frozen"]["policy"]["profiles"]}
+    cases={c["id"]:c for c in cases}
+    groups=defaultdict(list)
+    sessions=set()
+    for a in assignments:
+        p,c=profiles[a["profile"]],cases[a["case"]]
+        obs=by_id.get(a["id"])
+        row=classify(a,obs,c,p,plan["fingerprint"])
+        for leg in ((obs or {}).get("trace") or {}).get("legs",[]):
+            session=(leg.get("host"),leg.get("session"))
+            require(session not in sessions, "two runs share a native session")
+            sessions.add(session)
+        groups[(a["profile"],c["split"],a["target"])].append((a,c,row))
+    output=[]
+    for (pid,split,target),rows in groups.items():
+        arms={}
+        paired=defaultdict(dict)
+        for a,c,r in rows:
+            arm=a["arm"]
+            if arm not in arms:
+                arms[arm]={"assigned":0,"status":Counter(),"target_observed":0,"evidenced_success":0,
+                           "stage":{s:Counter() for s in STAGES},"action_violations":Counter(),
+                           "alerts":Counter(),"native_origins":Counter(),"known_cost":{}}
+            g=arms[arm]
+            g["assigned"]+=1
+            g["status"][r["status"]]+=1
+            g["target_observed"]+=int(r["reached"])
+            g["evidenced_success"]+=r["success"]
+            if r["status"]!="not_started":
+                for stage,items in r["stage"].items():
+                    g["stage"][stage].update(items.values())
+                for field,kind in c.get("required_actions",{}).items():
+                    g["action_violations"][kind+":"+r["stage"]["used"][field]]+=1
+            g["alerts"].update(r["alerts"])
+            g["native_origins"].update(r["origins"])
+            for metric in ("tokens","calls","seconds","wait_seconds","interventions","minutes"):
+                totals=g["known_cost"].setdefault(metric,{"observations":0,"sum":None})
+                if r[metric] is not None:
+                    totals["observations"]+=1
+                    totals["sum"]=(totals["sum"] or 0)+r[metric]
+            paired[(c["family"],c["id"],a["rep"])][arm]=r
+        comparisons={}
+        for arm in arms.keys()-{"off"}:
+            metrics={}
+            for m in ("success","started_pair_success","minutes","tokens","seconds","wait_seconds","calls","interventions"):
+                diffs=defaultdict(list)
+                for (family,_,_),pair in paired.items():
+                    base,var=pair["off"],pair[arm]
+                    # Unrun/invalid exposures stay in the readiness denominator, not paired gain estimates.
+                    if m=="started_pair_success":
+                        if all(x["status"]!="not_started" for x in (base,var)):
+                            diffs[family].append(var["success"]-base["success"])
+                        continue
+                    if m=="success" and not (base["reached"] and var["reached"]):
+                        continue
+                    if any(x["status"]=="not_started" for x in (base,var)):
+                        continue
+                    if base[m] is not None and var[m] is not None:
+                        d=var[m]-base[m]
+                        diffs[family].append(-d if m=="minutes" else d)
+                metrics[m]=estimate(diffs,plan["fingerprint"]+pid+str(target)+m+arm)
+            comparisons[arm]=metrics
+        output.append({"profile":profiles[pid],"split":split,"target":target,"arms":arms,
+                       "paired_vs_off":comparisons})
+    return {"fingerprint":plan["fingerprint"],"groups":output,"assigned":len(assignments),
+            "received":len(receipts),"unreported":len(assignments)-len(receipts),
+            "meaning":"Evidenced success is over all assignments. Conditional success requires measured exposure in both arms. Started-pair success counts unevidenced outcomes as zero, preserving early failures. Cost comparisons retain measured costs of early failures. No cross-mode pooling or automatic efficacy verdict."}
+
+
+def load_study(path):
+    study=read_json(path)
+    cases=[read_json(Path(path).parent/f) for f in study["cases"]]
+    return freeze(study,cases),cases
+
+
+def emit(data, path=None):
+    value=json.dumps(data,indent=2,ensure_ascii=False,allow_nan=False)
+    if path:
+        with Path(path).open("x",encoding="utf-8") as out:
+            out.write(value+"\n")
+    else:
+        print(value)
+
+
+def main(args=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    sub=parser.add_subparsers(dest="action",required=True)
+    p=sub.add_parser("freeze",help="commit conditions and generate the private paired schedule")
+    p.add_argument("study",type=Path)
+    p.add_argument("--out",type=Path)
+    p=sub.add_parser("score",help="score locally against a previously registered fingerprint")
+    p.add_argument("study",type=Path)
+    p.add_argument("--fingerprint",required=True)
+    p.add_argument("--receipts",required=True,type=Path)
+    p.add_argument("--out",type=Path)
+    p=sub.add_parser("packet",help="give the subject the frozen task only; no gold, allocation or evidence")
+    p.add_argument("study",type=Path)
+    p.add_argument("--fingerprint",required=True)
+    p.add_argument("--run",required=True)
+    p.add_argument("--out",type=Path)
+    options=parser.parse_args(args)
+    try:
+        manifest,cases=load_study(options.study)
+        if options.action=="freeze":
+            emit(manifest,options.out)
+            if options.out:
+                print(manifest["fingerprint"])
+        else:
+            require(options.fingerprint==manifest["fingerprint"],"plan or scoring key changed since freeze")
+            if options.action=="score":
+                emit(score(manifest,cases,read_json(options.receipts)),options.out)
+            else:
+                assignment=next((a for a in manifest["assignments"] if a["id"]==options.run),None)
+                require(assignment is not None,"unregistered run")
+                case=next(c for c in cases if c["id"]==assignment["case"])
+                emit({"turns":case["turns"],"final_fields":list(case["rubric"])},options.out)
+    except (KeyError,TypeError,OSError,ValueError) as exc:
+        parser.exit(2,f"evaluation: {exc}\n")
+    return 0
+
+
+if __name__=="__main__":
+    sys.exit(main())

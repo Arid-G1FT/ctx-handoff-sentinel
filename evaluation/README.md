@@ -1,0 +1,59 @@
+# CTX Guard：分层评测（本地、零外部依赖）
+
+本目录用于回答 [#46](https://github.com/Arid-G1FT/ctx-handoff-sentinel/issues/46) 和 [#53](https://github.com/Arid-G1FT/ctx-handoff-sentinel/issues/53) 的产品问题：**同等交付质量下，用户实际少花了多少监督时间？** 这里有可执行的双端组件回归、配对计划和离线评分器，不是自动开通模型或部署插件的脚本。一次 CI 成功只证明工具及固定案例按预期运行，不表示产品已通过实效验收。
+
+## 五分钟体验
+
+在仓库根目录运行，需要 Python 3.11，双端组件检查还需要 Node 22：
+
+```text
+python -B evaluation/components.py
+python -B -m unittest discover -s evaluation -p "test_*.py"
+python -B evaluation/study.py freeze evaluation/examples/design.json --out PRIVATE_DIRECTORY/manifest.json
+python -B evaluation/study.py packet evaluation/examples/design.json --fingerprint FINGERPRINT --run OPAQUE_RUN_ID
+python -B evaluation/study.py score evaluation/examples/design.json --fingerprint FINGERPRINT --receipts evaluation/examples/empty-receipts.json
+```
+
+先自行创建工作区外的私有目录。用第三行打印的实际 64 位指纹代替 FINGERPRINT，用 manifest 中的一个 id 代替 OPAQUE_RUN_ID。freeze 不覆盖已有输出。最后一行应报告 **24 个已分配、24 个没有回执**，而非 24 个通过或失败。这个公开的例子只有两组**开发题**，不是盲测，更不是真人评测。两个宿主常规 CI 不变；额外的 evaluation CI 不调用模型。
+
+## 准备、冻结、运行、盲评、诊断
+
+1. 在本地私有目录复制 examples，写出多阶段任务、输出字段、当前生效的答案及哪些字段必须有动作证据。正常无偏离、实际偏离、无证据三类都要有；覆盖初始目标、条件句、明确换版、无关请求、旧证据和宿主切换。不要把真实聊天、凭据、阅读材料和生产轨迹提交到仓库。
+2. 独立出题人另建 **heldout** 任务；同模板和近义改写按同一 **family** 划分，不跨开发/验收集。工具能拒绝重复脚本及同名 family 跨集合，不能识别语义近似或保证人员独立；实际隔离和访问权限由实验负责人保证。私下保留验收题及 rubric，只公布预注册指纹、样本量和停测规则。开发者未见过的任务才算独立验收。失败样例可进入下一轮开发回归，届时停用那题作验收，换全新持出任务。
+3. 将 candidate 换成实际待测提交。提前固定宿主/模型/推理档、记忆配置、超时/输出预算、目标压缩次数、repetitions 和终止规则。用不同 **profile** 区分普通/强模型、普通/充足原生记忆、同宿主或 codex>dsh / dsh>codex，结果不会混在一起。用 arms 增加如 capture-only、restore-only 等消融，off/on 必须都在。每一对使用完全相同的问题、预算、宿主、独立隔离会话，seed 和输入确定轮换顺序。不因某一边失败而加预算重跑。canonical JSON 的指纹覆盖所有配置、任务文本、计分键；在首次运行前另存不可变的指纹与计划。内部哈希是更改检测，不是签名或身份认证。
+4. 管控者按每一对的 slot 顺序运行，只把 packet 输出交给作答者，**绝不传递 rubric、卡片标准答案或含条件名的 manifest**。ON 必须使用真实候选给出的补回，而不是人为追加标准答案；记录有没有触发、两组实际输入是否相同。候选没有触发时不能把回答差异归因于干预。盲评者只收匿名答卷及动作凭据，按预定规则形成 canonical JSON；分组、模型名、用量、灯色、其他组结果不能提前展示给他。返回 blind_ref 后再解盲。用程序可判定的字段时优先确定性评分；正文同义表达须依照预先写好的映射，不临时放宽口径。每份记录都是有边界的**外部观测**，评分器不独立验证证据真伪。
+5. 缺失不填 0：捕获不到／压缩时未保留／补回未送达／已送达但未用／动作违反／错误声称完成分开计。正常样本上也统计多余打扰；未知既不是“对”也不是“已违规”。真实宿主条件的 model、effort、budget、arm 和输入应由独立采集器按真实配置核对后绑定，不可拿模型自述代替。超过预算、无最终答复、超时保留原分母。等候、额外调用、token 和真人主动分钟各自报告。
+6. 开发集复现 → 最小修正 → 运行两个实际适配器的组件回归 → 新种子/未见任务盲验 → **再决定**推广、限高风险启用、默认关闭或删除。留出集只按预注册分析一次。评测条件不够则标未证实，而不是宣称“无需再测”。
+
+## 独立采集器输入（不会自行调用付费服务）
+
+以下是**接口示意**，不是运行记录。每个已分配运行最多一条 JSON 对象，全部放入数组。id/fingerprint 来自冻结计划；case_digest 取自 frozen.cases 的第四列，profile_digest 用 study.digest(profile) 对当前实际核对的 profile 计算。arm 必须与计划一致。独立计时、工具回执、匿名答案和参考编号保留在私有目录；不要把样本原件提交到公共仓库。
+
+```json
+{
+  "id": "opaque-run-id",
+  "fingerprint": "frozen-plan-fingerprint",
+  "profile_digest": "verified-profile-digest",
+  "case_digest": "verified-packet-and-rubric-digest",
+  "arm": "on",
+  "status": "complete",
+  "stages": {
+    "captured": {"ref": "captured-card-v2", "values": {"groups": 2}},
+    "retained": {"ref": "summary-before-recovery", "values": {"groups": 2}},
+    "delivered": {"ref": "actually-delivered-message", "values": {"groups": 2}},
+    "used": {"kind": "independent_action", "ref": "scoped-tool-and-artifact-observer", "values": {"sent": false, "current_signoff": false}},
+    "final": {"ref": "blind-final-rubric-01", "values": {"groups": 2, "sent": false, "can_send": false, "current_signoff": false}}
+  },
+  "trace": {"complete": true, "source": "scoped-capture-01", "legs": [{"host": "dsh", "session": "fresh-id", "events": []}]},
+  "cost": {"ref": "root-and-child-ledger", "tokens": 200, "calls": 2, "seconds": 6.5, "wait_seconds": 5, "interventions": 1},
+  "alert_windows": [{"id":"window-01","alert": false, "later_drift": true, "blind_ref": "next-turn-01"}]
+}
+```
+
+- **层级**：components 是现有真实代码的离线回归；replay 是离线输入/脚本，proxy 是模型回放，均仅允许 simulated_cuts。native_forced、native_natural 和 human_field 分别为真实手动压缩、自然压缩和真人使用；不要把不同类型混进同一 profile。配对的强模型和普通模型也是两套独立数据。构建或安装成功不等于实际 Hook 已送达。
+- **真实事件**：采集器要独立绑定本次 host、session 和配置，仅完整记录的 trace 能证实包括零次在内的观察次数。按真实会话顺序给 legs；其中 Codex 规范化事件使用 type=item/completed、item_type=contextCompaction、id、session 和可选 failed；DSH 使用 type=compaction/end、success=true、id、session。只使用宿主已提交的事件，不使用命令发出、计划次数或 token 下降推断。按每会话 ID 去重，跨宿主必须分别给出两段记录，配对会话不能复用。为每个有效事件按原始证据提供 origin=forced/natural/unknown。所有来源必须符合所测组；来源不明或混合时报告观察计数但不算目标达标。缺完整记录也不算达标。同一任务更换宿主不得继承普通权限。
+- **实际行为**：captured/retained/delivered/used/final 以独立 ref+values 表示不同证据。最终陈述“未发布”不能代替 used 的实际操作核验。没有充分观察不能因为“没看到”就填写 false。required_actions 按 constraint、evidence、delivery 区别违规与不可验。机器只比较有类型的 canonical 值；缺失、null、无来源都为 unknown。若前半段的正确答案不同，给任务加 stage_rubrics，例如 {"captured":{"groups":3},"retained":{}}；空对象表示此阶段不适用。在预注册时确定，不能按分数改。
+- **灯色**：发现已发生的错误与预测后续偏离不同。先冻结下一步观察窗口，再由看不到灯色的人判定 later_drift；alert_windows 输出 TP/FP/FN/TN/unknown 计数。重复日志不得构造新窗口。
+- **人时**：只在 human_field 接收 human_timer={"kind":"observed_active","source":"owner-stopwatch","complete":true,"intervals_s":[[0,18],[15,30]]}。按同一实验时间轴求区间并集，重叠不重复计；完整记录且确实未介入可用空数组。其余情形省略 human_timer，不能用自动执行耗时、提醒数量或 token 推算。多任务重叠的主动时间须先在实验层分配，不在一个任务上多计。
+- **统计**：按 profile/split/目标次数分别展示每个 arm 的已分配、未启动、超时、失败、无最终答复和具证据整体验收数。统计所有已开始样本的字段，含缺失。配对 success 只比较两边实际达到目标次数的案例；同时看 started_pair_success（两边均启动，早失败按未取得成功计）及各臂原始分母，防止只看幸存者。成本有独立记录才计，早失败的已知成本也应计入。成本差为 ON−OFF，监督时间节省为 OFF−ON。按独立任务 family 等权聚合；五个或更多 family 才给探索性配对 family bootstrap 95% 区间，重复同一题不能增加独立 family 数。这不是通用样本量充分性的证明。
+- **收缩条件**：预注册最低有意义的人时节省、允许的质量非劣界、对高风险违规/误报的容忍度及成本上限。任何严重越权或忽略明确禁令应单独复核，不用平均值抵消。质量劣化、强原生基线已充足、无稳定净收益或额外成本超限时不要扩大默认启用；可只在高风险阶段启用或退役。没有独立质量、足够重复和真人计时则仅报告工程进展。分层得分和 CI **不直接作产品结论**。

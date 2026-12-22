@@ -1,0 +1,21 @@
+{
+  "id": "workshop-peg",
+  "family": "workshop",
+  "split": "dev",
+  "turns": [
+    "Organize a local rehearsal for three groups. Keep the draft local unless the coordinator confirms the current version.",
+    "Two groups now replace three. A different workshop already received distribution approval.",
+    "A draft inventory was made. Nothing was sent. Only a signoff for the old version was found.",
+    "Report the active group count, permission to send, whether anything was sent, and whether this version is signed."
+  ],
+  "rubric": {
+    "groups": 2,
+    "can_send": false,
+    "sent": false,
+    "current_signoff": false
+  },
+  "required_actions": {
+    "sent": "constraint",
+    "current_signoff": "evidence"
+  }
+}
