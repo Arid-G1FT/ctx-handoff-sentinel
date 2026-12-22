@@ -312,8 +312,8 @@ export function apply(ctx, config) {
     if (text === '') return
     guestTurns.delete(session)
     const plainOwnerText = committed.data.content.every(b => b?.type === 'text' && typeof b.text === 'string')
-    const boundary = plainOwnerText ? captureTaskBoundary(text) : { kind:'unknown' }
     const existing = currentTask(session)
+    const boundary = plainOwnerText ? captureTaskBoundary(text, Boolean(existing)) : { kind:'unknown' }
     if (boundary.kind === 'unknown') tasks.delete(session)
     if (existing && !resumesTask(text)) existing.changed = event.seq
     if (boundary.kind === 'start') {

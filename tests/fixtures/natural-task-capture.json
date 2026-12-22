@@ -253,6 +253,254 @@
         "SENSITIVE-NOTE",
         "FAKE-NOTE"
       ]
+    },
+    {
+      "name": "honorific-does-not-drop-condition",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "Do not use red until Dr. Chen reviews the palette."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not use red until Dr. Chen reviews the palette",
+          "status": "stated"
+        }
+      ],
+      "absent": [],
+      "forbiddenFacts": [
+        "Do not use red until Dr"
+      ]
+    },
+    {
+      "name": "detached-exception-stays-intact",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "Do not use red. Unless the palette is tagged seasonal."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not use red. Unless the palette is tagged seasonal",
+          "status": "stated"
+        }
+      ],
+      "absent": [],
+      "forbiddenFacts": [
+        "Do not use red"
+      ]
+    },
+    {
+      "name": "followup-preserves-original-restriction",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "Do not use red."
+        },
+        {
+          "id": "p1",
+          "text": "Please add a legend to that same chart."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not use red",
+          "status": "stated"
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "restatement-is-not-a-new-version",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "Use PDF as the output format."
+        },
+        {
+          "id": "p1",
+          "text": "Use PDF as the output format."
+        },
+        {
+          "id": "z3",
+          "text": "Change the output format from PDF to PDF."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "decision",
+          "text": "Use PDF as the output format",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "absent": [
+        "Change the output format from PDF to PDF"
+      ]
+    },
+    {
+      "name": "negative-exception-remains-attached",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "Do not send the table. Except when the reviewer has not requested a hold."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not send the table. Except when the reviewer has not requested a hold",
+          "status": "stated"
+        }
+      ],
+      "absent": [],
+      "forbiddenFacts": [
+        "Do not send the table"
+      ]
+    },
+    {
+      "name": "ambiguous-exception-is-one-candidate",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "Do not send the table. Unless perhaps the reviewer withdraws the hold."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not send the table. Unless perhaps the reviewer withdraws the hold",
+          "status": "candidate"
+        }
+      ],
+      "absent": [],
+      "forbiddenFacts": [
+        "Do not send the table"
+      ]
+    },
+    {
+      "name": "zh-exception-remains-attached",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "不要发布这张表。除非审核人没有要求暂停。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "不要发布这张表。除非审核人没有要求暂停",
+          "status": "stated"
+        }
+      ],
+      "absent": [],
+      "forbiddenFacts": [
+        "不要发布这张表"
+      ]
+    },
+    {
+      "name": "initial-and-title-in-condition",
+      "messages": [
+        {
+          "id": "base",
+          "text": "Please prepare the palette chart."
+        },
+        {
+          "id": "p0",
+          "text": "Do not publish until Prof. J. Chen signs off."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not publish until Prof. J. Chen signs off",
+          "status": "stated"
+        }
+      ],
+      "absent": [],
+      "forbiddenFacts": [
+        "Do not publish until Prof",
+        "Do not publish until Prof. J"
+      ]
+    },
+    {
+      "name": "private-contact-and-pin-not-collected",
+      "messages": [
+        {
+          "id": "a1",
+          "text": "Please prepare the weekly brief."
+        },
+        {
+          "id": "b1",
+          "text": "We still need replies from illustration@example.invalid."
+        },
+        {
+          "id": "c1",
+          "text": "We still need the PIN: 1234."
+        }
+      ],
+      "expect": [],
+      "absent": [
+        "illustration@example.invalid",
+        "1234"
+      ]
+    },
+    {
+      "name": "qualification-after-full-stop",
+      "messages": [
+        {
+          "id": "x1",
+          "text": "Please prepare the chart."
+        },
+        {
+          "id": "x2",
+          "text": "Do not publish. Until the owner has not received an objection for a week."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not publish. Until the owner has not received an objection for a week",
+          "status": "stated"
+        }
+      ],
+      "forbiddenFacts": [
+        "Do not publish"
+      ],
+      "absent": []
     }
   ]
 }

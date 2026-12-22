@@ -815,9 +815,19 @@ test('natural task facts: the real /guard panel and /guard read handlers agree w
       const original = h.session.eventAt(row.source.seq)
       assert.ok(original.data.content[0].text.includes(row.text))
     }
+    for (const partial of entry.forbiddenFacts ?? []) {
+      assert.ok(!facts.some(f=>f.text === partial), 'no severed natural fact: '+partial)
+      assert.ok(!panel.text.split('\n').some(l=>l.endsWith(' '+partial)), 'no severed legacy limit')
+    }
     for (const missing of entry.absent) assert.ok(!panel.text.includes(missing), missing)
     assert.equal(h.followups.length, 0, 'capture does not ask the model')
   })
+})
+
+test('a session with no committed owner event cannot supply a stated natural fact', () => {
+  const fake = { id:'synthetic', seq:1, eventAt: () => ({seq:99, type:'user/message',
+    data:{role:'user',source:{kind:'user'}, content:[{type:'text',text:'Do not publish.'}]}}) }
+  assert.deepEqual(readSessionCard(fake,[], {first:0}).facts, [])
 })
 
 test('task boundaries exclude old same-line bans, ineligible peer turns and quoted task lookalikes', async t => {

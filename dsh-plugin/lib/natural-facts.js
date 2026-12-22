@@ -49,9 +49,25 @@ export function naturalRows(text) {
   }
   const rows = []
   for (const [line,raw] of text.split(/\r?\n/u).entries()) {
-    const segments = raw.trim().split(/(?<=[。！？])|(?<=[.!?])\s+(?=(?:please|help|our|i|we|the|new|switch|only|before|after|until|unless|once|when|if|never|do\b|don't|must|change|use|withdraw|remove|cancel|still|the task)\b)/iu)
+    const segments = []
+    let start = 0
+    // Slice the source, never reconstruct it: punctuation/spacing inside a
+    // condition belongs to that condition. A capital letter is not a boundary.
+    for (const match of raw.matchAll(/[。！？;；]|[.!?](?=\s|$)/gu)) {
+      const end = match.index + match[0].length
+      const next = raw.slice(end).trimStart()
+      const prefix = raw.slice(start, match.index).trimEnd()
+      const qualifier = /^(?:unless|except|but|only if|provided that|subject to)\b|^(?:除非|但(?:是)?|不过|前提是|例外|除外)/iu
+      const head = /^(?:please|help|i|we|our|the|it|new|switch|only|before|after|until|unless|once|when|if|never|do|don't|must|change|use|withdraw|remove|cancel|still|acceptance)\b/iu
+      const abbrev = /(?:\b(?:dr|mr|mrs|ms|prof|sr|jr|st|vs|etc|fig|no)|\b[a-z]|(?:\b[a-z]\.)+[a-z])$/iu
+      const attached = ban.test(prefix) && !accept.test(next) && /^(?:until|if|when|after|before|without)\b|^(?:直到|如果|只有|待|未获|要是)/iu.test(next)
+      if (attached || qualifier.test(next) || match[0] === '.' && next && (abbrev.test(prefix) || !head.test(next))) continue
+      segments.push(raw.slice(start, end))
+      start = end
+    }
+    if (start < raw.length) segments.push(raw.slice(start))
     for (const [clause,segment] of segments.entries()) {
-      const sentence = segment.trim().replace(/[。.!！?？]+$/u,'')
+      const sentence = segment.trim().replace(/[。.!！?？;；]+$/u,'')
       if (!sentence) continue
       const parsed = classify(sentence)
       rows.push({line,clause,text:sentence,...(parsed ?? {}), ...(/[?？]$/u.test(segment.trim()) && parsed ? {status:'candidate'} : {})})
@@ -71,6 +87,8 @@ export function addNatural(facts, row, seq, session) {
     const old = facts.findLast(f=>f.key === 'output-format' && f.status !== 'candidate')
     const active = old?.status === 'stated' ? old.value : undefined
     const { op,before,value } = row.edit
+    // The original source/revision already witnesses a repeated choice.
+    if (active !== undefined && value === active && (op === 'set' || op === 'replace' && before === active)) return
     if (op === 'set' && active !== undefined && value !== active || op !== 'set' && before !== active) {
       fact.status = 'candidate'
     } else {

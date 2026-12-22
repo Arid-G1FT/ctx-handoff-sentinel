@@ -50,8 +50,21 @@ class SpontaneousCard(unittest.TestCase):
                     ref = re.search(r"\[([a-f0-9]{16})\]", ask("find " + fact["source"]))
                     self.assertIsNotNone(ref)
                     self.assertIn(fact["source"], ask("read " + ref[1]))
+                for partial in case.get("forbiddenFacts", []):
+                    self.assertNotIn(partial, [r["text"] for r in rows])
                 for absent in case["absent"]:
                     self.assertNotIn(absent, card)
+
+    def test_no_asserted_natural_fact_without_resolvable_turn(self):
+        self.event("no-src", "SessionStart", source="startup")
+        for turn in (None, "", "invalid#123"):
+            self.event("no-src", "UserPromptSubmit", prompt="Use CSV as the output format.", turn_id=turn)
+        rows = [json.loads(s) for s in self.event("no-src", "UserPromptSubmit", prompt="guard card").splitlines() if s.startswith("{")]
+        self.assertFalse(any(r.get("factKind") for r in rows))
+        self.event("no-src", "UserPromptSubmit", prompt="Do not send the chart.")
+        rows = [json.loads(s) for s in self.event("no-src", "UserPromptSubmit", prompt="guard card").splitlines() if s.startswith("{")]
+        local = [r for r in rows if "Do not send" in r["text"]]
+        self.assertTrue(all(r.get("status") == "candidate" and r["source"] == "unverified:user-turn" for r in local))
 
     def test_quiet_replay_and_no_cross_scope(self):
         self.event("task", "SessionStart", source="startup")

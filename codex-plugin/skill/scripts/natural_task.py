@@ -36,13 +36,26 @@ def opaque(text):
 TAIL = re.compile(r"^(?:unless|except|but|only if|provided that|subject to)\b|^(?:除非|但(?:是)?|不过|前提是|仅当|否则)", re.I)
 
 
+# A full stop is a poor boundary in names, honorifics, decimals and prose.
+# Split English prose only before a known independent sentence head, and only
+# when the previous token is not an abbreviation/initial. Otherwise retain
+# the whole source span. Semicolons and CJK punctuation still preserve tails.
+EN_HEAD = re.compile(r"^(?:please|help|i|we|our|the|it|new|switch|only|before|after|until|unless|once|when|if|never|do|don't|must|change|use|withdraw|remove|cancel|still|acceptance|only)\b", re.I)
+ABBREV = re.compile(r"(?:\b(?:dr|mr|mrs|ms|prof|sr|jr|st|vs|etc|fig|no)|\b[A-Za-z]|(?:\b[A-Za-z]\.)+[A-Za-z])$", re.I)
+
+
 def segments(text):
     # An exception may follow a semicolon or a period. Preserve the original
     # separator and intervening text rather than detaching it from the rule.
     start, index = 0, 1
     for m in TERMINATOR.finditer(text):
         prefix = text[start:m.start()].rstrip()
-        if TAIL.match(text[m.end():].lstrip()) or (prefix.endswith((",", "，", ":","："))
+        following = text[m.end():].lstrip()
+        if m.group() == "." and following and (ABBREV.search(prefix) or not EN_HEAD.match(following)):
+            continue
+        if LIMIT.match(prefix) and not ACCEPT.match(following) and re.match(r"^(?:until|if|when|after|before|without)\b|^(?:直到|如果|只有|待|未获|要是)", following, re.I):
+            continue
+        if TAIL.match(following) or (prefix.endswith((",", "，", ":","："))
                 and re.match(r"^(?:if|until|before|unless|when)\b|^(?:如果|除非|在|只有|未经|要是)", prefix.lstrip(), re.I)):
             continue
         sentence = text[start:m.start()].strip()
@@ -94,7 +107,7 @@ def collect(state, text, turn):
                          and f["status"] in ("stated", "withdrawn")), None)
             active = last if last and last["status"] == "stated" else None
             matches = active is not None and active["value"] == values[0].casefold()
-            if op == "set" and matches:
+            if matches and (op == "set" or (op == "replace" and values[-1].casefold() == active["value"])):
                 continue  # restating the same value does not create a new revision
             if (op in ("replace", "withdraw") and not matches) or (op == "set" and active and not matches):
                 entry["status"] = "candidate"  # an ungrounded change never voids a known decision

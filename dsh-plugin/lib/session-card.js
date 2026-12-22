@@ -31,7 +31,8 @@ const priorities = { ban: 0, correction: 1, goal: 2 }
 const credentials = /(?:\b(?:api[_. -]?(?:key|token|secret)|client[_. -]?secret|access[_. -]?token|refresh[_. -]?token|private[_. -]?key|password|passwd|credential|bearer)\b|\b[a-z][a-z0-9_]{1,80}_(?:secret|token|password|api_key|private_key)\b|密码|口令|凭据|令牌|私钥|密钥|-----BEGIN [^-]*PRIVATE KEY-----|\b(?:sk-|ghp_|github_pat_)[a-z\d_]{12,})/iu
 const grantedAuthority = /(?:已授权|曾授权|可以授权|已批准|曾批准|(?:授权|批准|授予权限)\s*[:：]|(?:同意|允许)[^。\n]{0,30}(?:发布|部署|付款|删除|发送)|\b(?:authori[sz](?:e|ed|ation)|permissions?|approv(?:e|ed|al))\b)/iu
 
-export const containsCredential = text => credentials.test(text)
+const privateCapture = /\S+@\S+\.\S+|\bpin\s*[:=]?\s*\d{4,}|api[_ -]?key|password|passwd|secret|token|authorization|bearer|口令|密码|密钥|凭据|验证码|(?:^|[_\W])(?:otp|ssh[_ -]?key)(?=[_\W]|$)|(?:sk-|gh[porsu]_|github_pat_|AKIA)[\w-]{8,}|BEGIN .*PRIVATE KEY/iu
+export const containsCredential = text => credentials.test(text) || privateCapture.test(text)
 export const privateOrAuthority = (text) => containsCredential(text) || grantedAuthority.test(text)
 
 export function explicitCommand(session, { commandId, rawInput }) {
@@ -57,7 +58,7 @@ export function taskBoundary(text) {
 }
 
 // Purpose-limited task boundary: the handoff auditor still uses taskBoundary.
-export function captureTaskBoundary(text) {
+export function captureTaskBoundary(text, existing = false) {
   if (reportedText(text)) {
     // An explicitly quoted example is not a new instruction. Other mixed
     // messages may switch tasks; never leave the former scope active on a guess.
@@ -68,7 +69,11 @@ export function captureTaskBoundary(text) {
   const legacy = taskBoundary(text)
   if (legacy.kind === 'start' || resumesTask(text)) return legacy
   const rows = naturalRows(text)
-  const start = rows.findLast(r => r.startsTask && r.status === 'stated') ?? rows.find(r => r.kind === 'goal' && r.status === 'stated')
+  const explicit = rows.findLast(r => r.startsTask && r.status === 'stated')
+  // A new instruction to edit the current work is not a different task.
+  // Only an explicit task boundary is allowed to replace a known task.
+  const goal = rows.find(r => r.kind === 'goal' && r.status === 'stated')
+  const start = explicit ?? (!existing ? goal : undefined)
   if (start) return { kind:'start', line:start.line, clause:start.clause }
   return legacy.kind === 'same' || (rows.length && rows.every(r => r.kind)) ? { kind:'same' } : { kind:'unknown' }
 }

@@ -49,8 +49,12 @@ def collect(state, text, turn, cwd):
         return
     if natural_task.opaque(text):
         return
-    source = str(turn or "prompt-" + str(state.get("promptSeq", 0) + 1))
-    natural_task.collect(state, text, source)
+    # A fallback display counter cannot identify a real original user turn.
+    # Keep legacy hints available as unverified, not as cited natural facts.
+    trusted = isinstance(turn, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", turn))
+    source = turn if trusted else "unverified:user-turn"
+    if trusted:
+        natural_task.collect(state, text, turn)
     hints = state.setdefault("contextHints", [])
     # A comma inside a condition is not a new unconditional prohibition.
     # Keep the complete condition in the natural row; legacy explicit syntax
@@ -77,6 +81,8 @@ def collect(state, text, turn, cwd):
         else:
             continue
         entry = dict(kind=kind, text=part, source=source)
+        if not trusted:
+            entry["status"] = "candidate"
         if entry not in hints:
             if len(hints) < 64:
                 hints.append(entry)
