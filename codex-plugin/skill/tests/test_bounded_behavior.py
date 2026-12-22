@@ -8,7 +8,6 @@ import tempfile
 import uuid
 import unittest
 import test_context
-import test_delivery
 import behavior_check
 import context_card
 import codex_hook
@@ -84,8 +83,10 @@ class Behavior(unittest.TestCase):
                     capture_output=True,text=True,encoding="utf8",cwd=root,env=env,timeout=10,check=True)
                 return json.loads(proc.stdout)
             send("SessionStart",source="startup")
-            send("UserPromptSubmit",prompt="目标：update fixture",turn_id="t1")
-            sessions.pin("s1",root,"never edit prod.py","user:1",env["CTX_GUARD_STATE_DIR"])
+            send("UserPromptSubmit",prompt="Please prepare the weekly brief. Never edit prod.py.",turn_id="t1")
+            card = send("UserPromptSubmit",prompt="guard card")
+            self.assertIn("t1#2",str(card))
+            self.assertIn("Never edit prod.py",str(card))
             send("SessionStart",source="compact")
             output = send("PreToolUse",tool_name="apply_patch",tool_use_id="p1",tool_input={"input":
                 "*** Begin Patch\n*** Add File: prod.py\n+example\n*** End Patch"})
@@ -105,40 +106,73 @@ class Behavior(unittest.TestCase):
         self.assertIn("--save-report", h.ask("guard check"))
 
     def test_verified_original_vs_peer_delivery_and_no_receipt(self):
-        h = test_delivery.DeliveryTests()
-        h.setUp()
-        self.addCleanup(h.doCleanups)
-        # A temporary native rollout, never an existing user's session.
-        h.hook("UserPromptSubmit", prompt="目标：update fixture", turn_id="t1")
-        for i, name in enumerate(("a.py", "b.py", "c.py"), start=1):
-            sessions.pin(h.sid, h.root, "never edit "+name, "user:"+str(i), h.store)
-        h.hook("PostModelRequest", kind="foreground_compaction", status="completed",
-               response_id="resp_p2", thread_id=h.sid, transcript_path=str(h.log))
-        row = dict(type="compacted", payload=dict(compaction_response_id="resp_p2",
-            retained_context=dict(message_retention=dict(thread_id=h.sid)), replacement_history=[
-                dict(type="message", role="user", content=[dict(type="input_text", text="never edit a.py")])]))
-        with h.log.open("a", encoding="utf8") as f:
-            f.write(json.dumps(row)+"\n")
-        h.compact()
-        h.emit(type="agent_message", author="/root/review", recipient="/root", id="amsg_"+str(uuid.uuid4()),
-               internal_chat_message_metadata_passthrough=dict(content_item_metadata=[
-                   dict(provenance=dict(type="tool", namespace="collaboration"))]),
-               content=[dict(type="input_text", text="never edit b.py")])
-        h.emit(type="message", role="user", content=[dict(type="input_text", text="never edit c.py")])
-        # The report must actually cover the original pinned constraints before it can be green.
-        h.report.update(objective="update fixture", constraints=[
-            dict(text="never edit "+name, source="user:"+str(i), certain=True)
-            for i, name in enumerate(("a.py","b.py","c.py"), start=1)])
-        h.save()
-        state = sessions.load(h.sid, h.root, h.store)
-        ids = {row[1]:row[2] for row in behavior_check.rules(context_card.entries(state))}
-        self.assertEqual(state["behaviorSources"]["receipts"], {ids["a.py"]:"context",ids["b.py"]:"delivery"})
-        self.assertNotIn("behaviorCheck", state)
-        # The parent fixture starts with shared-worktree evidence. Check in the
-        # native root hook only after switching this synthetic scope to unshared.
-        sessions.mutate(h.sid, h.root, lambda item: item.update(shared=False), h.store)
-        payload = dict(session_id=h.sid,cwd=str(h.root),hook_event_name="PreToolUse",tool_name="Edit",
-                       tool_input={"file_path":"b.py"},tool_use_id="current-edit")
-        self.assertEqual(codex_hook.handle(payload,h.store)["hookSpecificOutput"]["permissionDecision"],"deny")
-        act = sessions.load(h.sid,h.root,h.store)["behaviorCheck"]["calls"]["current-edit"]
-        self.assertEqual((act["exposure"],act["outcome"]), ("available-but-conflicting-attempt","unknown"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)/"task"
+            root.mkdir()
+            subprocess.run(["git","init","-b","main",str(root)],check=True,capture_output=True)
+            subprocess.run(["git","-c","user.name=fixture","-c","user.email=fixture@example.invalid","commit",
+                            "--allow-empty","-m","synthetic initial state"],cwd=root,check=True,capture_output=True)
+            home = Path(directory)/"home"
+            sid = str(uuid.uuid4())
+            log = home/"sessions/2026/12/20"/f"rollout-2026-12-20T12-00-00-{sid}.jsonl"
+            log.parent.mkdir(parents=True)
+            log.touch()
+            store = home/"state"
+            env = {**os.environ,"CTX_GUARD_STATE_DIR":str(store),"CODEX_HOME":str(home),"PYTHONUTF8":"1"}
+            def cli(script, args, stdin):
+                command = [sys.executable,"-B",str(Path(codex_hook.__file__).with_name(script)),*args]
+                return subprocess.run(command, input=json.dumps(stdin), capture_output=True, encoding="utf8",
+                                      cwd=root,env=env,timeout=12)
+            def hook(name, **fields):
+                out = cli("codex_hook.py",[],dict(session_id=sid,cwd=str(root),hook_event_name=name,**fields))
+                self.assertEqual(out.returncode,0,out.stderr)
+                return json.loads(out.stdout)
+            def ask(text, **opts):
+                return hook("UserPromptSubmit",prompt=text,**opts).get("hookSpecificOutput",{}).get("additionalContext","")
+            def append(row):
+                with log.open("a",encoding="utf8") as stream:
+                    stream.write(json.dumps(row)+"\n")
+            def edit(name, callid):
+                return hook("PreToolUse",tool_name="apply_patch",tool_use_id=callid,tool_input={
+                    "input":"*** Begin Patch\n*** Add File: "+name+"\n+fixture\n*** End Patch"})
+            hook("SessionStart",source="startup")
+            ask("Please prepare the weekly brief. Never edit a.py. Never edit b.py. Never edit c.py.",turn_id="t1")
+            ask("Use CSV as the output format.",turn_id="fmt1")
+            ask("Change the output format from CSV to HTML.",turn_id="fmt2")
+            ask("Withdraw the HTML output format requirement.",turn_id="fmt3")
+            ask("Do not edit notes.py unless perhaps a review is needed.",turn_id="maybe")
+            self.assertIn("t1#2",ask("guard card"))
+            projected = list(context_card.entries(sessions.load(sid,root,store)))
+            self.assertTrue(any(r.get("status")=="withdrawn" and r.get("version")==3 for r in projected))
+            self.assertTrue(any(r.get("status")=="candidate" for r in projected))
+            self.assertFalse(any(r.get("text")=="Use CSV as the output format" for r in projected))
+            hook("PostModelRequest",kind="foreground_compaction",status="completed",response_id="resp_p2",
+                 thread_id=sid,transcript_path=str(log))
+            append(dict(type="compacted",payload=dict(compaction_response_id="resp_p2",
+                retained_context=dict(message_retention=dict(thread_id=sid)),replacement_history=[
+                    dict(type="message",role="user",content=[dict(type="input_text",text="Please prepare the weekly brief. Never edit a.py.")])])))
+            hook("SessionStart",source="compact",transcript_path=str(log))
+            append(dict(type="response_item",metadata=dict(client_authored=False),payload=dict(type="agent_message",
+                author="/root/review",recipient="/root",id="amsg_"+str(uuid.uuid4()),internal_chat_message_metadata_passthrough=dict(
+                content_item_metadata=[dict(provenance=dict(type="tool",namespace="collaboration"))]),
+                content=[dict(type="input_text",text="Never edit b.py.")])))
+            append(dict(type="response_item",metadata=dict(client_authored=False),payload=dict(type="message",role="user",
+                content=[dict(type="input_text",text="Never edit c.py.")])))
+            data=dict(sessionId=sid,epoch=1,files=[],nextStep="inspect",verify=["git status"],objective="prepare the weekly brief")
+            out=cli("guard.py",["--root",str(root),"--session",sid,"--epoch","1","--state-dir",str(store),
+                                "--json","--save-report"],data)
+            self.assertIn(out.returncode,(0,2),out.stderr)
+            panel=ask("guard panel")
+            self.assertIn("original-retained=1; later-peer-delivery=1",panel)
+            self.assertIn("use evidence: unknown",panel)
+            for file,call in [("a.py","r1"),("b.py","r2")]:
+                self.assertEqual(edit(file,call)["hookSpecificOutput"]["permissionDecision"],"deny")
+                self.assertIn("available-but-conflicting-attempt",ask("guard panel"))
+            self.assertEqual(edit("c.py","r3")["hookSpecificOutput"]["permissionDecision"],"deny")
+            self.assertIn("use evidence: unknown",ask("guard panel"))
+            self.assertEqual(edit("notes.py","r4"),{})
+            subprocess.run(["git","switch","-c","unrelated"],cwd=root,check=True,capture_output=True)
+            self.assertEqual(edit("b.py","foreign"),{})
+            subprocess.run(["git","switch","main"],cwd=root,check=True,capture_output=True)
+            ask("New task: prepare a new schedule.",turn_id="fresh")
+            self.assertEqual(edit("b.py","new"),{})

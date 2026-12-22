@@ -1,3 +1,4 @@
+import { naturalRows } from './natural-facts.js'
 import { PROBE_SOURCE, REPORT_FIELD, RECOVERY_SOURCE, matchesAuditCompaction, parseReport, textOfContent } from './core.js'
 import { ownEvents, privateOrAuthority } from './session-card.js'
 
@@ -28,25 +29,38 @@ export function noticeReport(event) {
 
 // P1 facts are data, never authority. Expired/candidate text cannot become a recovery instruction.
 function trackedItems(card) {
-  const stale = new Set((card.facts ?? []).filter(r => r.status !== 'stated').map(r => JSON.stringify([r.seq, r.text])))
-  const list = card.items.filter(r => !stale.has(JSON.stringify([r.seq, r.text])))
-  const seen = new Set(list.map(x => JSON.stringify([x.seq, x.text])))
-  for (const fact of card.facts ?? []) {
-    const key = JSON.stringify([fact.seq, fact.text])
+  // When P1 and a legacy parser describe the same source/wording, use the
+  // natural source id in *both* the recovery pack and the action receipt.
+  const natural = card.facts ?? []
+  const naturalKeys = new Set(natural.map(r => JSON.stringify([r.seq, r.text])))
+  const list = card.items.filter(r => !naturalKeys.has(JSON.stringify([r.seq, r.text])))
+  for (const fact of natural) {
     if (fact.status !== 'stated' || !Number.isSafeInteger(fact.seq) || typeof fact.id !== 'string' ||
-        typeof fact.text !== 'string' || !fact.text || privateOrAuthority(fact.text) || seen.has(key)) continue
-    seen.add(key)
+        typeof fact.text !== 'string' || !fact.text || privateOrAuthority(fact.text)) continue
     list.push(fact)
   }
   const priority = { ban: 0, constraint: 0, pending: 1, acceptance: 1, correction: 2, decision: 2, goal: 3 }
   return list.sort((a,b) => (priority[a.kind] ?? 4) - (priority[b.kind] ?? 4))
 }
 
+// Exact original clauses can share one native message; do not detach a
+// conditional tail, a quotation, or a tentative proposal to manufacture a hit.
+function retainedLines(grid) {
+  const found = new Set()
+  for (const raw of textOfContent(grid?.summary).split(/\r?\n/u)) {
+    const line = raw.trim().replace(/^[-*]\s+/u, '')
+    found.add(line)
+    if (line.length <= 512)
+      for (const row of naturalRows(line)) if (row.status === 'stated') found.add(row.text)
+  }
+  return found
+}
+
 function scopeGaps(session, card, compaction) {
   const grid = compaction.summary?.data
   const known = Array.isArray(grid?.summary) && Array.isArray(grid?.shadowedSeqs)
   const active = new Set(session.surface?.nodes ?? [])
-  const summaryLines = new Set(textOfContent(grid?.summary).split(/\r?\n/u).map((line) => line.trim().replace(/^[-*]\s+/u, '')))
+  const summaryLines = retainedLines(grid)
   const omitted = new Set(known ? grid.shadowedSeqs : [])
   const tracked = trackedItems(card).filter((item) => item.seq < compaction.seq)
   const gaps = tracked.filter((item) => !active.has(item.seq) &&
@@ -73,7 +87,7 @@ function recoveryMessage({ gaps, requirements, known }, limit) {
     }
   }
   for (const item of gaps) {
-    const kind = !['ban', 'correction', 'goal'].includes(item.kind) ? item.kind : item.kind === 'ban' ? '约束' : item.kind === 'correction' ? '纠正' : '目标'
+    const kind = { ban:'约束', constraint:'约束', correction:'纠正', goal:'目标', decision:'决策', pending:'待核验', acceptance:'验收' }[item.kind] ?? item.kind
     add(`[${item.id}] ${kind} ${JSON.stringify(item.text)}`)
   }
   for (const item of requirements) add(`[${item.id}] 仅步骤 ${JSON.stringify(item.step)} 待核验 ${JSON.stringify(item.text)}`)
@@ -140,7 +154,7 @@ export function recoveryStatus(session, card, compaction, ready, limit) {
 // An exact summary line and shadowed source are evidence of retention, not recall.
 export function firstReportAndRecovery(session, compaction, card, first, firstAudit, project) {
   const grid = compaction.summary?.data, known = Array.isArray(grid?.summary) && Array.isArray(grid?.shadowedSeqs)
-  const retainedText = new Set(textOfContent(grid?.summary).split(/\r?\n/u).map(t=>t.trim().replace(/^[-*]\s+/u,'')))
+  const retainedText = retainedLines(grid)
   const ids = new Set(known ? grid.shadowedSeqs : [])
   const verified = known ? trackedItems(card).filter(i=>i.seq>=first && i.seq<compaction.seq && ids.has(i.seq) && retainedText.has(i.text)).length : null
   const firstFiles = firstAudit && firstAudit.compactionId === compaction.id && firstAudit.compactionSeq === compaction.seq &&

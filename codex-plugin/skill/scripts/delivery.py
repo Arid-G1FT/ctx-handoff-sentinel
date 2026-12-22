@@ -196,6 +196,7 @@ def attach(state, result, stop):
         # compact/peer scan. Never read a different log or persist message text.
         import behavior_check
         import context_card
+        import natural_task
         rows = list(context_card.entries(state))
         rules = behavior_check.rules(rows)
         by_text = {}
@@ -208,8 +209,15 @@ def attach(state, result, stop):
         def select(text):
             yield from citations(text)
             for line in text.splitlines():
-                if (key := known.get(line.strip())) is not None:
+                line = line.strip()
+                if (key := known.get(line)) is not None:
                     yield key
+                # P1 keeps exact clauses rather than full paragraphs. Apply its
+                # same conservative segment/qualifier rules to a small line.
+                if len(line) <= 512:
+                    for _, kind, sentence, _, uncertain in natural_task.extract(line):
+                        if kind == "constraint" and not uncertain and (key := known.get(sentence)) is not None:
+                            yield key
         all_refs = references(state, window, stop[1], select=select)
         state["behaviorSources"] = {"key": [state["epoch"], behavior_check.signature(rules)],
                                     "receipts": {key[1]: value[0] for key, value in all_refs.items()

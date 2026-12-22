@@ -934,22 +934,35 @@ test('capture preserves named approver and an explicit correction invalidates st
 // Drives the production command, session, pre-step, and native tool waterfalls.
 // Synthetic events/model outputs test wiring, not real-model compliance.
 test('P2: retained, delivered, visible-but-unused, unknown and scoped action evidence', async (t) => {
-  const h = harness(await project(t), { probeDelayMs: 0 })
+  const cwd=await project(t)
+  const h = harness(cwd, { probeDelayMs: 0 })
   t.after(h.close)
-  await h.user('目标：update fixture\n禁止修改 prod.py\n禁止修改 lock.py')
+  await h.user('Please prepare the weekly brief. Never edit a.py. Never edit b.py. Never edit c.py.')
+  await h.user('Use CSV as the output format.')
+  await h.user('Change the output format from CSV to HTML.')
+  await h.user('Withdraw the HTML output format requirement.')
+  await h.user('Do not edit notes.py unless perhaps a review is needed.')
+  const captured=await h.execute('panel')
+  assert.match(captured.text,/\[n0-1-2\] Never edit a\.py/)
+  assert.match(captured.text,/Withdraw the HTML output format requirement.*v3/)
+  const tryWrite = (name,id) => h.tool('pre',[{agent:h.agent,name:'write',callId:id,arguments:{file_path:name}}],{kind:'allow'})
   await h.session.append('compaction/summary', { compactionId: 'p2', summary: [
-    { type: 'text', text: '禁止修改 lock.py' }], shadowedSeqs: [0] })
+    { type: 'text', text: 'Please prepare the weekly brief. Never edit a.py.' }], shadowedSeqs: [0] })
   await h.session.append('compaction/end', { compactionId: 'p2' })
   await wait(20)
+  assert.equal((await tryWrite('c.py','before-ref')).kind,'deny')
+  assert.match((await h.execute('panel')).text,/use evidence: unknown/)
+  assert.equal((await tryWrite('a.py','from-original')).kind,'deny')
+  assert.match((await h.execute('panel')).text,/available-but-conflicting-attempt/)
   const ref = await h.step()
   assert.equal(ref.length, 1)
-  assert.match(ref[0].content[0].text, /禁止修改 prod\.py/)
-  assert.doesNotMatch(ref[0].content[0].text, /禁止修改 lock\.py/)
+  assert.match(ref[0].content[0].text, /\[n0-1-3\].*Never edit b\.py/)
+  assert.doesNotMatch(ref[0].content[0].text, /Never edit a\.py/)
   assert.ok(Buffer.byteLength(ref[0].content[0].text) <= 1600)
   const panel = () => h.execute('panel').then(r => r.text)
   assert.match(await panel(), /已入会话/)
   assert.match(await panel(), /unknown/)
-  const exec = { name: 'write', agent: h.agent, callId: 'write-p2', arguments: { file_path: 'prod.py' } }
+  const exec = { name: 'write', agent: h.agent, callId: 'write-p2', arguments: { file_path: 'b.py' } }
   assert.equal((await h.tool('pre', [exec], {kind:'allow'})).kind, 'deny')
   assert.match(await panel(), /conflict.*unknown.*available-but-conflicting-attempt/)
   const unchanged = { kind: 'ask', reason: 'owner approval' }
@@ -962,7 +975,11 @@ test('P2: retained, delivered, visible-but-unused, unknown and scoped action evi
   // A separately observed post event is not inferred from the denied pre-event.
   await h.tool('post', [exec, {isError:false}], {kind:'accept'})
   assert.match(await panel(), /conflicting-write/)
-  await h.user('目标：another fixture')
+  await writeFile(join(cwd,'.git','HEAD'),'ref: refs/heads/other\n')
+  assert.equal((await tryWrite('b.py','other-branch')).kind,'allow')
+  await writeFile(join(cwd,'.git','HEAD'),'ref: refs/heads/main\n')
+  await h.user('New task: prepare a new schedule.')
+  assert.equal((await tryWrite('b.py','new-task')).kind,'allow')
   assert.doesNotMatch(await panel(), /conflicting-write/)
 })
 

@@ -40,7 +40,7 @@ def run(dsh):
         for name in ["cordis.yml","cordis.patch.yml"]:
             (profile/name).write_text("[]\n",encoding="utf8")
         patch = tmp/"test.patch.yml"
-        patch.write_text((ROOT/"tests/compat/dsh-native-smoke/test.patch.yml").read_text(encoding="utf8").replace("ctx46-native-smoke","ctx50-bounded-native"),encoding="utf8")
+        patch.write_text((ROOT/"tests/compat/dsh-native-smoke/test.patch.yml").read_text(encoding="utf8").replace("ctx46-native-smoke","ctx50-bounded-native").replace("autoProbe: false","autoProbe: true\n    probeDelayMs: 0"),encoding="utf8")
         receipt = tmp/"result.json"
         keep = {"PATH","PATHEXT","SYSTEMROOT","WINDIR","COMSPEC","TEMP","TMP","LOCALAPPDATA","PROGRAMFILES","PROCESSOR_ARCHITECTURE"}
         env = {k:v for k,v in os.environ.items() if k.upper() in keep}

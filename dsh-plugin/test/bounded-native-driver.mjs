@@ -24,14 +24,19 @@ export function apply(ctx) {
     const a = (await ctx.agents.create({sessionId:'ctx50-'+randomUUID(),meta:{cwd},agentOptions:{
       ...ctx.get('agentDefaultModel').currentSelection()}})).agent
     a.followup({id:randomUUID(),role:'user',source:{kind:'user'},content:[
-      {type:'text',text:'目标：update fixture\n禁止修改 prod.py\n禁止修改 lock.py'}]})
+      {type:'text',text:'Please prepare the weekly brief. Never edit a.py. Never edit b.py.'}]})
     await a.whenIdle()
     const s = a.session
     const panel = async () => (await ctx.commands.execute(a,'/guard panel',[],AbortSignal.timeout(5000))).result.text
-    assert.match(await panel(), /禁止修改 prod\.py/)
+    assert.match(await panel(), /\[n\d+-1-3\] Never edit b\.py/)
     const uid = Array.from({length:s.seq}, (_,i)=>s.eventAt(i)).find(e=>e.type==='user/message' && e.data.source?.kind === 'user').seq
     const id = randomUUID()
-    s.append('compaction/summary', {compactionId:id, summary:[{type:'text',text:'禁止修改 lock.py'}],shadowedSeqs:[uid], shadowedRange:{start:uid,end:uid},shadowedTokenCount:16,provider:'synthetic',model:'local-script'})
+    // Real surface replacement; only the resulting native log is read by Guard.
+    const summary = [{type:'text',text:'Never edit a.py.'}]
+    const summaryEvent=s.append('compaction/summary', {compactionId:id,summary,shadowedSeqs:[uid],
+      shadowedRange:{start:uid,end:uid},shadowedTokenCount:16,provider:'synthetic',model:'local-script'})
+    s.append('user/message',{role:'user',id:randomUUID(),source:{kind:'compact-checkpoint',compactionId:id},content:summary},
+      {surfaceOp:{op:'replace',startSeq:uid,endSeq:uid},sourceEventSeqs:[summaryEvent.seq,uid]})
     s.append('compaction/end', {compactionId:id})
     await new Promise(r=>setTimeout(r,100))
     const nativeProjection = ctx.sessionProjections.stateOf(s,'contextGuard')
@@ -42,14 +47,22 @@ export function apply(ctx) {
     assert.match(before,/可核文件规则 2/)
     assert.match(before,/压缩摘要逐条可核：1/)
     // Native middleware waterfall, scripted terminal decisions. No file write is issued.
-    const exec = {name:'write',agent:a,callId:randomUUID(),arguments:{file_path:join(cwd,'prod.py'),content:'test'}, signal:AbortSignal.timeout(1000)}
-    const gate = await ctx.waterfall('tools/pre-execute',exec,async()=>({kind:'allow'}))
-    assert.equal(gate.kind,'deny',JSON.stringify({gate,before,after:await panel(),sameAgent:ctx.agents.get(s.id)===a,cwd:s.header.cwd}))
-    const after = await panel()
-    assert.match(after,/conflict.*unknown/)
-    assert.ok(!existsSync(join(cwd,'prod.py')))
-    assert.equal(calls,1)
-    writeFileSync(dest,JSON.stringify({passed:true,kind:'installed DSH native command+middleware with scripted terminal gate; no write executed',syntheticCompression:true,retainedFacts:1,scopedDeny:true,outcome:'unknown',providerRequests:0,localStreamCalls:calls}))
+    const attempt = (name) => ctx.waterfall('tools/pre-execute',{name:'write',agent:a,callId:randomUUID(),
+      arguments:{file_path:join(cwd,name),content:'test'},signal:AbortSignal.timeout(1000)},async()=>({kind:'allow'}))
+    assert.equal((await attempt('b.py')).kind,'deny')
+    assert.match(await panel(),/use evidence: unknown/)
+    assert.equal((await attempt('a.py')).kind,'deny')
+    assert.match(await panel(),/available-but-conflicting-attempt/)
+    a.followup({role:'user',id:randomUUID(),source:{kind:'user'},content:[{type:'text',text:'继续'}]})
+    await a.whenIdle()
+    const delivered = Array.from({length:s.seq},(_,i)=>s.eventAt(i)).find(e=>e.type==='user/message' &&
+      e.data.source?.kind==='dsh-context-guard-recovery' && e.data.source.compactionId===id)
+    assert.ok(delivered?.data.content?.some(b=>/\[n\d+-1-3\].*Never edit b\.py/.test(b.text)))
+    assert.equal((await attempt('b.py')).kind,'deny')
+    assert.match(await panel(),/available-but-conflicting-attempt/)
+    assert.ok(!existsSync(join(cwd,'b.py')))
+    assert.ok(calls>=2 && calls<=3)
+    writeFileSync(dest,JSON.stringify({passed:true,kind:'installed DSH native command+middleware, scripted model and terminal tool gate; no write executed',syntheticCompression:true,realSurfaceReplaced:true,origin:'natural P1 user turn',retainedFacts:1,recoveredSourceConfirmed:true,beforeDelivery:'adoption unknown',afterDelivery:'available-but-conflicting-attempt',outcome:'unknown',providerRequests:0,localStreamCalls:calls}))
   }
   run().then(()=>{clearTimeout(timer);exit(0)}, e=>{clearTimeout(timer);console.error('CTX50:',e.message);exit(1)})
 }
