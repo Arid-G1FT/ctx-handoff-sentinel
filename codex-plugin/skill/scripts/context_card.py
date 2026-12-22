@@ -39,7 +39,7 @@ def bind_pin(state, item):
     state.setdefault("pinBranches", {})[pin_key(item)] = ref
 
 
-def collect(state, text, turn, cwd):
+def collect(state, text, turn, cwd, source_offset=0):
     if sessions.canonical(cwd) != state["root"]:
         state["scopeChanged"] = True
         return
@@ -54,7 +54,7 @@ def collect(state, text, turn, cwd):
     trusted = isinstance(turn, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", turn))
     source = turn if trusted else "unverified:user-turn"
     if trusted:
-        natural_task.collect(state, text, turn)
+        natural_task.collect(state, text, turn, source_offset)
     hints = state.setdefault("contextHints", [])
     # A comma inside a condition is not a new unconditional prohibition.
     # Keep the complete condition in the natural row; legacy explicit syntax

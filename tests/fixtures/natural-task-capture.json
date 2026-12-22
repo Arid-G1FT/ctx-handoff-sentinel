@@ -552,6 +552,193 @@
       "absent": [
         "OLD-HOLD"
       ]
+    },
+    {
+      "name": "switch-after-sentence",
+      "messages": [
+        {
+          "id": "i1",
+          "text": "Please prepare the chart. Use PDF as the output format."
+        },
+        {
+          "id": "i2",
+          "text": "The chart is finished. New task: Prepare the timeline."
+        },
+        {
+          "id": "i3",
+          "text": "We still need the arrival date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the arrival date",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "Use PDF as the output format",
+        "OLD-MESSAGE"
+      ]
+    },
+    {
+      "name": "switch-uses-only-last-owned-scope",
+      "messages": [
+        {
+          "id": "i1",
+          "text": "Please prepare the chart. Use PDF as the output format."
+        },
+        {
+          "id": "i2",
+          "text": "Never send OLD-MESSAGE. New task: Prepare drafts. Do not use OLD-MESSAGE. Switch the task to: Prepare a travel note. Use SVG as the output format."
+        },
+        {
+          "id": "i3",
+          "text": "We still need the arrival date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the arrival date",
+          "status": "stated"
+        },
+        {
+          "kind": "decision",
+          "text": "Use SVG as the output format",
+          "status": "stated",
+          "version": 1,
+          "clause": 5
+        }
+      ],
+      "absent": [
+        "Use PDF as the output format",
+        "OLD-MESSAGE"
+      ]
+    },
+    {
+      "name": "quoted-marker-is-not-a-switch",
+      "messages": [
+        {
+          "id": "i1",
+          "text": "Please prepare the chart. Use PDF as the output format."
+        },
+        {
+          "id": "i2",
+          "text": "Here is a quote: \"The chart is finished. New task: Prepare a timeline.\""
+        },
+        {
+          "id": "i3",
+          "text": "We still need the arrival date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the arrival date",
+          "status": "stated"
+        },
+        {
+          "kind": "decision",
+          "text": "Use PDF as the output format",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "reported-marker-is-not-a-switch",
+      "messages": [
+        {
+          "id": "i1",
+          "text": "Please prepare the chart. Use PDF as the output format."
+        },
+        {
+          "id": "i2",
+          "text": "The document says: The chart is finished. New task: Prepare a timeline."
+        },
+        {
+          "id": "i3",
+          "text": "We still need the arrival date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the arrival date",
+          "status": "stated"
+        },
+        {
+          "kind": "decision",
+          "text": "Use PDF as the output format",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "tentative-marker-is-not-a-switch",
+      "messages": [
+        {
+          "id": "i1",
+          "text": "Please prepare the chart. Use PDF as the output format."
+        },
+        {
+          "id": "i2",
+          "text": "New task: Maybe prepare a timeline."
+        },
+        {
+          "id": "i3",
+          "text": "We still need the arrival date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the arrival date",
+          "status": "stated"
+        },
+        {
+          "kind": "decision",
+          "text": "Use PDF as the output format",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "absent": []
+    },
+    {
+      "name": "ordinary-question-is-not-a-switch",
+      "messages": [
+        {
+          "id": "i1",
+          "text": "Please prepare the chart. Use PDF as the output format."
+        },
+        {
+          "id": "i2",
+          "text": "Should the chart change?"
+        },
+        {
+          "id": "i3",
+          "text": "We still need the arrival date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the arrival date",
+          "status": "stated"
+        },
+        {
+          "kind": "decision",
+          "text": "Use PDF as the output format",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "absent": []
     }
   ]
 }

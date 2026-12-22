@@ -68,6 +68,38 @@ def segments(text):
         yield index, tail
 
 
+SWITCH = re.compile(r"^(?:(?:新任务|换个任务|切换任务|new task|switch (?:the )?tasks?)\s*[:：]\s*|(?:switch (?:the )?tasks? to|切换[到为](?:新)?任务)\s*(?:[:：]\s*|\s+))(\S[^\n]*)", re.I)
+REPORTED = re.compile(r"\\b(?:said|says|told|wrote|quoted|quotation|according to|for reference|suppose)\\b|转述|引述|据称|文档写道|原话", re.I)
+
+
+def owned_scope(text):
+    """Return (switch match, in-scope owner text, original sentence offset).
+
+    A switch is an explicit independently stated command, never a quoted or
+    tentative example. Do not resume old scope simply because an explicit new
+    user's objective is too private to save.
+    """
+    if not text:
+        return None, text, 0
+    head = text.splitlines()[0]
+    direct = SWITCH.match(head)
+    if opaque(text) or REPORTED.search(text):
+        # An explicit marker before a fenced/body attachment still invalidates
+        # the old scope. Do not promote text from the ambiguous remainder.
+        if direct and not OPAQUE.search(head) and not REPORTED.search(head) and not MAYBE.search(head):
+            return direct, "", 0
+        return None, "", 0
+    latest = None
+    cursor = 0
+    for i, span in segments(text):
+        pos = text.find(span, cursor)
+        cursor = pos + len(span)
+        m = SWITCH.match(span)
+        if m and not MAYBE.search(span):
+            latest = m, text[pos:], i - 1
+    return latest or (None, text, 0)
+
+
 def extract(text):
     if opaque(text):
         return
@@ -93,10 +125,10 @@ def extract(text):
             yield index, kind, sentence, fmt, uncertain
 
 
-def collect(state, text, turn):
+def collect(state, text, turn, source_offset=0):
     for index, kind, sentence, fmt, uncertain in extract(text):
         facts = state.setdefault("naturalFacts", [])
-        ref = f"{turn}#{index}"
+        ref = f"{turn}#{index + source_offset}"
         if any(f["source"] == ref for f in facts):
             continue
         entry = dict(factKind=kind, text=sentence, source=ref, status="candidate" if uncertain else "stated", version=1)

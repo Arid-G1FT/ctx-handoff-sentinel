@@ -205,8 +205,8 @@ def handle(payload, state_dir=None):
         if match:
             command = (match[1] or "status").casefold()
     plain = plain_request(payload.get("prompt")) if event == "UserPromptSubmit" and not command else ""
-    switch = re.match(r"^(?:(?:新任务|换个任务|切换任务|new task|switch (?:the )?tasks?)\s*[:：]\s*|(?:switch (?:the )?tasks? to|切换[到为](?:新)?任务)\s*(?:[:：]\s*|\s+))(\S[^\n]*)", plain, re.I)
-    request = task_request(plain)
+    switch, task_text, source_offset = context_card.natural_task.owned_scope(plain)
+    request = task_request(task_text) if task_request(plain) else ""
     source = payload.get("source", "late") if event == "SessionStart" else "late"
 
     def request_check(state):
@@ -323,7 +323,7 @@ def handle(payload, state_dir=None):
             record_request(state, request, payload.get("turn_id"), switch)
             if request and (not payload.get("turn_id") or not duplicate):
                 before = (list(state.get("contextHints", [])), natural_revision(state), state.get("hintOverflow"))
-                context_card.collect(state, request, payload.get("turn_id"), tool_cwd)
+                context_card.collect(state, request, payload.get("turn_id"), tool_cwd, source_offset)
                 if before != (state.get("contextHints", []), natural_revision(state), state.get("hintOverflow")):
                     sessions.advance_revision(state)
             state["promptSeq"] = state.get("promptSeq", 0) + 1

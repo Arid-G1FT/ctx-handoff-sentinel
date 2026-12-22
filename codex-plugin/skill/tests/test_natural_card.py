@@ -47,6 +47,8 @@ class SpontaneousCard(unittest.TestCase):
                         self.assertEqual(fact["version"], expected["version"])
                     source = next(m for m in case["messages"] if fact["source"].startswith(m["id"] + "#"))
                     self.assertIn(fact["text"], source["text"])
+                    if "clause" in expected:
+                        self.assertEqual(int(fact["source"].rsplit("#", 1)[1]), expected["clause"])
                     ref = re.search(r"\[([a-f0-9]{16})\]", ask("find " + fact["source"]))
                     self.assertIsNotNone(ref)
                     self.assertIn(fact["source"], ask("read " + ref[1]))

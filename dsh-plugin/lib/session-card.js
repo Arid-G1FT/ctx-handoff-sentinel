@@ -63,7 +63,10 @@ export function captureTaskBoundary(text, existing = false) {
     // An explicitly quoted example is not a new instruction. Other mixed
     // messages may switch tasks; never leave the former scope active on a guess.
     const onlyQuotation = /^(?:(?:here is |here's )?(?:a |an )?(?:quote|quotation|example)\s*[:：]|(?:例如|举例|示例|引用)\s*[:：])/iu.test(text)
-    return { kind:onlyQuotation ? 'same' : 'unknown' }
+    // Pure reported examples have no power to rotate the task. An explicit
+    // marker before ambiguous mixed material is still quarantined.
+    const onlyReport = /^(?:the|that) (?:document|email|example) says\b|^(?:according to|for reference)\b|^(?:文档写道|原话|转述|引述)/iu.test(text)
+    return { kind:onlyQuotation || onlyReport ? 'same' : 'unknown' }
   }
   if (containsCredential(text) || text.length > 8192) return { kind:'unknown' }
   const legacy = taskBoundary(text)
@@ -75,6 +78,7 @@ export function captureTaskBoundary(text, existing = false) {
   const goal = rows.find(r => r.kind === 'goal' && r.status === 'stated')
   const start = explicit ?? (!existing ? goal : undefined)
   if (start) return { kind:'start', line:start.line, clause:start.clause }
+  if (existing && /[?？]$/u.test(text.trim())) return { kind:'same' }
   return legacy.kind === 'same' || (rows.length && rows.every(r => r.kind)) ? { kind:'same' } : { kind:'unknown' }
 }
 

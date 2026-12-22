@@ -808,6 +808,7 @@ test('natural task facts: the real /guard panel and /guard read handlers agree w
       const row = facts.find(f => f.kind === expected.kind && f.text === expected.text && f.status === expected.status)
       assert.ok(row, JSON.stringify(expected))
       if (expected.version !== undefined) assert.equal(row.version, expected.version)
+      if (expected.clause !== undefined) assert.equal(row.source.clause,expected.clause)
       assert.ok(panel.text.includes(row.text), 'fact is visible in active panel')
       const found = await h.execute('read ' + row.id)
       assert.equal(found.kind, 'success')
