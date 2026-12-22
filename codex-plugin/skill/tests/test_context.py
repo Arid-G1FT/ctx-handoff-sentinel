@@ -144,6 +144,28 @@ class ContextTests(unittest.TestCase):
         self.assertNotIn("ReEd-6", str(self.state()["lastAssessment"]))
         self.assertNotIn("ReEd-6", self.event("PostToolUse", tool_name="noop", tool_use_id="duplicate"))
 
+    def assert_field_event_recovery(self, message, known):
+        self.ask("New task: Prepare a catalog. Never rename the cover. The batch ID is Birch-8. The task ID is Bay-3.", turn_id="start")
+        self.ask(message, turn_id="revision")
+        self.event("SessionStart", source="compact")
+        sessions.save_assessment("one", self.root, {}, {"level":"yellow","reportDigest":"x"}, state_dir=self.store)
+        body=self.event("PostToolUse", tool_name="noop", tool_use_id="delivery")
+        for keep in ("Prepare a catalog","Never rename the cover","Bay-3"):
+            self.assertIn(keep,body)
+        self.assertEqual("Birch-8" in body,known)
+        self.assertEqual("revision#1" in body,not known)
+        self.assertNotIn("Sage-8",body)
+        self.assertNotIn("value listed",body)
+
+    def test_future_prefix_is_not_current_value(self):
+        self.assert_field_event_recovery("Next week, change the batch ID from Birch-8 to Sage-8.",True)
+
+    def test_future_suffix_is_not_current_value(self):
+        self.assert_field_event_recovery("Change the batch ID from Birch-8 to Sage-8 next week.",True)
+
+    def test_current_field_pointer_not_an_id(self):
+        self.assert_field_event_recovery("Set the batch ID to the value listed for this task.",False)
+
     def test_bound_unset_survives_compaction_without_losing_other_task_facts(self):
         self.ask("New task: Prepare a map. Never rename the cover. Our batch ID is Elm-4. The task ID is Mint-2. The work item ID is Reef-9.", turn_id="start")
         self.ask("Change the batch ID from Elm-4 to TBD.", turn_id="bound")

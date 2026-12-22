@@ -23,6 +23,40 @@ export function apply(ctx) {
     await ctx.get('loader')?.await()
     const a = (await ctx.agents.create({sessionId:'ctx50-'+randomUUID(),meta:{cwd},agentOptions:{
       ...ctx.get('agentDefaultModel').currentSelection()}})).agent
+    if (process.env.CTX50_FIELD_EVENT) {
+      const mode=process.env.CTX50_FIELD_EVENT, s=a.session
+      const texts={'future-prefix':'Next week, change the batch ID from Birch-8 to Sage-8.',
+        'future-suffix':'Change the batch ID from Birch-8 to Sage-8 next week.',
+        pointer:'Set the batch ID to the value listed for this task.',unmatched:'The batch ID appears on the trim card.'}
+      const expected=mode!=='pointer'
+      const ask=async text=>{
+        a.followup({id:randomUUID(),role:'user',source:{kind:'user'},content:[{type:'text',text}]})
+        await a.whenIdle()
+      }
+      await ask('New task: Prepare a catalog. Never rename the cover. The batch ID is Birch-8. The task ID is Bay-3.')
+      await ask(texts[mode])
+      const panel=(await ctx.commands.execute(a,'/guard panel',[],AbortSignal.timeout(5000))).result.text
+      assert.match(panel,/Never rename the cover/);assert.match(panel,/Bay-3/)
+      const seqs=Array.from({length:s.seq},(_,i)=>s.eventAt(i)).filter(e=>e.type==='user/message'&&e.data.source?.kind==='user').map(e=>e.seq)
+      assert.equal(seqs.length,2)
+      const begin=seqs[0],end=seqs.at(-1), id=randomUUID(), summary=[{type:'text',text:'Brief.'}]
+      const covered=s.surface.nodes.filter(seq=>seq>=begin && seq<=end)
+      const record=s.append('compaction/summary',{compactionId:id,summary,shadowedSeqs:covered,shadowedRange:{start:begin,end},provider:'synthetic',model:'local-script'})
+      s.append('user/message',{id:randomUUID(),role:'user',source:{kind:'compact-checkpoint',compactionId:id},content:summary},
+        {surfaceOp:{op:'replace',startSeq:begin,endSeq:end},sourceEventSeqs:[record.seq,...covered]})
+      s.append('compaction/end',{compactionId:id});await new Promise(r=>setTimeout(r,100))
+      await ask('Continue.')
+      const delivered=Array.from({length:s.seq},(_,i)=>s.eventAt(i)).find(e=>e.type==='user/message'&&e.data.source?.kind==='dsh-context-guard-recovery'&&e.data.source.compactionId===id)
+      assert.ok(delivered,'expected an actual recovery message')
+      const body=delivered.data.content.map(b=>b.text).join('\n')
+      for(const keep of ['Never rename the cover','Bay-3','Prepare a catalog']) assert.ok(body.includes(keep),body)
+      assert.equal(body.includes('Birch-8'),expected,body)
+      assert.equal(body.includes('n'+end+'-1-1'),!expected,body)
+      assert.doesNotMatch(body,/Sage-8|value listed/)
+      writeFileSync(dest,JSON.stringify({passed:true,mode,realSurfaceReplaced:true,unrelatedFactsPreserved:true,oldValueIsCurrent:expected,
+        unresolvedSourceDelivered:!expected,providerRequests:0,localStreamCalls:calls}))
+      return
+    }
     if (process.env.CTX50_BUDGET === '1') {
       const s = a.session
       const ask = async text => {

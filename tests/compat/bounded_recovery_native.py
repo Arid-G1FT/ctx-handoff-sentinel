@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def run(dsh, budget=False):
+def run(dsh, budget=False, field_event=None):
     cli = Path(dsh).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="ctx50-synthetic-") as tmp:
         tmp = Path(tmp)
@@ -45,7 +45,7 @@ def run(dsh, budget=False):
         receipt = tmp/"result.json"
         keep = {"PATH","PATHEXT","SYSTEMROOT","WINDIR","COMSPEC","TEMP","TMP","LOCALAPPDATA","PROGRAMFILES","PROCESSOR_ARCHITECTURE"}
         env = {k:v for k,v in os.environ.items() if k.upper() in keep}
-        env.update(CTX50_BUDGET="1" if budget else "0", DSH_HOME=str(home), DSH_PERMISSION_MODE="read-only", CTX50_RECEIPT=str(receipt), HOME=str(tmp),
+        env.update(CTX50_FIELD_EVENT=field_event or "", CTX50_BUDGET="1" if budget else "0", DSH_HOME=str(home), DSH_PERMISSION_MODE="read-only", CTX50_RECEIPT=str(receipt), HOME=str(tmp),
                    USERPROFILE=str(tmp), APPDATA=str(tmp/"roaming"), NO_COLOR="1")
         out = subprocess.run([str(cli),"--profile","headless","--patch",str(patch)],env=env,cwd=task,
                              capture_output=True,encoding="utf8",errors="replace",timeout=65)
@@ -58,5 +58,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--dsh", required=True, help="path to an existing installed DSH CLI")
     p.add_argument("--budget", action="store_true", help="exercise actual foreground automatic scheduling with a scripted model")
+    p.add_argument("--field-event", choices=["future-prefix","future-suffix","pointer","unmatched"], help="verify task-scoped recovery through a real surface replacement")
     args = p.parse_args()
-    run(args.dsh, args.budget)
+    run(args.dsh, args.budget, args.field_event)

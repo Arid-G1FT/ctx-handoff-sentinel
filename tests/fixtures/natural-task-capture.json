@@ -2280,6 +2280,230 @@
       ],
       "absent": [],
       "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "field-event-time-prefix",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Next week, change the batch ID from Pine-8 to Sage-8."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "field-event-time-suffix",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Change the batch ID from Pine-8 to Sage-8 next week."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "cn-conditional-field-prefix",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "如果获得答案，将批次号从Pine-8改为Sage-8。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "field-event-unknown-with-task-qualifier",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Set the batch ID to the value listed for this task."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "field-event-unknown-with-object-qualifier",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Set the batch ID to the entry on the blue slip for the catalog."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "field-event-unmatched-in-scope",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "The batch ID appears on the trim card."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "explicit-update-target-excluded",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Set the batch ID to Sage-8 for the invoice."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "after-unmatched-field-explicit-switch",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "The batch ID appears on the trim card. New task: Prepare an index."
+        }
+      ],
+      "expect": [],
+      "present": [],
+      "absent": [
+        "Pine-8",
+        "Never rename the cover"
+      ]
     }
   ]
 }

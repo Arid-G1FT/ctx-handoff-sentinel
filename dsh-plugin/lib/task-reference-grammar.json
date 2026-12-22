@@ -56,5 +56,11 @@
   ],
   "replacementStatus": "^(?:(?:(?:its|the) replacement|(?:the )?new (?:value|ID)) (?:is (?:still )?)?(?:pending|unknown|unassigned|not (?:yet )?(?:set|assigned|known))|(?:替代值|替换值|新值|新编号)(?:仍然|仍|还)?(?:待定|待确认|未定|未确定|尚未确定))$",
   "pendingValue": "(?:(?:not (?:yet )?(?:assigned|known|set|available))|(?:to be (?:assigned|determined|confirmed))|(?:尚未(?:分配|确定)|还未(?:分配|确定)))",
-  "destination": "([A-Za-z0-9\\u4E00-\\u9FFF][A-Za-z0-9\\u4E00-\\u9FFF _/-]{0,63}?)"
+  "destination": "([A-Za-z0-9\\u4E00-\\u9FFF][A-Za-z0-9\\u4E00-\\u9FFF _/-]{0,63}?)",
+  "fieldHead": [
+    "^(?:(?:please )?(?:set|update|change|replace|use|retire|retract|withdraw) |(?:correction|update|change) to )?{SEN}(?=\\s|[:：]|$)",
+    "^(?:(?:更正|更新|纠正)\\s*[:：]\\s*)?(?:把|将|更新|撤回|撤销)?{SZH}"
+  ],
+  "fieldTimePrefix": "^(?:(?:(?:tomorrow|later|next (?:week|month|year)|in the future)\\s*,?\\s+|(?:if|when|once|after|before|unless)\\b[^.!?;,]{1,80},\\s*)|(?:明天|下周|下个月|以后|之后|如果[^。，；]{1,30}[，,])\\s*[，,]?\\s*)",
+  "fieldTimeSuffix": "(?:[\\s,]+(?:tomorrow|later|next (?:week|month|year)|in the future)\\s*$|[\\s,]+(?:if|when|once|after|unless)\\s+[^!.?;]{1,80}$|(?:明天|下周|以后|之后)(?:再)?(?:更改|生效|更新|使用)?$)"
 }

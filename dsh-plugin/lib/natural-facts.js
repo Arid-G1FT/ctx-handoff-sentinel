@@ -1,9 +1,6 @@
 import { readFileSync } from 'node:fs'
 const schema = JSON.parse(readFileSync(new URL('./task-reference-grammar.json',import.meta.url),'utf8'))
 const nextLabel = new RegExp(schema.next,'iu'), deferred = new RegExp(schema.defer,'iu')
-// A future reference update is not a scope switch or a current local revision.
-export const futureReference = text => mentionsReference(text) && !ban.test(text) &&
-  [...sourceSpans(text)].length === 1 && /^(?:(?:(?:tomorrow|later|next (?:week|month|year))[, ]+|(?:if|when|once|after) [^.!?;,]{1,80},\s*)(?:please )?(?:set|update|change|replace|use)\b|(?:明天|下周|如果[^。；，]{1,30}，)(?:再|请|将|把|更新|更正))/iu.test(text)
 export function currentPrefix(text) {
   if (!nextLabel.test(text)) return text
   if (text.length > 8192) return ''
@@ -22,18 +19,23 @@ const refPatterns = Object.entries(schema.slots).flatMap(([slot,[en,zh]]) =>
   ['set','update','replace','instead','retire','tentative'].flatMap(op => schema[op].map(spec => {
     const body=spec.replaceAll('{D}',schema.destination).replaceAll('{SEN}',schema.subjectEn).replaceAll('{SZH}',schema.subjectZh)
       .replaceAll('{EN}',en).replaceAll('{ZH}',zh).replaceAll('{V}',schema.value)
-    const tail=(op==='replace' || op==='instead' || op==='retire') && spec.includes('{SEN}') ? '(?:'+schema.qualifier+')?' : ''
+    const tail=(op==='update' || op==='replace' || op==='instead' || op==='retire') && spec.includes('{SEN}') ? '(?:'+schema.qualifier+')?' : ''
     return [slot,op,new RegExp('^(?:'+body+tail+')$','iu')]
   })))
-const revHeads=Object.entries(schema.slots).flatMap(([slot,[en,zh]]) => schema.revisionHead.map(spec =>
+const heads=specs=>Object.entries(schema.slots).flatMap(([slot,[en,zh]]) => specs.map(spec =>
   [slot,new RegExp(spec.replaceAll('{SEN}',schema.subjectEn).replaceAll('{SZH}',schema.subjectZh)
     .replaceAll('{EN}',en).replaceAll('{ZH}',zh),'iu')]))
+const revHeads=heads(schema.revisionHead), fieldHeads=heads(schema.fieldHead)
+const timePrefix=new RegExp(schema.fieldTimePrefix,'iu'), timeSuffix=new RegExp(schema.fieldTimeSuffix,'iu')
 const refContext=new RegExp(schema.referenceContext,'iu'), placeholder=new RegExp('^(?:'+schema.unresolved+'|'+schema.pendingValue+')$','iu'),
   excluded=new RegExp(schema.excluded,'iu')
 const valueShape=new RegExp('^(?:'+schema.value+')$','iu')
 const concreteRef = v => v.length>=2 && v.length<=24 && valueShape.test(v) && !rejectId.test(v) && !placeholder.test(v)
 const replacementStatus=new RegExp(schema.replacementStatus,'iu')
 function referenceEdit(text) {
+  // Classification of the source event is independent from value parsing.
+  const owned=text.replace(timePrefix,''), frame=fieldHeads.find(([,rx])=>rx.test(owned))?.[0]
+  if (frame && (owned!==text || timeSuffix.test(text))) return {slot:frame,op:'deferred'}
   for (const [slot,op,rx] of refPatterns) {
     const m=rx.exec(text)
     if (!m) continue
@@ -49,7 +51,7 @@ function referenceEdit(text) {
     const match=revHeads.find(([,rx])=>rx.test(text))
     if(match) return {slot:match[0],op:'unresolved'}
   }
-  return null
+  return frame?{slot:frame,op:'unmatched'}:null
 }
 function targetMatches(qualifier,goals) {
   if (!qualifier || /^(?:this task|the current task)$/iu.test(qualifier)) return true
@@ -99,6 +101,7 @@ function classify(text) {
   const grantTest=text.replace(/^(?:(?:until|unless|before) (?:I approve|the owner approves)|未经(?:我|机主|用户)?(?:明确)?批准)(?=[,，]\s*(?:do not\b|never\b|不得|不要|禁止))/iu,'')
   if (text.length > 750 || givenPermission.test(grantTest)) return null
   const reference = referenceEdit(text)
+  if (reference?.op==='deferred' || reference?.op==='unmatched') return {scopeOnly:true}
   if (reference) return {kind:'identifier',status:'stated',reference}
   if (mentionsReference(text) && !ban.test(text)) return null
   const edit = fmt(text)
@@ -189,7 +192,7 @@ export function addNatural(facts, row, seq, session, legacyGoal) {
       fact.status='candidate'
       fact.text='Current identifier revision needs verification'
       fact.redacted=true
-    } else if (op === 'tentative' || op === 'replace' && (!old || old.value!==before || !targetMatches(qualifier,goals))
+    } else if (op === 'tentative' || op === 'update' && !targetMatches(qualifier,goals) || op === 'replace' && (!old || old.value!==before || !targetMatches(qualifier,goals))
         || op === 'set' && old && (old.value!==value || old.status!=='stated')) fact.status='candidate'
     else {
       if (op === 'update' || op === 'replace') for (let i=facts.length-1; i>=0; i--)

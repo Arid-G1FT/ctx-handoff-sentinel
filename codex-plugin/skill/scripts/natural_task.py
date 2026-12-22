@@ -6,6 +6,7 @@ unambiguous sentence boundaries. Never infer that silence revokes an old rule.
 import json
 from pathlib import Path
 import re
+from typing import NamedTuple, Optional
 
 MAX_FACTS = 64
 TERMINATOR = re.compile(r"[。！；;\n]+|[.!](?=\s|$)")
@@ -45,7 +46,7 @@ def ref_pattern(p, en, zh, op):
     # Destination may explicitly describe a pending value instead of an identifier.
     pattern = pattern.replace("{D}", _SCHEMA["destination"])
     pattern = pattern.replace("{EN}", en).replace("{ZH}", zh).replace("{V}", _SCHEMA["value"])
-    if op in ("replace", "instead", "retire") and "{SEN}" in p:
+    if op in ("update", "replace", "instead", "retire") and "{SEN}" in p:
         pattern += "(?:" + _SCHEMA["qualifier"] + ")?"
     return re.compile(pattern, re.I | re.ASCII)
 
@@ -54,6 +55,10 @@ _REF_PATTERNS = [(slot, op, ref_pattern(p, en, zh, op)) for slot, (en, zh) in _S
                  for op in ("set", "update", "replace", "instead", "retire", "tentative") for p in _SCHEMA[op]]
 
 
+_FIELD_HEADS = [(slot, ref_pattern(p, en, zh, "heading")) for slot, (en, zh) in _SCHEMA["slots"].items()
+                for p in _SCHEMA["fieldHead"]]
+_TIME_PREFIX = re.compile(_SCHEMA["fieldTimePrefix"], re.I)
+_TIME_SUFFIX = re.compile(_SCHEMA["fieldTimeSuffix"], re.I)
 _REV_HEADS = [(slot, ref_pattern(p, en, zh, "heading")) for slot, (en, zh) in _SCHEMA["slots"].items()
               for p in _SCHEMA["revisionHead"]]
 _REF_CONTEXT = re.compile(_SCHEMA["referenceContext"], re.I)
@@ -67,7 +72,21 @@ def concrete_ref(value):
     return 2 <= len(value) <= 24 and _VALUE.fullmatch(value) and not _REJECT.search(value) and not _PLACEHOLDER.fullmatch(value)
 
 
+class FieldEvent(NamedTuple):
+    slot: str
+    op: str
+    value: Optional[str] = None
+    before: Optional[str] = None
+    qualifier: Optional[str] = None
+
+
 def reference_edit(text):
+    # A recognised field event never establishes or ends a task. Decide its
+    # temporal scope before interpreting its payload; inactive events carry no text.
+    owned = _TIME_PREFIX.sub("", text, count=1)
+    frame = next((slot for slot, head in _FIELD_HEADS if head.match(owned)), None)
+    if frame and (owned != text or _TIME_SUFFIX.search(text)):
+        return FieldEvent(frame, "deferred")
     for slot, op, pattern in _REF_PATTERNS:
         m = pattern.fullmatch(text)
         if not m:
@@ -81,12 +100,12 @@ def reference_edit(text):
         if before is not None and not concrete_ref(before):
             continue
         if op != "retire" and concrete_ref(value):
-            return slot, ("replace" if replacement else op), value, before, qualifier
+            return FieldEvent(slot, "replace" if replacement else op, value, before, qualifier)
         # Non-scalar destinations are never stored. Keep the source/old binding
         # only for a present owner correction without another scope or sensitive payload.
         if op == "retire" or (replacement or op == "update") and (
                 _PLACEHOLDER.fullmatch(value) or not _REF_CONTEXT.search(value) and not _REJECT.search(value)):
-            return slot, "unresolved", None, before, qualifier
+            return FieldEvent(slot, "unresolved", None, before, qualifier)
     # A direct request to revise a known local field can invalidate a formerly
     # certain value without confirming another. Record ONLY a neutral source
     # pointer; don't ingest unknown/freeform data. No effect for historical,
@@ -94,8 +113,8 @@ def reference_edit(text):
     if not _REF_CONTEXT.search(text):
         for slot, head in _REV_HEADS:
             if head.match(text):
-                return slot, "unresolved", None, None, None
-    return None
+                return FieldEvent(slot, "unresolved")
+    return FieldEvent(frame, "unmatched") if frame else None
 
 
 
@@ -218,7 +237,10 @@ def extract(text):
             continue
         fmt = next(((op, m.groups()) for op, rx in FORMATS if (m := rx.fullmatch(shape))), None)
         uncertain = bool(MAYBE.search(shape))
-        if reference_edit(shape):
+        event = reference_edit(shape)
+        if event and event.op in ("deferred", "unmatched"):
+            continue
+        if event:
             kind = "identifier"
         elif mentions_reference(shape) and not LIMIT.match(shape):
             continue  # malformed ID data never falls through as a goal or decision
@@ -250,7 +272,7 @@ def collect(state, text, turn, source_offset=0):
                 if last and (before is None or last.get("value") == before) and target_matches(qualifier, goals):
                     last["status"] = "disputed"
                 entry.update(status="candidate", text="Current identifier revision needs verification", redacted=True)
-            elif (op == "tentative" or (op == "replace" and
+            elif (op == "tentative" or (op == "update" and not target_matches(qualifier, goals)) or (op == "replace" and
                     (not last or last["value"] != before or not target_matches(qualifier, goals)))
                     or (op == "set" and last and (last["value"] != value or last["status"] != "stated"))):
                 entry["status"] = "candidate"
