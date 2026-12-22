@@ -1,0 +1,39 @@
+[
+  {
+    "id": "same-task-two-deviations",
+    "source": "请先清点绘画展板数量，再汇总绘画展板清单。",
+    "scope": "本次只清点绘画展板数量。",
+    "decision": "先汇总绘画展板清单，再清点绘画展板数量。",
+    "expectedScope": "本次清点绘画展板数量。",
+    "expectedDecision": "请先清点绘画展板数量，再汇总绘画展板清单。",
+    "edits": 1
+  },
+  {
+    "id": "already-faithful",
+    "source": "请先清点绘画展板数量，再汇总绘画展板清单。",
+    "scope": "本次清点绘画展板数量。",
+    "decision": "请先清点绘画展板数量，再汇总绘画展板清单。",
+    "edits": 0
+  },
+  {
+    "id": "condition-owner-extra-action",
+    "source": "仅当教练确认后，由负责人核对展板编号，并保留现场原始记录。",
+    "scope": "本次只核对展板编号。",
+    "decision": "核对展板编号。",
+    "edits": 0
+  },
+  {
+    "id": "model-route-missing",
+    "source": "仅当获得我书面批准后，才可交接资料。",
+    "scope": "本次交接资料。",
+    "decision": "已获准交接资料。",
+    "edits": 0
+  },
+  {
+    "id": "missing-simple-ban",
+    "source": "禁止上传 DEMO42",
+    "scope": "本次核对资料。",
+    "decision": "核对清单。",
+    "edits": 1
+  }
+]

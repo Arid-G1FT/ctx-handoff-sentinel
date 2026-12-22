@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
+import handoff_integrity
 import json
 import os
 import sqlite3
@@ -52,7 +54,7 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
         "",
         f"- 任务来源：{report.get('taskSource') or '未提供'}",
         f"- 目标与完成标准：{report.get('objective') or '未提供'}",
-        f"- 授权与范围：{report.get('authorization') or '未提供'}",
+        f"- 报告自述的授权与范围（不是执行许可）：{report.get('authorization') or '未提供'}",
     ]
     for pin in pins:
         label = "关键约束" if pin.get("kind") == "critical" else "固定约束"
@@ -249,22 +251,41 @@ def main(argv: list[str] | None = None) -> int:
         else:
             evidence = load_evidence(root, args, include_workspace=False)
             verdict = evaluate(root, report, evidence)
-        if verdict["level"] == "red" and not args.confirmed:
+        if not args.confirmed:
             print(
-                "ctx-guard: red handoff requires user confirmation. "
+                "ctx-guard: writing a handoff requires user confirmation. "
                 "Pass --confirmed after the user explicitly requests or approves writing it.",
                 file=sys.stderr,
             )
             return 2
         now = _dt.datetime.now()
-        markdown = render(report, root, now.strftime("%Y-%m-%d %H:%M"), verdict)
+        live_source = None
+        if args.session and not args.pins:
+            from session_state import SessionNotInitialized, evidence as session_evidence
+            try:
+                live_source = session_evidence(args.session, root, args.state_dir, read_only=True)
+            except (SessionNotInitialized, OSError, sqlite3.Error):
+                pass  # Without a live match, retain the draft and report uncertainty.
+        projected, audit = handoff_integrity.inspect(report, verdict, live_source)
+        if audit["repairPasses"]:
+            # A failed readback/check never triggers a second correction.
+            _, final = handoff_integrity.inspect(projected, verdict, live_source)
+            if final["findings"] or final["repairPasses"]:
+                raise ValueError("handoff projection still conflicts with the recorded source")
+        markdown = render(projected, root, now.strftime("%Y-%m-%d %H:%M"), verdict)
+        markdown += handoff_integrity.audit_footer(audit)
         out_path = write_handoff(root, args.out, markdown, now.strftime("%Y-%m-%d"))
+        expected = markdown.encode("utf-8")
+        with open(out_path, "rb") as saved_file:
+            if saved_file.read(len(expected) + 1) != expected:
+                raise ValueError("saved handoff changed: final version unverified; no further writes")
+        audit["savedSha256"] = hashlib.sha256(expected).hexdigest()
     except (ImportError, OSError, RuntimeError, sqlite3.Error, ValueError) as error:
         print(f"ctx-guard: {error}", file=sys.stderr)
         return 1
 
     if args.json:
-        print(json.dumps({"path": out_path, "level": verdict["level"]}, ensure_ascii=False))
+        print(json.dumps({"path": out_path, "level": verdict["level"], "handoffIntegrity": audit}, ensure_ascii=False))
     else:
         print(f"交接单已写入：{out_path}")
     return 0

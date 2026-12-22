@@ -2327,3 +2327,33 @@ test('step interval triggers periodic checks', async () => {
   assert.equal(activations.length, 1)
   for (const cleanup of harness.cleanups) cleanup()
 })
+
+// Shared, synthetic host-adapter oracle. Stub model selections exercise the
+// real plugin control flow but are not evidence about a real model's quality.
+test('issue 46 shared handoff integrity fixtures through DSH host hooks', async t => {
+  const cases = JSON.parse(await readFile(new URL('../../tests/compat-handoff/cases.json', import.meta.url), 'utf8'))
+  for (const c of cases) {
+    await t.test(c.id, async t => {
+      if (c.id === 'missing-simple-ban') {
+        const r = await handoffCheck(t, handoffBody, { pin: c.source })
+        assert.equal(r.status, 'repaired')
+        assert.equal(r.edits.length, c.edits)
+        assert.ok(r.content.includes('- ' + c.source))
+        return
+      }
+      const body = wholeDraft.replace(scopeSummary, c.scope).replace(reverse, c.decision)
+      const common = { users: [c.source], noPin: true }
+      const llm = c.id === 'same-task-two-deviations' ? reviewer(selectEvery, selectEvery, okReview)
+        : c.id === 'already-faithful' ? reviewer(okReview) : undefined
+      const r = await handoffCheck(t, body, { ...common, llm })
+      assert.equal(r.edits.length, c.edits)
+      if (c.edits) {
+        assert.equal(r.status, 'repaired')
+        assert.equal(r.content, body.replace(c.scope, c.expectedScope).replace(c.decision, c.expectedDecision))
+      } else {
+        assert.equal(r.content, body)
+        assert.equal(r.status, llm ? 'verified' : 'pending')
+      }
+    })
+  }
+})
