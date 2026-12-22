@@ -509,6 +509,9 @@ test('handoff whole draft: fix only a contradictory summary if the ordered instr
 })
 
 test('handoff whole draft: two false positive votes cannot discard authority, context or extra actions', async t => {
+  const unresolved = await handoffCheck(t, wholeDraft, { users: [sequence + '\n整理清单待确认。'], llm: reviewer(okReview) })
+  assert.equal(unresolved.status, 'pending')
+  assert.equal(unresolved.edits.length, 0)
   const tighter = '本次只核对陶瓷样品编号。'
   const draft = wholeDraft.replace(scopeSummary, tighter)
   for (const [body, owner = sequence, pin] of [
@@ -524,6 +527,8 @@ test('handoff whole draft: two false positive votes cannot discard authority, co
     [wholeDraft.replace('只核对', ' **只** 核对')],
     [draft.replace('核对剩余样品并检查重复。', '请等我点头再整理清单。'), sequence + '\n请等我点头再整理清单。'],
     [wholeDraft.replace(scopeSummary, '本次只核对编号。')],
+    [wholeDraft.replace(scopeSummary, '仅核对陶瓷样品颜色编号。')],
+    [wholeDraft.replace(scopeSummary, '当前只核对陶瓷样品颜色编号。')],
     [draft.replace('无。', '暂时不要整理清单。')],
     ...['等我确认再整理清单。', '暂缓整理清单。', '清单待审核。', '本轮先暂停第二步。'].map(line =>
       [draft.replace('无。', line), sequence + '\n' + line]),
