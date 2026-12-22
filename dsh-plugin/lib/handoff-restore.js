@@ -215,6 +215,7 @@ function reversed([first, second], target) {
 // The second request may be unrelated. Only accept a closed change of
 // attribute with exactly the same subject and property in the draft.
 function attribute(text) {
+  if (text.indexOf('设为') !== text.lastIndexOf('设为')) return
   return /^请[将把]([\p{Script=Han}]{2,16})(颜色|底色|字体颜色|背景色)设为(?:[浅深]?[红橙黄绿青蓝紫黑白灰粉棕金银]色)。$/u.exec(text)?.[1]
 }
 
@@ -231,10 +232,17 @@ const basicAction = action => action.replace(modifier, '')
 
 // A modifier mentioned only in the disputed line may identify a different
 // object. Another mention is a prerequisite for review, never proof of identity.
-function isolatedModifier(action, steps, lines, i) {
-  const word = modifier.exec(action)?.[0]
-  return word && !steps.includes(action) && steps.includes(basicAction(action)) &&
-    !lines.some((line, j) => j !== i && line.includes(word))
+function isolatedModifier(action, steps, lines) {
+  const match = modifier.exec(action)
+  if (!match || steps.includes(action) || !steps.includes(basicAction(action))) return false
+  const subject = action.slice(2, match.index)
+  const topic = subject.replace(/(?:样品|产品|商品)$/u, '')
+  // Only a topic in the introduction can support a descriptive reading.
+  // Another request mentioning the same property cannot disambiguate it.
+  const introEnd = lines.findIndex(line => /^## 1[.、]/u.test(line))
+  return subject.length < 2 || introEnd < 0 || !lines.slice(0, introEnd).some(line =>
+    /^\*{0,2}当前最重要的事实/u.test(line) && (line.includes(subject + match[0]) ||
+      (topic.length >= 2 && line.includes(topic + match[0] + action.slice(0, 2)))))
 }
 
 function scopeLines(source, lines, prose) {
@@ -253,7 +261,7 @@ function scopeLines(source, lines, prose) {
     const match = overview.exec(line.slice(prefix.length))
     if (!match) continue
     const [, intro, action] = match
-    if (isolatedModifier(action, actions, lines, index)) continue
+    if (isolatedModifier(action, actions, lines)) continue
     // A bare object like 编号 needs one unique full reference in the
     // decision and no competing mention. Never expand the noun in the draft.
     if (!actions.some(s => s === action || s === basicAction(action))) {
@@ -274,7 +282,7 @@ function scopeLines(source, lines, prose) {
 // Fail closed on a possible unmatched summary too (punctuation, quoted
 // text, or a special condition). Do not fall back to editing the order alone.
 function scopeConflict(source, lines, scopes, prose, safeBan) {
-  const barred = /[「」『』“”"'‘’]|无权|权限|审批|获批|批准|核准|允许|准许|可见|同意|许可|授权|签字|放行|[禁勿]|须经|必须|需获|须获|须得|不得|不可|不许|不准|不能|不要|无需|暂不|前提|除非|例外|需经|仅限|仅可|只可|只能|仅能|只限|仅当|才可|方可|条件|等待|暂缓|暂停|确认|待审|点头|等我|等候|等到|等通知|第二步需|请示/u
+  const barred = /[「」『』“”"'‘’]|无权|权限|审批|获批|批准|核准|允许|准许|可见|同意|许可|授权|签字|放行|[禁勿]|须经|必须|需获|须获|须得|不得|不可|不许|不准|不能|不要|无需|暂不|前提|除非|例外|需经|仅限|仅可|只可|只能|仅能|只限|仅当|才可|方可|条件|等待|暂缓|暂停|确认|待审|点头|等我|等候|等到|等通知|第二步需|请示|签批|征得|认可|过目|主管|经办|交给|委托|负责|经手|指派|移交|转交|(?<!理)由|方能|获准|准予|核可|需等|须先|需先|须待|需待|待命|签核|复核后|审核后|才准|才能/u
   if (barred.test(source[0])) return true
   const verbs = ordered.exec(source[0]).slice(1).map(action => action.slice(0, 2))
   return lines.some((line, i) => {
@@ -286,7 +294,7 @@ function scopeConflict(source, lines, scopes, prose, safeBan) {
     if (prose.get(i) === 1 && /^写入依据:用户确认写(?:入)?(?:本次)?交接单。$/u.test(text)) return false
     const condensed = text.replace(listItem, '').replace(/\s/gu, '')
     // A separate limit may refer to "the first step" without naming it.
-    if (barred.test(text) || /^(?:本次|本轮|当前任务|当前)?[只仅]/u.test(condensed) ||
+    if (barred.test(condensed) || /^(?:本次|本轮|当前任务|当前)?[只仅]/u.test(condensed) ||
         possibleScope(condensed, verbs)) return true
     if (prose.get(i) !== 9) return false
     // Only passive record-keeping notes may coexist with a scope change.
@@ -300,7 +308,8 @@ function scopeConflict(source, lines, scopes, prose, safeBan) {
 // exclusivity anywhere on a line referring to the same action. This is
 // only a veto, never positive evidence for removing a qualification.
 function possibleScope(text, actions) {
-  return /[只仅]/u.test(text) && actions.some(verb => text.includes(verb))
+  return /[只仅]/u.test(text) && (actions.some(verb => text.includes(verb)) ||
+    /第[一二12两]|步骤|阶段|前半|后半|前项|后项|首项|首步|第一项/u.test(text))
 }
 
 export function alignments(users, draft, prose, rules) {
@@ -346,8 +355,9 @@ function heldOrder(text, lines, prose, rules) {
   } else {
     const action = phase.exec(lines[i])?.[1]
     const task = overview.exec(lines[i])?.[2]
-    if (action ? action !== first && basicAction(action) !== first
-      : !task || !isolatedModifier(task, [first], lines, i)) return
+    if (action) {
+      if (action !== first && basicAction(action) !== first) return
+    } else if (!task || !isolatedModifier(task, [first], lines)) return
   }
   const { compact, clearSource, safeBan } = rules
   const index = locate(compact(request), lines.map((line, j) => exceptions.has(j) ? '' : compact(line)))

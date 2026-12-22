@@ -255,7 +255,9 @@ export function inspectHandoff(text, pins, marker, prose) {
   return { status: 'repair', clean, detail: missing.length ? (spill ? 'both' : 'pins') : 'tail' }
 }
 
-function semanticPlan(text, job, result, prose) {
+// Preserve the model's original line indices. A replacement can contain a
+// newline, but until removals are complete it stays in its original slot.
+function semanticPlan(text, job, result, prose, lines = text.split('\n')) {
   const { pins, marker, users } = job
   const pending = detail => ({ status: 'pending', detail })
   if (result.detail) return pending(result.detail)
@@ -272,7 +274,6 @@ function semanticPlan(text, job, result, prose) {
     const restore = required.get(text)?.restore || missing.includes(source)
     required.set(text, { text, restore, direct: !required.get(text)?.restore && source })
   }
-  const lines = text.split('\n')
   if (!unrelated.every(i => isolatedAside(lines, i, prose.get(i), users))) return pending('ambiguous')
   // Check all constraints against the unmodified document, then validate
   // again after removal. Never make conflicting evidence disappear.
@@ -353,7 +354,7 @@ async function checkWrite(ctx, job, exec, result, edits) {
         const { index, value } = batch.edits.get(id)
         lines[index] = value
       }
-      plan = semanticPlan(lines.join('\n'), job, result, prose)
+      plan = semanticPlan(lines.join('\n'), job, result, prose, lines)
       if (plan.status !== 'pending') {
         plan = { ...plan, status: 'repair', detail: result.unrelated.length ? 'pairedAside' : 'verbatim', clean: plan.clean ?? lines.join('\n') }
       }

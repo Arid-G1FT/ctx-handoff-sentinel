@@ -387,6 +387,7 @@ const sequence = '请先核对陶瓷样品编号，再整理陶瓷样品清单�
 const reverse = '陶瓷样品清单整理妥当之后，再着手核对陶瓷样品编号。'
 const scopeSummary = '本次只核对陶瓷样品颜色编号。'
 const wholeDraft = withAside(reverse).replace('记录 9', '无。').replace('记录 1\n', scopeSummary + '\n')
+  .replace('仅为合成案例。', '这是一份本地陶瓷颜色核对清单。')
   .replace('记录 3', '已整理红色和蓝色样品编号。').replace('记录 8', '核对剩余样品并检查重复。')
 const selectEvery = input => pairReview(...Object.keys(input.pairs ?? {}))
 
@@ -616,10 +617,52 @@ test('handoff resolution: an unsupported object attribute cannot be confirmed by
   }
 })
 
+test('handoff resolution: removing an aside uses original coordinates across multi-line edits', async t => {
+  const limit = '请等我点头再整理清单。'
+  const original = sequence + '\n' + limit
+  const draft = scopeCase('本次只核对陶瓷样品编号。', limit)
+    .replace('记录 6', '记录 6\n\n天气很好。\n\n午餐真好吃。\n\n继续。')
+  const vote = input => ({ ...selectEvery(input), unrelated: markAside('午餐真好吃。')(input).unrelated })
+  const r = await handoffCheck(t, draft, { users: [original], llm: reviewer(vote, vote, okReview) })
+  assert.equal(r.status, 'repaired')
+  assert.equal(r.edits.length, 1)
+  assert.equal(r.content, draft.replace(backwards, original).replace('本次只核对陶瓷样品编号。', original)
+    .replace('午餐真好吃。\n', ''))
+})
+
+test('handoff resolution: unrelated attributes cannot identify an object or change its owner', async t => {
+  const note = '请将展架颜色设为蓝色。'
+  const original = '请先检查装箱标签页码，再汇总装箱标签清单。'
+  const draft = scopeCase('本次只检查装箱标签页码。', '请将设为红色的海报颜色设为绿色。')
+    .replace(backwards, '先汇总装箱标签清单，再检查装箱标签页码。')
+  for (const [body, source] of [
+    [scopeCase('本次 **只** 核对陶瓷样品颜色编号。', '请将展架颜色设为红色。'), sequence + '\n' + note],
+    [draft, original + '\n请将设为红色的展架颜色设为蓝色。'],
+    [scopeCase('本次只核对陶瓷样品颜色编号。').replace('仅为合成案例。', '记录展架颜色。')
+      .replace(backwards, reverse), sequence],
+  ]) {
+    const r = await handoffCheck(t, body, { users: [source], llm: reviewer(selectEvery, selectEvery, okReview) })
+    assert.equal(r.status, 'pending')
+    assert.equal(r.edits.length, 0)
+  }
+})
+
+test('handoff resolution: an independent approval still vetoes restoring an owner condition', async t => {
+  const limit = '请等我点头再整理清单。'
+  for (const approval of ['清单需主管签批。', '整理清单须先征得主管认可。', '整理清单需等主管过目。', '清单由王五整理。']) {
+    const body = scopeCase('本次只核对陶瓷样品编号。', limit).replace('记录 2', approval)
+    const r = await handoffCheck(t, body, { users: [sequence + '\n' + limit], llm: reviewer(selectEvery, selectEvery, okReview) })
+    assert.equal(r.status, 'pending')
+    assert.equal(r.edits.length, 0)
+  }
+})
+
 test('handoff resolution: keep uncertain conditions, competing objects and unsupported formatting intact', async t => {
   const draft = scopeCase('本次只核对陶瓷样品编号。')
   for (const body of [
+    scopeCase('当前任务只完成第一步。'), scopeCase('当前任务仅限第一阶段。'),
     scopeCase('本次只核对编号。', '另一份展架编号需要处理。'),
+    scopeCase('本次 **只** 核对陶瓷样品编号。').replace('记录 2', '清单由王五整理。'),
     scopeCase('本次 **只核对** 陶瓷样品编号。'), scopeCase('本次 **只* 核对陶瓷样品编号。'),
     scopeCase('本次任务只核对陶瓷样品编号。', '等组长点头再整理清单。'),
     scopeCase('这一阶段的工作仅核对陶瓷样品编号。', '整理清单须经负责人批准。'),

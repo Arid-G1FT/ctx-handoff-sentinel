@@ -1253,7 +1253,7 @@ export function buildVerdictNotice(report, assessment) {
 }
 
 const handoffDetails = {
-  orderOnly: '已修正顺序并读回，保留原有限定，请核对对象和适用范围是当前步骤还是整项任务',
+  orderOnly: '已修正顺序并读回，保留原有限定，请核对对象是否一致，以及限制的适用范围（当前步骤或整项任务）',
   verbatim: '按本轮原话修正文稿',
   pairedAside: '按本轮原话修正文稿并移除独立闲聊段落',
   reviewed: '已核对本轮原话与新稿', aside: '移除独立闲聊段落', restored: '补回本轮直接禁令',
