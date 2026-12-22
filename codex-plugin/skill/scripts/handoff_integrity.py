@@ -45,7 +45,8 @@ def current_source(report, verdict, live):
             (live.get("constraintState") or {}).get("inactive") or
             not all(type(live.get(k)) is int for k in ("epoch", "revision"))):
         return False
-    return (live["sessionId"] == report.get("sessionId") == verdict.get("sessionId") and
+    return (type(live.get("recallRevision")) is int and live["recallRevision"] == verdict.get("recallRevision") and
+            live["sessionId"] == report.get("sessionId") == verdict.get("sessionId") and
             live["epoch"] == report.get("epoch") == verdict.get("epoch") and
             live["revision"] == verdict.get("evidenceRevision") and
             live.get("pins") == verdict.get("taskFacts") and len(live.get("pins") or []) == 1 and
@@ -118,7 +119,10 @@ def inspect(report, verdict, live=None):
     if (proposals and len(sources) == 1 and current_source(report, verdict, live) and
             ORDER.fullmatch(sources[0]["text"]) and sources[0].get("kind") in ("objective", "decision") and
             re.fullmatch(r"user:[A-Za-z0-9_-]{1,160}", str(sources[0].get("source", ""))) and
-            set(report) <= {"objective", "nextStep", "sessionId", "epoch", "verdict", "constraints", "files"} and
+            set(report) <= {"objective", "nextStep", "sessionId", "epoch", "verdict", "constraints", "files",
+                            "inProgress", "decisions", "verify", "unknowns"} and
+            all(report.get(field, []) == [] for field in
+                ("constraints", "files", "inProgress", "decisions", "verify", "unknowns")) and
             all(f["code"] in ("reversed_order", "narrowed_scope") for f in findings) and
             all(len(path) == 1 and path[0] in ("objective", "nextStep") and
                 (path in proposals or value == sources[0]["text"]) for path, value in rows)):

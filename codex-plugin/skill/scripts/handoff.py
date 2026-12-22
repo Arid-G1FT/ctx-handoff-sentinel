@@ -239,15 +239,35 @@ def main(argv: list[str] | None = None) -> int:
         report = load_report(args.report)
         if not isinstance(report, dict):
             raise ValueError("report must be a JSON object")
+        live_source = None
         saved = args.assessment or assessment_path(args.report)
         if saved is not None and (args.assessment or os.path.exists(saved)):
             verdict = read_assessment(saved, root, report)
             if args.session and verdict.get("recovery"):
-                from session_state import load
-                live = recovery.current(load(args.session, root, args.state_dir))
+                from session_state import POLICY_VERSION, evidence as session_evidence, load
+                state = load(args.session, root, args.state_dir)
+                live = recovery.current(state)
                 if not live or any(live.get(k) != verdict.get(k) for k in recovery.BINDING):
                     raise ValueError("no matching current check; omit --session for the saved snapshot only")
                 verdict.update(recovery=live["recovery"], liveRecovery=True)
+                # Only this previously saved, current, digest-bound ledger
+                # result can supply repair context. A fresh evaluation of a
+                # bare report against this same session is not such a receipt.
+                if (not args.pins and state["lastAssessment"].get("policyVersion") == POLICY_VERSION
+                        and type(live.get("recallRevision")) is int
+                        and live["recallRevision"] == verdict.get("recallRevision")):
+                    live_source = session_evidence(args.session, root, args.state_dir, read_only=True)
+        elif args.session:
+            # A task can switch without changing the session ID or epoch.
+            # Keep the supplied report and any explicit evidence, not the
+            # potentially different current task's private pins or file list.
+            from session_state import load
+            state = load(args.session, root, args.state_dir)
+            manual = argparse.Namespace(**{**vars(args), "session": None})
+            evidence = load_evidence(root, manual, include_workspace=False)
+            evidence.update(sessionId=state["sessionId"], epoch=state["epoch"],
+                            label="未绑定已保存的首报回执；未使用当前任务的记录")
+            verdict = evaluate(root, report, evidence)
         else:
             evidence = load_evidence(root, args, include_workspace=False)
             verdict = evaluate(root, report, evidence)
@@ -259,13 +279,6 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
         now = _dt.datetime.now()
-        live_source = None
-        if args.session and not args.pins:
-            from session_state import SessionNotInitialized, evidence as session_evidence
-            try:
-                live_source = session_evidence(args.session, root, args.state_dir, read_only=True)
-            except (SessionNotInitialized, OSError, sqlite3.Error):
-                pass  # Without a live match, retain the draft and report uncertainty.
         projected, audit = handoff_integrity.inspect(report, verdict, live_source)
         if audit["repairPasses"]:
             # A failed readback/check never triggers a second correction.
