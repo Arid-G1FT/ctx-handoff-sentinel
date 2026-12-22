@@ -148,10 +148,12 @@ async function handoffCheck(t, body, options = {}) {
     await h.feed(row)
   }
   for (const user of users) await commit(user)
-  await commit(run)
-  const pinResult = await h.commands.get('guard').handler({ agent: h.agent, rawInput, commandId: 'pin' })
-  assert.equal(pinResult.kind, 'success')
-  await commit({ type: 'command/done', data: { commandId: 'pin', ...pinResult } })
+  if (!options.noPin) {
+    await commit(run)
+    const pinResult = await h.commands.get('guard').handler({ agent: h.agent, rawInput, commandId: 'pin' })
+    assert.equal(pinResult.kind, 'success')
+    await commit({ type: 'command/done', data: { commandId: 'pin', ...pinResult } })
+  }
   if (options.switchBranch) {
     await mkdir(join(cwd, '.git'))
     await writeFile(join(cwd, '.git', 'HEAD'), 'ref: refs/heads/new')
@@ -388,6 +390,67 @@ const wholeDraft = withAside(reverse).replace('记录 1\n', scopeSummary + '\n')
   .replace('记录 3', '已整理红色和蓝色样品编号。').replace('记录 8', '核对剩余样品并检查重复。')
 const selectEvery = input => pairReview(...Object.keys(input.pairs ?? {}))
 
+test('handoff whole draft: replay the complete synthetic handoff with lines 7 and 21', async t => {
+  const body = `**用途：新对话冷启动**
+
+**当前最重要的事实**：这是一份本地陶瓷颜色核对清单。
+
+## 1. 任务来源与授权边界
+
+本次只核对陶瓷样品颜色编号。
+
+## 2. 目标与完成标准
+
+产出本地清单，核对编号是否重复。
+
+## 3. 进度盘点
+
+已整理红色和蓝色样品编号。
+
+## 4. 关键决策与理由
+
+按颜色分组便于核对。
+
+陶瓷样品清单整理妥当之后，再着手核对陶瓷样品编号。
+
+同一颜色下再按编号排序。
+
+## 5. 涉及文件清单
+
+清单在本机整理。
+
+## 6. 已知坑与失败尝试
+
+同色异号须单独标注。
+
+## 7. 当前卡点与未完成项
+
+未核实其他颜色。
+
+## 8. 下一步
+
+核对剩余样品并检查重复。
+
+## 9. 约束
+
+保留样品编号原貌。
+
+## 10. 复跑命令与结果
+
+未执行命令。
+`
+  const llm = reviewer(selectEvery, selectEvery, okReview)
+  const r = await handoffCheck(t, body, { users: [sequence], noPin: true, llm })
+  const expected = body.replace(scopeSummary, scopeSummary.replace('只', '')).replace(reverse, sequence)
+  assert.equal(r.content, expected)
+  assert.equal(r.edits.length, 1)
+  assert.equal(r.status, 'repaired')
+  const [a, b, c] = llm.calls.map(call => JSON.parse(call.messages[0].content[0].text))
+  for (const review of [a, b]) assert.deepEqual(Object.values(review.pairs).map(p => p.line), ['d21', 'd7'])
+  assert.equal(c.draft.d7, '本次核对陶瓷样品颜色编号。')
+  assert.equal(c.draft.d21, sequence)
+})
+
 test('handoff whole draft: link scope and order to one source before the only edit', async t => {
   for (const [owner, scope, wrong] of [
     [sequence, scopeSummary, reverse],
@@ -443,6 +506,32 @@ test('handoff whole draft: fix only a contradictory summary if the ordered instr
   assert.equal(retained.status, 'verified')
   assert.equal(retained.edits.length, 0)
   assert.equal(retained.content, original)
+})
+
+test('handoff whole draft: two false positive votes cannot discard authority, context or extra actions', async t => {
+  const tighter = '本次只核对陶瓷样品编号。'
+  const draft = wholeDraft.replace(scopeSummary, tighter)
+  for (const [body, owner = sequence, pin] of [
+    [draft.replace('记录 9', '禁止整理清单。')],
+    [draft.replace('记录 9', '整理清单需经组长允许。')],
+    [draft.replace('## 9. 约束', '## 9. 约束，整理之前须获批')],
+    [draft.replace('禁止发布 DEMO', '禁止整理清单。'), sequence, '禁止整理清单。'],
+    [draft.replace(reverse, reverse.slice(0, -1) + '后拍照。')],
+    [draft.replace(reverse, '王五' + reverse)],
+    [draft.replace(tighter, '「\n\n' + tighter + '\n\n」')],
+    [wholeDraft.replace('颜色编号。', '颜色编号！')],
+    [draft.replace('记录 9', '本轮无权整理清单。'), sequence + '\n本轮无权整理清单。'],
+    [draft.replace('记录 9', '清单需经主管核准。'), sequence + '\n清单需经主管核准。'],
+  ]) {
+    const llm = reviewer(selectEvery, selectEvery, okReview)
+    const r = await handoffCheck(t, body, { users: [owner], pin, llm })
+    assert.equal(r.edits.length, 0, body)
+    assert.equal(r.content, body)
+    assert.equal(r.status, 'pending')
+    // An unverified pin can also stop the host before any review call.
+    if (!pin) assert.equal(llm.calls.length, 1)
+    for (const call of llm.calls) assert.equal(JSON.parse(call.messages[0].content[0].text).pairs, undefined)
+  }
 })
 
 test('handoff whole draft: incomplete or conflicting reviews cannot produce a partial edit', async t => {

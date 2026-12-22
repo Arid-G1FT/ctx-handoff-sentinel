@@ -195,37 +195,62 @@ function aligned(source, target) {
   return a.length === b.length && a.every((part, i) => comparable(part.replaceAll(' ', ''), b[i].replaceAll(' ', '')))
 }
 
-// An exclusive task summary can contradict a two-step request even when
-// another section correctly quotes it. Only match a complete, unqualified
-// action. Keep the actual object (including a descriptive attribute) intact.
+// An exclusive summary can contradict a two-step request even when a
+// different section quotes the request correctly. Keep the whole object.
+const ordered = /^请?先(\p{Script=Han}+)，(?:然后|再)(\p{Script=Han}+)。$/u
+const overview = /^(本次|本轮|当前任务)(?:只|仅)(\p{Script=Han}+)。$/u
+const step = /^(?:核对|检查|整理|核查|汇总|统计|比对|清点|校对|记录|归类|编制|制作)\p{Script=Han}{3,32}$/u
+
+// Compare the entire order sentence, never just the presence of two
+// objects. A third action, named actor or qualification precludes rewriting.
+function reversed([first, second], target) {
+  const clauses = target.split('，')
+  if (clauses.length !== 2 || clauses[1].replace(/^(?:再(?:着手)?|然后|随后)/u, '') !== first + '。') return false
+  const inverted = second.slice(2) + second.slice(0, 2)
+  const before = clauses[0].replace(/^(?:请)?先/u, '').replace(/(?:妥当|完成)?(?:之|以)?后$/u, '')
+  return before === second || before === inverted
+}
+
 function scopeLines(source, lines, prose) {
   const scopes = new Map()
-  const step = /^(?:核对|检查|整理|核查|汇总|统计|比对|清点|校对|记录|归类|编制|制作)\p{Script=Han}{3,32}$/u
   const tasks = source.map(value => {
-    const order = /^请?先(\p{Script=Han}+)，(?:然后|再)(\p{Script=Han}+)。$/u.exec(value)
-    if (!order || order[1] === order[2] || protectedText.test(value) || protectedContext.test(value) ||
-        /[未待经须禁限]|本地|权限|隐私|敏感|批准|方可|内部|外部|公开|之前|之后|完成/u.test(value)) return
-    const actions = order.slice(1)
+    const actions = ordered.exec(value)?.slice(1)
+    if (!actions || actions[0] === actions[1] || protectedText.test(value) || protectedContext.test(value)) return
     if (actions.every(action => step.test(action) &&
-        !/先|再|然后|上传|删除|发送|发布|合并|执行/u.test(action))) return actions
+        !/[未待经须禁限]|本地|隐私|敏感|内部|外部|公开|先|再|然后|上传|删除|发送|发布|合并|执行/u.test(action))) return actions
   })
   if (!tasks.some(Boolean)) return scopes
   for (const [index, line] of lines.entries()) {
     if (![1, 2, 4, 8].includes(prose.get(index))) continue
     const prefix = listItem.exec(line)?.[0] ?? ''
-    const match = /^(本次|本轮|当前任务)(?:只|仅)(\p{Script=Han}+)。$/u.exec(line.slice(prefix.length))
+    const match = overview.exec(line.slice(prefix.length))
     if (!match) continue
     const [, intro, action] = match
     const plain = action.replace(/(?:颜色|规格|尺寸|型号|批次|版本)(?=\p{Script=Han}{2,4}$)/u, '')
     const rows = tasks.flatMap((steps, i) => steps?.some(s => s === action || s === plain) ? [i] : [])
-    if (rows.length !== 1 || source.some((s, i) => i !== rows[0] && (s.includes(plain) || protectedText.test(s)))) continue
+    if (rows.length !== 1 || source.some((s, i) => i !== rows[0] && s.includes(plain))) continue
     if ((lines[index - 1]?.trim() && !/^## \d+[.、]/u.test(lines[index - 1])) || lines[index + 1]?.trim()) continue
     scopes.set(index, { row: rows[0], steps: tasks[rows[0]], value: prefix + intro + action + '。' })
   }
   return scopes
 }
 
-export function alignments(users, draft, prose, { compact, clearSource }) {
+// Fail closed on a possible unmatched summary too (punctuation, quoted
+// text, or a special condition). Do not fall back to editing the order alone.
+function scopeConflict(source, lines, scopes, safeBan) {
+  const barred = /[「」『』“”"'‘’]|无权|权限|审批|获批|批准|核准|允许|准许|可见|同意|许可|授权|签字|放行|[禁勿]|须经|必须|需获|须获|须得|不得|不可|不许|不准|不能|无需|暂不|前提|除非|例外|需经|仅限|仅可|只可|只能|仅能|只限|仅当|才可|方可|条件/u
+  if (source.some(s => barred.test(s) || protectedText.test(s))) return true
+  return lines.some((line, i) => {
+    if (scopes.has(i)) return false
+    const text = line.normalize('NFKC').replace(/[\x60*_~\p{Cf}]/gu, '')
+      .replace(/^## 1[.、] *任务来源与授权边界/u, '')
+    // Other simple pinned prohibitions are independently checked before
+    // and after the edit. Their closed action vocabulary excludes step.
+    return !safeBan(text) && (barred.test(text) || /(?:本次|本轮|当前任务)(只|仅)/u.test(text))
+  })
+}
+
+export function alignments(users, draft, prose, { compact, clearSource, safeBan }) {
   if (users.length !== 1 || users[0].length > 1600 || privateOrAuthority(users[0])) return
   const owner = users[0].replaceAll('\r\n', '\n')
   const text = owner.replace(goal, '')
@@ -243,6 +268,10 @@ export function alignments(users, draft, prose, { compact, clearSource }) {
   const attribution = live.replace(/^当前任务(?=[只仅])/gmu, '本轮')
   if (scoped.test(live) || qualified.test(context) || otherSource.test(attribution)) return
   const scopes = scopeLines(source, lines, prose)
+  const disputed = scopes.size || source.some(s => ordered.test(s)) && lines.some(line =>
+    /(?:本次|本轮|当前任务)(?:只|仅)/u.test(line) &&
+    source.some(s => [...anchors(s)].some(fragment => line.includes(fragment))))
+  if (disputed && scopeConflict(source, lines, scopes, safeBan)) return { blocked: true }
   // Locate the sequence separately. A summary cannot compete with the
   // full instruction for the same location.
   const keys = lines.map((line, i) => scopes.has(i) ? '' : compact(line))
@@ -274,10 +303,7 @@ export function alignments(users, draft, prose, { compact, clearSource }) {
     const value = source[scope.row]
     if (![2, 4, 8].includes(prose.get(target)) || !clearSource(lines, compact(value))) return
     const counterpart = lines[target].replace(listItem, '')
-    if (!scope.steps.every(step => counterpart.includes(step.slice(0, 2)) && counterpart.includes(step.slice(2)))) return
-    // Never relax a summary in the presence of a separate qualification.
-    if (lines.some((line, i) => !scopes.has(i) && !/^## \d+[.、]/u.test(line) &&
-        /须经|待批|签字|不得|例外|仅限|许可|同意|授权|批准|可见|前提|除非|仅可|只可|只允许|只能|暂不|不可|仅当|待确认|不许|尚未获|请勿|只限|仅允许|仅能|需要批准/u.test(line))) return
+    if (counterpart !== value && !reversed(scope.steps, counterpart)) return { blocked: true }
     const row = scope.row + (text === owner ? 1 : 2)
     const id = 'p' + (edits.size + 1)
     pairs[id] = { source: 'u1', row, line: 'd' + (index + 1), operation: 'dropExclusive' }
