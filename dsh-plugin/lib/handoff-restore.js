@@ -238,6 +238,7 @@ function scopeLines(source, lines, prose) {
 function scopeConflict(source, lines, scopes, prose, safeBan) {
   const barred = /[「」『』“”"'‘’]|无权|权限|审批|获批|批准|核准|允许|准许|可见|同意|许可|授权|签字|放行|[禁勿]|须经|必须|需获|须获|须得|不得|不可|不许|不准|不能|不要|无需|暂不|前提|除非|例外|需经|仅限|仅可|只可|只能|仅能|只限|仅当|才可|方可|条件|等待|暂缓|暂停|确认|待审/u
   if (barred.test(source[0])) return true
+  const verbs = ordered.exec(source[0]).slice(1).map(action => action.slice(0, 2))
   return lines.some((line, i) => {
     if (scopes.has(i)) return false
     const text = line.replace(/^## 1[.、] *任务来源与授权边界/u, '')
@@ -245,7 +246,7 @@ function scopeConflict(source, lines, scopes, prose, safeBan) {
     // after editing. Their closed action vocabulary excludes step.
     if (safeBan(text.replace(/^[-+*] +/u, ''))) return false
     if (prose.get(i) === 1 && /^写入依据:用户确认写(?:入)?(?:本次)?交接单。$/u.test(text)) return false
-    if (barred.test(text) || possibleScope.test(text.replace(listItem, '').replace(/\s/gu, ''))) return true
+    if (barred.test(text) || possibleScope(text.replace(/\s/gu, ''), verbs)) return true
     if (prose.get(i) !== 9) return false
     // Only passive record-keeping notes may coexist with a scope change.
     // A second directive, condition or uncertain attribution needs review.
@@ -254,23 +255,28 @@ function scopeConflict(source, lines, scopes, prose, safeBan) {
   })
 }
 
-const possibleScope = /^(?:本次|本轮|当前任务|当前)?[只仅]/u
+// An unsupported subject or phase can still hide a conflict. Check for
+// exclusivity anywhere on a line referring to the same action. This is
+// only a veto, never positive evidence for removing a qualification.
+function possibleScope(text, actions) {
+  return /[只仅]/u.test(text) && actions.some(verb => text.includes(verb))
+}
 
 export function alignments(users, draft, prose, rules) {
   const batch = matchRows(users, draft, prose, rules)
   if (batch?.blocked || batch?.required.length) return batch
   // Even if a qualifier, attribution or source ambiguity ruled out a
   // pairing, do not silently fix only the sequence or certify the draft.
-  const actions = new Set()
+  const actions = []
   for (const user of users) {
     for (const row of user.split(/\r?\n/u)) {
       const match = ordered.exec(row.replace(listItem, ''))
-      if (match) for (const action of match.slice(1)) actions.add(action.slice(0, 2))
+      if (match) for (const action of match.slice(1)) actions.push(action.slice(0, 2))
     }
   }
-  if (actions.size && draft.split('\n').some(line => {
+  if (actions.length && draft.split('\n').some(line => {
     const text = rules.compact(line.replace(listItem, ''))
-    return possibleScope.test(text) && [...actions].some(verb => text.includes(verb))
+    return possibleScope(text, actions)
   })) return { blocked: true }
   return batch
 }

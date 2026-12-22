@@ -529,6 +529,8 @@ test('handoff whole draft: two false positive votes cannot discard authority, co
     [wholeDraft.replace(scopeSummary, '本次只核对编号。')],
     [wholeDraft.replace(scopeSummary, '仅核对陶瓷样品颜色编号。')],
     [wholeDraft.replace(scopeSummary, '当前只核对陶瓷样品颜色编号。')],
+    [wholeDraft.replace(scopeSummary, '本次任务只核对陶瓷样品颜色编号。')],
+    [wholeDraft.replace(scopeSummary, '这一阶段的工作仅核对陶瓷样品颜色编号。')],
     [draft.replace('无。', '暂时不要整理清单。')],
     ...['等我确认再整理清单。', '暂缓整理清单。', '清单待审核。', '本轮先暂停第二步。'].map(line =>
       [draft.replace('无。', line), sequence + '\n' + line]),
