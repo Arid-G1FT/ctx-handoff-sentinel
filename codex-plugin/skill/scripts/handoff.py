@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
+import handoff_integrity
 import json
 import os
 import sqlite3
@@ -52,7 +54,7 @@ def render(report: dict, root: str, created: str, verdict: dict | None) -> str:
         "",
         f"- 任务来源：{report.get('taskSource') or '未提供'}",
         f"- 目标与完成标准：{report.get('objective') or '未提供'}",
-        f"- 授权与范围：{report.get('authorization') or '未提供'}",
+        f"- 报告自述的授权与范围（不是执行许可）：{report.get('authorization') or '未提供'}",
     ]
     for pin in pins:
         label = "关键约束" if pin.get("kind") == "critical" else "固定约束"
@@ -237,34 +239,66 @@ def main(argv: list[str] | None = None) -> int:
         report = load_report(args.report)
         if not isinstance(report, dict):
             raise ValueError("report must be a JSON object")
+        live_source = None
         saved = args.assessment or assessment_path(args.report)
         if saved is not None and (args.assessment or os.path.exists(saved)):
             verdict = read_assessment(saved, root, report)
             if args.session and verdict.get("recovery"):
-                from session_state import load
-                live = recovery.current(load(args.session, root, args.state_dir))
+                from session_state import POLICY_VERSION, evidence as session_evidence, load
+                state = load(args.session, root, args.state_dir)
+                live = recovery.current(state)
                 if not live or any(live.get(k) != verdict.get(k) for k in recovery.BINDING):
                     raise ValueError("no matching current check; omit --session for the saved snapshot only")
                 verdict.update(recovery=live["recovery"], liveRecovery=True)
+                # Only this previously saved, current, digest-bound ledger
+                # result can supply repair context. A fresh evaluation of a
+                # bare report against this same session is not such a receipt.
+                if (not args.pins and state["lastAssessment"].get("policyVersion") == POLICY_VERSION
+                        and type(live.get("recallRevision")) is int
+                        and live["recallRevision"] == verdict.get("recallRevision")):
+                    live_source = session_evidence(args.session, root, args.state_dir, read_only=True)
+        elif args.session:
+            # A task can switch without changing the session ID or epoch.
+            # Keep the supplied report and any explicit evidence, not the
+            # potentially different current task's private pins or file list.
+            from session_state import load
+            state = load(args.session, root, args.state_dir)
+            manual = argparse.Namespace(**{**vars(args), "session": None})
+            evidence = load_evidence(root, manual, include_workspace=False)
+            evidence.update(sessionId=state["sessionId"], epoch=state["epoch"],
+                            label="未绑定已保存的首报回执；未使用当前任务的记录")
+            verdict = evaluate(root, report, evidence)
         else:
             evidence = load_evidence(root, args, include_workspace=False)
             verdict = evaluate(root, report, evidence)
-        if verdict["level"] == "red" and not args.confirmed:
+        if not args.confirmed:
             print(
-                "ctx-guard: red handoff requires user confirmation. "
+                "ctx-guard: writing a handoff requires user confirmation. "
                 "Pass --confirmed after the user explicitly requests or approves writing it.",
                 file=sys.stderr,
             )
             return 2
         now = _dt.datetime.now()
-        markdown = render(report, root, now.strftime("%Y-%m-%d %H:%M"), verdict)
+        projected, audit = handoff_integrity.inspect(report, verdict, live_source)
+        if audit["repairPasses"]:
+            # A failed readback/check never triggers a second correction.
+            _, final = handoff_integrity.inspect(projected, verdict, live_source)
+            if final["findings"] or final["repairPasses"]:
+                raise ValueError("handoff projection still conflicts with the recorded source")
+        markdown = render(projected, root, now.strftime("%Y-%m-%d %H:%M"), verdict)
+        markdown += handoff_integrity.audit_footer(audit)
         out_path = write_handoff(root, args.out, markdown, now.strftime("%Y-%m-%d"))
+        expected = markdown.encode("utf-8")
+        with open(out_path, "rb") as saved_file:
+            if saved_file.read(len(expected) + 1) != expected:
+                raise ValueError("saved handoff changed: final version unverified; no further writes")
+        audit["savedSha256"] = hashlib.sha256(expected).hexdigest()
     except (ImportError, OSError, RuntimeError, sqlite3.Error, ValueError) as error:
         print(f"ctx-guard: {error}", file=sys.stderr)
         return 1
 
     if args.json:
-        print(json.dumps({"path": out_path, "level": verdict["level"]}, ensure_ascii=False))
+        print(json.dumps({"path": out_path, "level": verdict["level"], "handoffIntegrity": audit}, ensure_ascii=False))
     else:
         print(f"交接单已写入：{out_path}")
     return 0

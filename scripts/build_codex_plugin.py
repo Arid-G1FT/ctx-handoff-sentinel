@@ -17,7 +17,7 @@ def build(market):
         shutil.copyfile(PLUGIN / rel, plugin / rel)
     scripts = plugin / "skill/scripts"
     scripts.mkdir(parents=True)
-    for name in ("guard", "handoff", "codex_hook", "session_state", "shell_writes", "runtime_status",
+    for name in ("guard", "handoff", "handoff_integrity", "codex_hook", "session_state", "shell_writes", "runtime_status",
                  "recovery", "delivery", "context_card", "project_notes"):
         shutil.copyfile(PLUGIN / "skill/scripts" / (name + ".py"), scripts / (name + ".py"))
     catalog = {

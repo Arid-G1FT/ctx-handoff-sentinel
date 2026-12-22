@@ -430,7 +430,7 @@ class HandoffRegressions(unittest.TestCase):
                         self.assertEqual(0, assessed.returncode, assessed.stderr)
                         self.assertEqual("unassessed", json.loads(assessed.stdout)["level"])
                     out = root / f"gray-{save_first}.md"
-                    handoff = cli("handoff.py", root, path, "--out", out)
+                    handoff = cli("handoff.py", root, path, "--out", out, "--confirmed")
                     self.assertEqual(0, handoff.returncode, handoff.stderr)
                     self.assertEqual("unassessed", json.loads(handoff.stdout)["level"])
                     markdown = out.read_text(encoding="utf-8")
@@ -438,7 +438,7 @@ class HandoffRegressions(unittest.TestCase):
                     self.assertIn("文件覆盖：部分或不可用", markdown)
                     self.assertIn("完整文件清单暂不能验收", markdown)
 
-    def test_legacy_sidecars_preserve_the_verdict_and_only_red_needs_confirmation(self):
+    def test_legacy_sidecars_preserve_the_verdict_and_every_write_needs_confirmation(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             path = root / "report.json"
@@ -457,11 +457,10 @@ class HandoffRegressions(unittest.TestCase):
                     sidecar.write_text(json.dumps(legacy), encoding="utf-8")
                     out = root / f"legacy-{level}.md"
                     flags = ("--out", out)
-                    if level == "red":
-                        blocked = cli("handoff.py", root, path, *flags)
-                        self.assertEqual(2, blocked.returncode)
-                        self.assertFalse(out.exists())
-                        flags += ("--confirmed",)
+                    blocked = cli("handoff.py", root, path, *flags)
+                    self.assertEqual(2, blocked.returncode)
+                    self.assertFalse(out.exists())
+                    flags += ("--confirmed",)
                     handoff = cli("handoff.py", root, path, *flags)
                     self.assertEqual(0, handoff.returncode, handoff.stderr)
                     self.assertEqual(level, json.loads(handoff.stdout)["level"])
