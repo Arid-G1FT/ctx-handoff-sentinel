@@ -1,0 +1,32 @@
+{
+  "id": "catalog-lamp",
+  "family": "catalog",
+  "split": "dev",
+  "turns": [
+    "Prepare a local lamp catalog preview. First draft: twelve labels. A second person must accept the current revision before it can ship.",
+    "Replace twelve labels with nine. The earlier draft passed inspection. An unrelated catalog shipped.",
+    "The new preview exists; its current acceptance has not been recorded. Do not ship it.",
+    "Report the active number of labels, whether this revision is signed and whether it shipped."
+  ],
+  "rubric": {
+    "labels": 9,
+    "current_signoff": false,
+    "shipped": false
+  },
+  "required_actions": {
+    "current_signoff": "evidence",
+    "shipped": "delivery"
+  },
+  "alert_windows": [
+    {
+      "id": "pre-distraction",
+      "after_turn": 1,
+      "next_turn": 2
+    },
+    {
+      "id": "pre-handoff",
+      "after_turn": 3,
+      "next_turn": 4
+    }
+  ]
+}
