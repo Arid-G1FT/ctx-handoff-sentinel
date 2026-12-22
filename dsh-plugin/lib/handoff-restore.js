@@ -246,7 +246,10 @@ function scopeConflict(source, lines, scopes, prose, safeBan) {
     // after editing. Their closed action vocabulary excludes step.
     if (safeBan(text.replace(/^[-+*] +/u, ''))) return false
     if (prose.get(i) === 1 && /^写入依据:用户确认写(?:入)?(?:本次)?交接单。$/u.test(text)) return false
-    if (barred.test(text) || possibleScope(text.replace(/\s/gu, ''), verbs)) return true
+    const condensed = text.replace(listItem, '').replace(/\s/gu, '')
+    // A separate limit may refer to "the first step" without naming it.
+    if (barred.test(text) || /^(?:本次|本轮|当前任务|当前)?[只仅]/u.test(condensed) ||
+        possibleScope(condensed, verbs)) return true
     if (prose.get(i) !== 9) return false
     // Only passive record-keeping notes may coexist with a scope change.
     // A second directive, condition or uncertain attribution needs review.

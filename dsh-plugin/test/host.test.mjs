@@ -516,6 +516,8 @@ test('handoff whole draft: two false positive votes cannot discard authority, co
   const draft = wholeDraft.replace(scopeSummary, tighter)
   for (const [body, owner = sequence, pin] of [
     [draft.replace('无。', '禁止整理清单。')],
+    [draft.replace('记录 2', '本轮只做第一步，第二步等通知。')],
+    [draft.replace('记录 2', '仅检查编号，清单另行安排。')],
     [draft.replace('无。', '整理清单需经组长允许。')],
     [draft.replace('## 9. 约束', '## 9. 约束，整理之前须获批')],
     [draft.replace('禁止发布 DEMO', '禁止整理清单。'), sequence, '禁止整理清单。'],
