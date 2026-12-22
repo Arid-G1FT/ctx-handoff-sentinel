@@ -29,7 +29,10 @@ function fmt(text) {
 }
 
 function classify(text) {
-  if (text.length > 750 || givenPermission.test(text)) return null
+  // An approval prerequisite is not a positive grant. Mask only that exact
+  // conditional phrase for the grant test; preserve the complete original clause.
+  const grantTest=text.replace(/^(?:(?:until|unless|before) (?:I approve|the owner approves)|未经(?:我|机主|用户)?(?:明确)?批准)(?=[,，]\s*(?:do not\b|never\b|不得|不要|禁止))/iu,'')
+  if (text.length > 750 || givenPermission.test(grantTest)) return null
   const edit = fmt(text)
   const kind = edit ? 'decision' : accept.test(text) ? 'acceptance' :
     (switchGoal.test(text) ? 'goal' : pending.test(text) && !goal.test(text) ? 'pending' : ban.test(text) ? 'constraint' :
