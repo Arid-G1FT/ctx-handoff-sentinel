@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [中文](README.zh-CN.md)
 
-[本地公测候选 · Codex 0.2.0 / DSH 0.4.19 · Quick start](docs/ctx-guard-beta.md)
+[本地公测候选 · Codex 0.2.0 / DSH 0.4.20 · Quick start](docs/ctx-guard-beta.md)
 
 > **已在 DSH 插件市场上架**（[市场页面](https://awesome-dsh-plugin.com/p/Arid-G1FT/ctx-handoff-sentinel--dsh-plugin/)，分类 `session`）：
 >

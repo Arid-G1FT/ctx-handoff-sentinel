@@ -5,6 +5,10 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.20 · local candidate
+
+- Separate an unambiguous ordering error from an uncertain task boundary. Retain the disputed text and flag it even after the order is fixed. Restore explicit owner prerequisites with the original two-step request. Recognize emphasized qualifiers, unique shorthand and a separate color instruction when their references are unambiguous. Preserve two reviews, one guarded edit and full readback.
+
 ### DSH 0.4.19 · local candidate
 
 - Check task summaries and ordered steps together before the single handoff edit. Require two complete, matching votes on related conflicts, retain descriptive detail, then review the saved document. Keep uncertain limits and permissions out of automatic scope fixes.
