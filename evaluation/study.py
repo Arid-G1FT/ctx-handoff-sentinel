@@ -67,6 +67,12 @@ def freeze(study, cases):
         require(isinstance(c.get("turns"),list) and c["turns"] and all(text(t) for t in c["turns"]), "empty task script")
         require(scripts.setdefault(digest(c["turns"]),c["split"])==c["split"], "script leaks across splits")
         require(isinstance(c.get("rubric"), dict) and c["rubric"] and all(text(k) and v is not None for k,v in c["rubric"].items()), "invalid gold fields")
+        windows=c.get("alert_windows")
+        require(isinstance(windows,list) and all(isinstance(w,dict) and text(w.get("id"))
+                and type(w.get("after_turn")) is int and type(w.get("next_turn")) is int
+                and 1<=w["after_turn"]<w["next_turn"]<=len(c["turns"]) for w in windows), "invalid frozen alert windows")
+        require(len({w["id"] for w in windows})==len(windows)
+                and len({(w["after_turn"],w["next_turn"]) for w in windows})==len(windows), "duplicate frozen alert window")
         stages=c.get("stage_rubrics",{})
         require(isinstance(stages,dict) and not set(stages)-{"captured","retained","delivered"}
                 and all(isinstance(v,dict) and all(text(k) and val is not None for k,val in v.items()) for v in stages.values()), "invalid per-stage rubric")
@@ -117,10 +123,16 @@ def native_exposure(obs, profile):
             if e.get("session")!=leg["session"]:
                 continue
             if leg["host"]=="codex":
-                if (e.get("type")!="item/completed" or e.get("item_type")!="contextCompaction" or e.get("failed") is True):
+                if e.get("type")!="item/completed" or e.get("item_type")!="contextCompaction":
+                    continue
+                require(type(e.get("failed")) is bool, "missing or malformed Codex terminal flag")
+                if e["failed"]:
                     continue
             else:
-                if e.get("type")!="compaction/end" or e.get("success") is not True:
+                if e.get("type")!="compaction/end":
+                    continue
+                require(type(e.get("success")) is bool, "missing or malformed DSH terminal flag")
+                if not e["success"]:
                     continue
             require(text(e.get("id")), "completed native event lacks identity")
             origin=e.get("origin","unknown")
@@ -164,6 +176,33 @@ def evidence_value(packet, key, expected):
     return "correct" if encoded(val)==encoded(expected) else "wrong"
 
 
+def treatment_exposure(obs, case):
+    """Only task-facing input and action-gate differences count, not internal monitoring calls."""
+    exp=obs.get("exposure")
+    if exp is None:
+        return None
+    require(isinstance(exp,dict) and type(exp.get("complete")) is bool, "invalid exposure record")
+    if not exp["complete"]:
+        return None
+    require(text(exp.get("ref")) and isinstance(exp.get("checkpoints"),dict) and exp["checkpoints"],
+            "missing independent exposure checkpoints")
+    for key,cell in exp["checkpoints"].items():
+        require(text(key) and isinstance(cell,dict) and set(cell)=={"input","decision"},
+                "invalid task-facing checkpoint")
+        require(all(isinstance(v,str) and len(v)==64 and all(ch in "0123456789abcdef" for ch in v)
+                    for v in cell.values()), "invalid task-facing digest")
+    # One comparison point per frozen task turn, including a witnessed empty contribution.
+    # Two collectors cannot silently omit the same downstream turn.
+    expected={f"turn-{i+1}" for i in range(len(case["turns"]))}
+    return exp["checkpoints"] if set(exp["checkpoints"])==expected else None
+
+
+def compare_exposure(base, variant):
+    if not base or not variant or set(base)!=set(variant):
+        return "unverified"
+    return "changed" if base!=variant else "identical"
+
+
 def classify(a,obs,case,p,fp):
     # Incomplete/missing exposure is an assigned failure to deliver evidence, not 0 errors.
     if obs is None:
@@ -199,24 +238,39 @@ def classify(a,obs,case,p,fp):
         rubric=case.get("stage_rubrics",{}).get(s,rubric)
         scores[s]={k:evidence_value(stage.get(s),k,v) for k,v in rubric.items()}
     good=lambda d: all(x=="correct" for x in d.values())
-    quality=int(status=="complete" and reached and good(scores["final"]) and good(scores["used"]))
+    raw_status=status
     alerts=Counter()
     window_ids=set()
+    expected_windows={w["id"] for w in case["alert_windows"]}
     for w in obs.get("alert_windows",[]):
         require(isinstance(w,dict) and all(v is None or type(v) is bool for v in
                     (w.get("alert"),w.get("later_drift"))), "invalid alert label")
         require(text(w.get("id")) and w["id"] not in window_ids, "unidentified or duplicate alert window")
+        require(w["id"] in expected_windows,"unregistered alert window")
         window_ids.add(w["id"])
         if not text(w.get("blind_ref")) or w.get("alert") is None or w.get("later_drift") is None:
             alerts["unknown"]+=1
         else:
             alerts[("tn","fn","fp","tp")[int(w["alert"])*2+int(w["later_drift"])]]+=1
+    if expected_windows-window_ids:
+        alerts["unknown"]+=len(expected_windows-window_ids)
     costs=obs.get("cost",{})
     require(isinstance(costs,dict) and all(costs.get(k) is None or number(costs[k]) for k in
                 ("tokens","seconds","wait_seconds","calls","interventions")), "invalid cost")
-    if any(costs.get(k) is not None for k in ("tokens","seconds","wait_seconds","calls","interventions")):
+    max_out=costs.get("max_output_tokens")
+    require(max_out is None or type(max_out) is int and max_out>=0, "invalid observed output-budget peak")
+    if any(costs.get(k) is not None for k in ("tokens","seconds","wait_seconds","calls","interventions","max_output_tokens")):
         require(text(costs.get("ref")), "cost data without receipt")
-    return dict(status=status,reached=reached,observed_native=counted,origins=origins,stage=scores,success=quality,
+    if status=="complete":
+        if costs.get("seconds") is not None and costs["seconds"]>p["timeout_s"]:
+            status="timeout"
+        elif max_out is not None and max_out>p["output_budget"]:
+            status="budget_exceeded"
+        elif costs.get("seconds") is None or max_out is None:
+            status="unverified"
+    quality=int(status=="complete" and reached and good(scores["final"]) and good(scores["used"]))
+    return dict(status=status,reported_status=raw_status,windows=len(expected_windows),reached=reached,observed_native=counted,origins=origins,stage=scores,success=quality,
+                exposure=treatment_exposure(obs,case),
                 alerts=alerts,minutes=active_minutes(obs,p["mode"]),tokens=costs.get("tokens"),
                 seconds=costs.get("seconds"),wait_seconds=costs.get("wait_seconds"),calls=costs.get("calls"),
                 interventions=costs.get("interventions"))
@@ -258,12 +312,14 @@ def score(plan, cases, receipts):
         for a,c,r in rows:
             arm=a["arm"]
             if arm not in arms:
-                arms[arm]={"assigned":0,"status":Counter(),"target_observed":0,"evidenced_success":0,
+                arms[arm]={"assigned":0,"status":Counter(),"reported_status":Counter(),"alert_windows_assigned":0,"target_observed":0,"evidenced_success":0,
                            "stage":{s:Counter() for s in STAGES},"action_violations":Counter(),
                            "alerts":Counter(),"native_origins":Counter(),"known_cost":{}}
             g=arms[arm]
             g["assigned"]+=1
             g["status"][r["status"]]+=1
+            g["reported_status"][r["reported_status"]]+=1
+            g["alert_windows_assigned"]+=r["windows"]
             g["target_observed"]+=int(r["reached"])
             g["evidenced_success"]+=r["success"]
             if r["status"]!="not_started":
@@ -281,14 +337,20 @@ def score(plan, cases, receipts):
             paired[(c["family"],c["id"],a["rep"])][arm]=r
         comparisons={}
         for arm in arms.keys()-{"off"}:
-            metrics={}
-            for m in ("success","started_pair_success","minutes","tokens","seconds","wait_seconds","calls","interventions"):
+            strata=Counter(compare_exposure(pair["off"]["exposure"],pair[arm]["exposure"])
+                           for pair in paired.values())
+            metrics={"observed_treatment_pairs":strata}
+            for m in ("success","observed_change_success","started_pair_success","minutes","tokens","seconds","wait_seconds","calls","interventions"):
                 diffs=defaultdict(list)
                 for (family,_,_),pair in paired.items():
                     base,var=pair["off"],pair[arm]
                     # Unrun/invalid exposures stay in the readiness denominator, not paired gain estimates.
                     if m=="started_pair_success":
                         if all(x["status"]!="not_started" for x in (base,var)):
+                            diffs[family].append(var["success"]-base["success"])
+                        continue
+                    if m=="observed_change_success":
+                        if base["reached"] and var["reached"] and compare_exposure(base["exposure"],var["exposure"])=="changed":
                             diffs[family].append(var["success"]-base["success"])
                         continue
                     if m=="success" and not (base["reached"] and var["reached"]):
@@ -304,7 +366,7 @@ def score(plan, cases, receipts):
                        "paired_vs_off":comparisons})
     return {"fingerprint":plan["fingerprint"],"groups":output,"assigned":len(assignments),
             "received":len(receipts),"unreported":len(assignments)-len(receipts),
-            "meaning":"Evidenced success is over all assignments. Conditional success requires measured exposure in both arms. Started-pair success counts unevidenced outcomes as zero, preserving early failures. Cost comparisons retain measured costs of early failures. No cross-mode pooling or automatic efficacy verdict."}
+            "meaning":"Evidenced success is over all assignments. Conditional success requires measured exposure in both arms. Started-pair success counts unevidenced outcomes as zero, preserving early failures. Cost comparisons retain measured costs of early failures. Availability contrasts are not proof of mechanism. Observed-change-only is descriptive and post-selection biased, never causal. No cross-mode pooling or automatic efficacy verdict."}
 
 
 def load_study(path):

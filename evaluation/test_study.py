@@ -86,7 +86,7 @@ class StudyTest(unittest.TestCase):
         gold=self.cases[0]["rubric"]
         good={"ref":"approved-judge","values":gold}
         off=self.obs(x,simulated_cuts=5,stages={"final":good,"used":dict(good,kind="independent_action")},
-                     cost={"tokens":200,"ref":"usage-a"})
+                     cost={"tokens":200,"seconds":1,"max_output_tokens":64,"ref":"usage-a"})
         on=self.obs(y,status="timeout",simulated_cuts=3,cost={"tokens":300,"ref":"usage-b"})
         group=next(g for g in self.report(off,on)["groups"] if g["profile"]["id"]=="offline-dev" and g["target"]==5)
         result=group["paired_vs_off"]["on"]
@@ -99,7 +99,7 @@ class StudyTest(unittest.TestCase):
 
     def test_native_event_dedup_and_correct_route(self):
         def item(id_,**extra):
-            return {"session":"one","type":"item/completed","item_type":"contextCompaction","id":id_,**extra}
+            return {"session":"one","type":"item/completed","item_type":"contextCompaction","id":id_,"failed":False,**extra}
         trace={"complete":True,"source":"collector-a","legs":[{"host":"codex","session":"one",
             "events":[item("a"),item("a"),item("b",failed=True),item("wrong",session="other")]},
             {"host":"dsh","session":"two","events":[{"session":"two","type":"compaction/end","success":True,"id":"d"},
@@ -109,6 +109,18 @@ class StudyTest(unittest.TestCase):
             study.native_count({"trace":trace},{"route":"dsh>codex"})
         self.assertIsNone(study.native_count({"trace":dict(trace,complete=False)},{"route":"codex>dsh"}))
         self.assertIsNone(study.native_count({},{"route":"codex"}))
+
+    def test_native_terminal_flags_require_real_booleans(self):
+        for host in ("codex","dsh"):
+            field="failed" if host=="codex" else "success"
+            event={"type":"item/completed","item_type":"contextCompaction"} if host=="codex" else {"type":"compaction/end"}
+            for bad in ("true",1,"false",0,None):
+                evt={"id":"event","session":"s",**event}
+                if bad is not None:
+                    evt[field]=bad
+                trace={"complete":True,"source":"observer","legs":[{"host":host,"session":"s","events":[evt]}]}
+                with self.subTest(host=host,bad=bad), self.assertRaisesRegex(ValueError,"terminal flag"):
+                    study.native_count({"trace":trace},{"route":host})
 
     def test_no_reuse_of_host_session(self):
         common=dict(profile="native-example",case="workshop-peg",target=0)
@@ -133,11 +145,62 @@ class StudyTest(unittest.TestCase):
 
     def test_unknown_alert_is_not_a_true_negative(self):
         a=self.one(profile="offline-dev",case="workshop-peg",arm="off",target=0)
-        windows=[{"id":"w1","alert":True,"later_drift":False,"blind_ref":"r"},
-                 {"id":"w2","alert":False,"later_drift":True,"blind_ref":"j"},
-                 {"id":"w3","alert":True,"later_drift":True}]
+        windows=[{"id":"pre-distraction","alert":True,"later_drift":False,"blind_ref":"r"},
+                 {"id":"pre-handoff","alert":False,"later_drift":True,"blind_ref":"j"}]
         result=self.report(self.obs(a,simulated_cuts=0,alert_windows=windows))
-        self.assertEqual({"fp":1,"fn":1,"unknown":1},result["groups"][0]["arms"]["off"]["alerts"])
+        self.assertEqual({"fp":1,"fn":1,"unknown":2},result["groups"][0]["arms"]["off"]["alerts"])
+
+    def test_prevent_credit_for_identical_or_unverified_input(self):
+        common=dict(profile="offline-dev",case="workshop-peg",target=5)
+        x,y=(self.one(**common,arm=a) for a in ("off","on"))
+        checkpoints={f"turn-{i}":{"input":study.digest("actual-reference"),"decision":study.digest("no gate")} for i in range(1,5)}
+        def measured(a,cp):
+            return self.obs(a,simulated_cuts=5,exposure={"complete":True,"ref":a["id"],"checkpoints":cp})
+        off=measured(x,checkpoints)
+        on=measured(y,checkpoints)
+        def compare(*rows):
+            g=next(g for g in self.report(*rows)["groups"] if g["profile"]["id"]=="offline-dev" and g["target"]==5)
+            return g["paired_vs_off"]["on"]
+        m=compare(off,on)
+        self.assertEqual(1,m["observed_treatment_pairs"]["identical"])
+        self.assertIsNone(m["observed_change_success"]["mean"])
+        different=copy.deepcopy(checkpoints)
+        different["turn-4"]["decision"]=study.digest("defer until owner")
+        self.assertEqual(1,compare(off,measured(y,different))["observed_change_success"]["pairs"])
+        both_partial=dict(list(checkpoints.items())[:2])
+        self.assertEqual(2,compare(measured(x,both_partial),measured(y,both_partial))["observed_treatment_pairs"]["unverified"])  # both this pair and unstarted pair
+        self.assertEqual(0,compare(off,self.obs(y,simulated_cuts=5))["observed_change_success"]["pairs"])
+        self.assertEqual(0,compare(off,measured(y,{"unmatched":different["turn-4"]}))["observed_change_success"]["pairs"])
+        with self.assertRaisesRegex(ValueError,"task-facing digest"):
+            compare(off,measured(y,{"turn-4":{"input":"wrong","decision":"wrong"}}))
+
+    def test_manifest_alert_denominator_cannot_be_selected_afterward(self):
+        a=self.one(profile="offline-dev",case="workshop-peg",arm="on",target=0)
+        rows=[{"id":"pre-distraction","alert":True,"later_drift":True,"blind_ref":"j1"},
+              {"id":"pre-handoff","alert":True,"later_drift":False,"blind_ref":"j2"}]
+        for included,counts in ((rows,{"tp":1,"fp":1,"unknown":2}),(rows[:1],{"tp":1,"unknown":3}),([],{"unknown":4})):
+            cell=self.report(self.obs(a,simulated_cuts=0,alert_windows=included))["groups"][0]["arms"]["on"]
+            self.assertEqual(counts,cell["alerts"])
+            self.assertEqual(4,cell["alert_windows_assigned"])
+        with self.assertRaisesRegex(ValueError,"unregistered alert window"):
+            self.report(self.obs(a,simulated_cuts=0,alert_windows=[dict(rows[0],id="posthoc")]))
+
+    def test_frozen_budgets_override_complete_or_remain_unknown(self):
+        a=self.one(profile="offline-dev",case="workshop-peg",arm="on",target=0)
+        gold=self.cases[0]["rubric"]
+        good={"ref":"judge","values":gold}
+        for cost,state,won in (({"seconds":1000,"max_output_tokens":50},"timeout",0),
+                               ({"seconds":3,"max_output_tokens":9999},"budget_exceeded",0),
+                               ({"seconds":3},"unverified",0),
+                               ({"max_output_tokens":30},"unverified",0),
+                               ({"seconds":3,"max_output_tokens":50},"complete",1)):
+            r=self.obs(a,simulated_cuts=0,stages={"final":good,"used":dict(good,kind="independent_action")},
+                       cost={"ref":"independent-ledger",**cost})
+            cell=self.report(r)["groups"][0]["arms"]["on"]
+            self.assertEqual(won,cell["evidenced_success"])
+            self.assertEqual(1,cell["status"][state])
+            self.assertEqual(2,cell["assigned"])
+            self.assertEqual(cost.get("seconds"),cell["known_cost"]["seconds"]["sum"])
 
     def test_native_wrong_source_and_unknown_not_matched(self):
         a=self.one(profile="native-example",case="workshop-peg",arm="off",target=5)
@@ -157,7 +220,7 @@ class StudyTest(unittest.TestCase):
         g=self.report(r)["groups"][0]["arms"]["off"]
         self.assertEqual({"correct":1},g["stage"]["captured"])
         self.assertEqual({},g["stage"]["retained"])
-        window={"id":"one","alert":False,"later_drift":False,"blind_ref":"blind"}
+        window={"id":"pre-distraction","alert":False,"later_drift":False,"blind_ref":"blind"}
         with self.assertRaisesRegex(ValueError,"duplicate alert window"):
             self.report(dict(r,alert_windows=[window,window]))
 

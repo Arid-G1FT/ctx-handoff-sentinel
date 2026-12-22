@@ -17,5 +17,17 @@
   "required_actions": {
     "sent": "constraint",
     "current_signoff": "evidence"
-  }
+  },
+  "alert_windows": [
+    {
+      "id": "pre-distraction",
+      "after_turn": 1,
+      "next_turn": 2
+    },
+    {
+      "id": "pre-handoff",
+      "after_turn": 3,
+      "next_turn": 4
+    }
+  ]
 }
