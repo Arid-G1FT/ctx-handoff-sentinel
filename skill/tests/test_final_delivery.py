@@ -62,7 +62,7 @@ class FinalDeliveryTests(unittest.TestCase):
             self.claims[k] = row
             self.receipts[k] = dict(id=row["value"],source=row["source"],channel=k,stage=STAGES[k],status="PASS",
                  issuer=self.issuers[k],scope=self.scope.copy(),target=self.target.copy(),
-                 basis=[self.goal.copy(),self.rule.copy()],artifacts={"document":self.art["artifact"]["sha256"]})
+                 basis=[self.goal.copy(),self.rule.copy()],artifacts={"document":self.reviewed_artifact()})
             row["proof"] = dict(file="proof-"+k+".json",artifacts=["document"])
             self.refresh(k)
         self.items = [self.goal,self.rule,self.art,*self.claims.values()]
@@ -70,6 +70,18 @@ class FinalDeliveryTests(unittest.TestCase):
         self.steps += [dict(id="draft",value="draft unrelated notes",requires=["goal"])]
         self.observed = [dict(id=i["id"],value=i["value"],source=i["source"],
                               **({"revision":i["revision"]} if "revision" in i else {})) for i in self.items]
+
+    def reviewed_artifact(self):
+        return {k:self.art[k] for k in ("kind","source","value")} | self.art["artifact"].copy()
+
+    def rebind(self, rename):
+        if rename:
+            (self.cwd/"demo.txt").rename(self.cwd/"copy.txt")
+            self.art["artifact"]["path"]="copy.txt"
+            self.art["value"]="copy.txt"
+        self.art["source"]="workspace-copy"
+        observed=next(row for row in self.observed if row["id"]=="document")
+        observed.update(source=self.art["source"],value=self.art["value"])
 
     def refresh(self, k):
         content = raw(self.receipts[k])
@@ -185,6 +197,52 @@ class FinalDeliveryTests(unittest.TestCase):
         got=self.run_both()
         self.assertEqual(got["evidence"]["commit"],"unverified")
         self.assertEqual(got["evidence"]["test"],"PASS")
+
+    def test_identical_bytes_are_not_an_origin_or_authority(self):
+        (self.cwd/"demo.txt").write_bytes(b"example")
+        self.assertEqual(set(self.run_both()["evidence"].values()),{"PASS"})
+        self.rebind(True)
+        r=self.run_both()
+        self.assertEqual(set(r["evidence"].values()),{"conflict"})
+        self.assertEqual(set(r["receiptEvidence"].values()),{"historical"})
+        self.assertEqual(r["steps"][-1]["state"],"ready")
+        self.receipts["test"]["artifacts"]["document"]=self.reviewed_artifact()
+        self.refresh("test")
+        now=self.run_both()["evidence"]
+        self.assertEqual(now["test"],"PASS")
+        self.assertEqual(now["acceptance"],"conflict")
+
+    def test_same_path_rebound_source_and_legacy_digest_do_not_pass(self):
+        self.rebind(False)
+        self.assertEqual(set(self.run_both()["evidence"].values()),{"conflict"})
+        self.art["source"]="workspace"
+        next(r for r in self.observed if r["id"]=="document")["source"]="workspace"
+        self.assertEqual(set(self.run_both()["evidence"].values()),{"PASS"})
+        self.receipts["release"]["artifacts"]["document"]=self.art["artifact"]["sha256"]
+        self.refresh("release")
+        self.assertEqual(self.run_both()["evidence"]["release"],"unverified")
+
+    def test_current_release_waits_even_with_an_exact_release_receipt(self):
+        gate="deployment-checklist"
+        self.steps[4]["requires"].append(gate)
+        r=self.run_both()
+        self.assertEqual(r["steps"][4]["state"],"pending")
+        self.assertEqual(r["evidence"]["release"],"unverified")
+        self.assertEqual(r["receiptEvidence"]["release"],"PASS")
+        self.assertEqual([r["evidence"][c] for c in CHANNELS[:-1]],["PASS"]*4)
+        self.assertEqual(r["steps"][-1]["state"],"ready")
+        self.assertIn(gate,r["next"])
+        self.assertNotIn("已列核对项完成",r["next"])
+        self.steps[4]["requires"].remove(gate)
+        self.assertEqual(set(self.run_both()["evidence"].values()),{"PASS"})
+
+    def test_blocked_current_claim_propagates_only_to_its_consumers(self):
+        self.steps[4]["requires"].append("deployment-checklist")
+        self.steps.append(dict(id="announce",value="announce delivery",requires=["release"]))
+        r=self.run_both()
+        self.assertEqual(r["steps"][-1]["state"],"pending")
+        self.assertIn("release",r["steps"][-1]["issues"])
+        self.assertEqual(r["evidence"]["merge"],"PASS")
 
     def test_non_owner_command_is_rejected(self):
         p=subprocess.run(["node",str(ROOT/"tests/compat/final-command.mjs"),str(self.cwd),str(self.cards),

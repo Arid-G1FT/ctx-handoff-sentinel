@@ -50,7 +50,9 @@ def launch(dsh):
                              "autoProbe: false\n    taskCardDir: "+json.dumps(str(cards))),encoding="utf8")
         cases=[]
         modes=["positive", "negative", "unknown", "stale-snapshot", "scope-mismatch", "changed-artifact",
-               "changed-receipt", "different-task", "commit-only", "merged-not-deployed"]
+               "changed-receipt", "different-task", "commit-only", "merged-not-deployed",
+               "same-bytes-same-origin", "rebound-path", "rebound-source", "renewed-origin",
+               "digest-only", "pending-deploy-checklist", "resolved-deploy-checklist"]
         for idx,name in enumerate(modes):
             f=FinalDeliveryTests("test_exact_and_stage_progress")
             sid=f"ctx52-{name}"
@@ -71,6 +73,26 @@ def launch(dsh):
                 (f.cwd/"demo.txt").write_bytes(b"new")
             elif name=="changed-receipt":
                 (f.d/"proof-test.json").write_bytes(b"{}")
+            elif name=="same-bytes-same-origin":
+                (f.cwd/"demo.txt").write_bytes(b"example")
+            elif name in ("rebound-path","rebound-source","renewed-origin"):
+                f.rebind(name!="rebound-source")
+                if name=="renewed-origin":
+                    for k in f.receipts:
+                        f.receipts[k]["artifacts"]["document"]=f.reviewed_artifact()
+                        f.refresh(k)
+            elif name=="digest-only":
+                for k in f.receipts:
+                    f.receipts[k]["artifacts"]["document"]=f.art["artifact"]["sha256"]
+                    f.refresh(k)
+            elif name in ("pending-deploy-checklist","resolved-deploy-checklist"):
+                f.steps[4]["requires"].append("deployment-checklist")
+                if name=="resolved-deploy-checklist":
+                    check=dict(id="deployment-checklist",kind="constraint",value="check health",source="checklist#1")
+                    f.items.append(check)
+                    f.observed.append({k:check[k] for k in ("id","value","source")})
+                    f.receipts["release"]["basis"].append(check.copy())
+                    f.refresh("release")
             elif name=="different-task":
                 f.current["scope"]=dict(f.scope,task="other")
             elif name in ("commit-only","merged-not-deployed"):
@@ -83,11 +105,21 @@ def launch(dsh):
             desc=subprocess.check_output(opt,text=True,encoding="utf8").strip()
             out=json.loads(subprocess.check_output(opt+["--json"],text=True,encoding="utf8"))
             expected={"negative":"FAIL","unknown":"unverified","stale-snapshot":"historical","scope-mismatch":"historical",
-                      "changed-artifact":"unverified","changed-receipt":"conflict","different-task":"unverified"}.get(name,"PASS")
+                      "changed-artifact":"unverified","changed-receipt":"conflict","different-task":"unverified","digest-only":"unverified",
+                      "rebound-path":"conflict","rebound-source":"conflict"}.get(name,"PASS")
             assert out["evidence"]["test"]==expected,(name,out["evidence"])
             if name in ("commit-only","merged-not-deployed"):
                 assert out["evidence"]["commit"]=="PASS" and out["evidence"]["release"]=="unverified"
                 assert out["evidence"]["merge"]==("unverified" if name=="commit-only" else "PASS")
+            if name in ("rebound-path","rebound-source"):
+                assert set(out["evidence"].values())=={"conflict"} and set(out["receiptEvidence"].values())=={"historical"}
+                assert out["steps"][-1]["state"]=="ready"
+            if name=="pending-deploy-checklist":
+                assert out["evidence"]["release"]=="unverified" and out["receiptEvidence"]["release"]=="PASS"
+                assert "deployment-checklist" in out["next"] and out["steps"][4]["state"]=="pending"
+                assert all(v=="PASS" for k,v in out["evidence"].items() if k!="release")
+            if name in ("resolved-deploy-checklist","renewed-origin","same-bytes-same-origin"):
+                assert set(out["evidence"].values())=={"PASS"}
             cases.append(dict(id=sid,root=str(f.cwd),kind="error" if name=="different-task" else "success",text=desc))
         data=tmp/"cases.json"
         data.write_text(json.dumps(cases),encoding="utf8")

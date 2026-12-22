@@ -107,14 +107,17 @@ export async function finalDelivery(cards, session) {
       if (match(rows.get(item.id)) && digest(item.artifact?.sha256)) try {
         const got = await original(root,item.artifact.path,8*1024*1024,budget)
         state = got.hash === item.artifact.sha256 ? 'PASS' : 'conflict'
-        if (state === 'PASS') originals.set(item.id,got.hash)
+        if (state === 'PASS') originals.set(item.id,{
+          kind:item.kind,source:item.source,value:item.value,path:item.artifact.path,sha256:got.hash,
+          ...(item.revision !== undefined ? {revision:item.revision} : {}),
+        })
       } catch { /* don't print paths or OS errors */ }
       put(item,state,'重新读取当前产物，核对已固定的内容摘要。')
     }
     const receiptRows = card.items.filter(i=>i.kind==='evidence')
     for (const item of receiptRows) {
       const p = item.proof, channel = item.channel
-      let state = 'unverified'
+      let state = 'unverified', receiptState
       let next = '补齐对应结论的独立原始回执及产物绑定。'
       const chk = async () => {
         if (!complete(current.target,targetKeys)) { next='补齐目标版本、快照、配置或范围。'; return }
@@ -142,16 +145,23 @@ export async function finalDelivery(cards, session) {
         const relevant = basis.filter(applies)
         if (!relevant.every(b=>match(rows.get(b.id)))) { next='回到原始目标和本步骤的有效约束核对。'; return }
         const artefacts = Object.fromEntries(p.artifacts.map(k=>[k,originals.get(k)]))
+        if (!Object.keys(r.artifacts).length || !Object.values(r.artifacts).every(a=>complete(a,['kind','source','value','path','sha256']) && digest(a.sha256))) {
+          next='回执只标记内容或材料编号，没有固定被核对的原件身份。'; return
+        }
         if (!same(r.scope,current.scope,scopeKeys) || !same(r.target,current.target,targetKeys) ||
-            !equal(r.basis,relevant.map(ruleImage)) || !equal(r.artifacts,artefacts)) {
+            !equal(r.basis,relevant.map(ruleImage))) {
           state = r.status === 'PASS' ? 'historical' : 'unverified'
           next='取得与当前目标、约束、版本和产物内容相符的新回执。'; return
+        }
+        if (!equal(r.artifacts,artefacts)) {
+          state='conflict'; receiptState=r.status==='PASS'?'historical':'unverified'
+          next='产物身份或内容与原始回执不同，请取得绑定当前来源、相对路径及版本的新回执。'; return
         }
         state = r.status
         next = '修复未通过的检查，再取得同版回执。'
       }
       try { await chk() } catch { /* missing, unreadable, or malformed original */ }
-      proofs.set(item.id,{state,next})
+      proofs.set(item.id,{state,next,receiptState:receiptState ?? state})
     }
     // The ordinary reconciler independently checks that the current observation
     // contains this evidence claim and source. A valid original alone is not enough.
@@ -163,34 +173,56 @@ export async function finalDelivery(cards, session) {
       }
     }
     const checked = reconcile(current,card,observed,verifiedReceipts,now,channels)
-    const byChannel = new Map(channels.map(c=>[c,[]]))
     const items = checked.items.map(r=>{
       const item = basis.find(i=>i.id===r.id), proof = proofs.get(r.id)
       if (proof) {
         const state = proof.state === 'PASS' && r.state !== 'PASS' ? 'unverified' : proof.state
         put(item,state,proof.state==='PASS'?'在当前会话实际恢复的事实中核对这项回执引用。':proof.next)
-        byChannel.get(item.channel).push(state)
       } else if (!match(r) && !problems.has(r.id)) put(item,'unverified','对照来源核实当前有效的任务事实。')
       return {id:r.id,kind:item.kind,source:r.source,context:r.status,steps:r.steps,
-        ...(r.effective?{revision:r.effective}:{}), ...(r.channel?{channel:r.channel}:{}),
+        ...(r.effective?{revision:r.effective}:{}), ...(r.channel?{channel:r.channel,receiptState:proof.receiptState}:{}),
         state:problems.get(r.id)?.state ?? 'PASS', ...(problems.has(r.id)?{next:problems.get(r.id).next}:{})}
     })
-    const evidence = Object.fromEntries(channels.map(c=>[c,['FAIL','conflict','unverified','historical','PASS']
-      .find(s=>byChannel.get(c).includes(s)) ?? 'unverified']))
     const steps = checked.steps.map(s=>{
       const refs = items.filter(r=>r.steps.includes(s.id) && r.state!=='PASS').map(r=>r.id)
       const issues = [...new Set([...s.issues,...refs])]
       return {...s,state:s.state==='blocked'?'blocked':issues.length?'pending':s.state,issues}
     })
-    return {status:'checked',scope:checked.scope,target:checked.target,items,steps,evidence,
-      next:items.find(i=>i.next)?.next ?? (evidence.acceptance!=='PASS'?'如需验收，补独立验收回执。':evidence.release!=='PASS'?'单独核对部署实况，验收不代表已部署。':'已列核对项完成，是否结案另行决定。')}
+    // Receipt truth and the current claim are different: a valid original does
+    // not discharge a separate unmet checklist item. Propagate only along the
+    // affected step/claim edges, once per pending step.
+    const byId = new Map(steps.map(s=>[s.id,s]))
+    const pending = steps.filter(s=>s.state!=='ready')
+    const need = s => `先核对步骤 ${s.id} 的前提：${s.issues.join('、') || s.id}。`
+    for (let ix=0;ix<pending.length;ix++) {
+      const step=pending[ix]
+      for (const claim of items) {
+        if (!claim.channel || claim.state!=='PASS' || !claim.steps.includes(step.id)) continue
+        claim.state='unverified'
+        claim.next=need(step)
+        for (const id of claim.steps) {
+          const linked=byId.get(id)
+          if (linked.state==='ready') { linked.state='pending'; pending.push(linked) }
+          if (id!==step.id && !linked.issues.includes(claim.id)) linked.issues.push(claim.id)
+        }
+      }
+    }
+    const aggregate = key => Object.fromEntries(channels.map(c=>[c,['FAIL','conflict','unverified','historical','PASS']
+      .find(s=>items.some(i=>i.channel===c && i[key]===s)) ?? 'unverified']))
+    const evidence=aggregate('state'), receiptEvidence=aggregate('receiptState')
+    const attention = pending.find(s=>s.issues.some(id=>!rows.has(id))) ?? pending.find(s=>s.issues.length)
+    const detail = attention && items.find(i=>attention.issues.includes(i.id) && i.next && !i.next.startsWith('先核对步骤'))
+    return {status:'checked',scope:checked.scope,target:checked.target,items,steps,evidence,receiptEvidence,
+      next:(attention ? need(attention)+(detail?.next ?? '') : null) ?? items.find(i=>i.next)?.next ?? (evidence.acceptance!=='PASS'?'如需验收，补独立验收回执。':evidence.release!=='PASS'?'单独核对部署实况，验收不代表已部署。':'已列核对项完成，是否结案另行决定。')}
   } catch { return fallback }
 }
 
 export function describe(report) {
   const e=report.evidence
+  const prior=channels.filter(k=>report.receiptEvidence?.[k]==='PASS' && e[k]!=='PASS')
+  const caveat=prior.length ? ` 另有通过回执，但当前前提未齐：${prior.join('、')}。` : ''
   const blocked=report.steps.filter(s=>s.state!=='ready').map(s=>s.id).slice(0,8)
-  return `提交 ${e.commit}；合并 ${e.merge}；测试 ${e.test}；独立验收 ${e.acceptance}；部署 ${e.release}。\n待核步骤：${blocked.join('、')||'无已列项'}。下一步：${report.next} 不自动结案或授权。`
+  return `提交 ${e.commit}；合并 ${e.merge}；测试 ${e.test}；独立验收 ${e.acceptance}；部署 ${e.release}。${caveat}\n待核步骤：${blocked.join('、')||'无已列项'}。下一步：${report.next} 不自动结案或授权。`
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [root,cards,id,format] = process.argv.slice(2)
