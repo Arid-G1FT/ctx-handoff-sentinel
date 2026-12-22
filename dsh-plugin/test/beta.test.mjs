@@ -803,7 +803,18 @@ test('natural task facts: the real /guard panel and /guard read handlers agree w
     for (const msg of entry.messages) await h.user(msg.text, { kind: msg.origin ?? 'user' })
     const panel = await h.execute('panel')
     assert.equal(panel.kind, 'success')
-    const { facts } = readSessionCard(h.session, [], { first: 0, line: 0 })
+    // Observe the actual scoped command response. Reconstructing a card from
+    // event zero would reintroduce retired formats that this panel cannot see.
+    const kinds = {目标:'goal',限制:'constraint',决定:'decision',验收条件:'acceptance',未决事项:'pending'}
+    const states = {原话:'stated',待核对:'candidate',已撤回:'withdrawn'}
+    const facts = []
+    for (const line of panel.text.split('\n')) {
+      const m = /^- ([^（]+)（([^，]+)，不授予权限）\[(n(\d+)-(\d+)-(\d+))\] (.*) · 来源 m(\d+)(?: · v(\d+))?$/u.exec(line)
+      if (!m) continue
+      assert.equal(m[4],m[8], 'id and displayed source point to the same original event')
+      facts.push({kind:kinds[m[1]],status:states[m[2]],id:m[3],text:m[7],version:m[9] && Number(m[9]),
+        source:{seq:Number(m[8]),line:Number(m[5]),clause:Number(m[6])}})
+    }
     for (const expected of entry.expect) {
       const row = facts.find(f => f.kind === expected.kind && f.text === expected.text && f.status === expected.status)
       assert.ok(row, JSON.stringify(expected))
@@ -823,6 +834,21 @@ test('natural task facts: the real /guard panel and /guard read handlers agree w
     for (const missing of entry.absent) assert.ok(!panel.text.includes(missing), missing)
     assert.equal(h.followups.length, 0, 'capture does not ask the model')
   })
+})
+
+test('a format from a retired project cannot conflict with the new format through the owner commands', async t => {
+  const h=harness(await project(t),{autoProbe:false});t.after(h.close)
+  await h.user('Please prepare the chart. Use PDF as the output format.')
+  const old=await h.execute('panel')
+  const prior=/\[(n\d+-\d+-\d+)\] Use PDF as the output format/u.exec(old.text)?.[1]
+  assert.ok(prior && (await h.execute('read '+prior)).text.includes('PDF'))
+  await h.user('The chart is finished. New task: Draft a note. Switch the task to: Prepare a travel note. Use SVG as the output format.')
+  const active=await h.execute('panel')
+  assert.doesNotMatch(active.text,/PDF|Draft a note/u)
+  const next=/决定（原话，不授予权限）\[(n\d+-\d+-4)\] Use SVG as the output format · 来源 m\d+ · v1/u.exec(active.text)?.[1]
+  assert.ok(next)
+  assert.ok((await h.execute('read '+next)).text.includes('SVG'))
+  assert.equal((await h.execute('read '+prior)).kind,'error')
 })
 
 test('uncertain ordinary ban remains pending in panel/read and cannot become a recovered or audited legacy ban', async t => {
