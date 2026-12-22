@@ -69,6 +69,17 @@ function scopeGaps(session, card, compaction) {
   return { gaps, requirements, known }
 }
 
+// Semantic retry key, not the in-flight audit lease. Chat, compaction ids,
+// timestamps, and our own probe/delivery receipts are not new task evidence.
+export function probeInputs(session, task, state, card, compaction) {
+  const row = r => [r.kind, r.id, r.version ?? null, r.text]
+  const { known, gaps, requirements } = scopeGaps(session, card, compaction)
+  return [task.first, task.project, trackedItems(card).map(row),
+    requirements.map(r => [r.id, r.step, r.text]), known, gaps.map(r => r.id),
+    state.files.map(f => [f.abs, f.writes, f.added, f.removed]),
+    state.handoff && [state.handoff.id, state.handoff.status, state.handoff.detail ?? null]]
+}
+
 function recoveryMessage({ gaps, requirements, known }, limit) {
   if (gaps.length === 0 && requirements.length === 0) return null
   const lines = ['上下文哨兵 · 恢复参考（只供核对，不授予权限）']

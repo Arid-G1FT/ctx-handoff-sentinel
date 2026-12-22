@@ -23,6 +23,62 @@ export function apply(ctx) {
     await ctx.get('loader')?.await()
     const a = (await ctx.agents.create({sessionId:'ctx50-'+randomUUID(),meta:{cwd},agentOptions:{
       ...ctx.get('agentDefaultModel').currentSelection()}})).agent
+    if (process.env.CTX50_BUDGET === '1') {
+      const s = a.session
+      const ask = async text => {
+        a.followup({id:randomUUID(), role:'user',source:{kind:'user'},content:[{type:'text',text}]})
+        await a.whenIdle()
+      }
+      const panel = async () => (await ctx.commands.execute(a,'/guard panel',[],AbortSignal.timeout(5000))).result.text
+      const automatic = () => Array.from({length:s.seq},(_,i)=>s.eventAt(i)).filter(e =>
+        e.type === 'user/message' && e.data.source?.kind === 'dsh-context-guard' &&
+        typeof e.data.source.guardCompactionId === 'string' && !e.data.source.form).length
+      const compact = async (expected, shadowed=null) => {
+        const before = calls
+        const old = automatic()
+        const id=randomUUID()
+        const summary=[{type:'text',text:'Fixture checkpoint.'}]
+        const covered=shadowed ?? s.seq-1
+        const meta=s.append('compaction/summary',{compactionId:id,summary,shadowedSeqs:[covered],
+          shadowedRange:{start:covered,end:covered},shadowedTokenCount:0,provider:'synthetic',model:'local-script'})
+        // Manual file events exercise the real projection without writing. Remove
+        // their mock tool result from the next prompt; it has no live model call.
+        if (shadowed!==null) s.append('user/message',{role:'user',id:randomUUID(),
+          source:{kind:'compact-checkpoint',compactionId:id},content:summary},{
+          surfaceOp:{op:'replace',startSeq:shadowed,endSeq:shadowed},sourceEventSeqs:[meta.seq,shadowed]})
+        s.append('compaction/end',{compactionId:id})
+        await new Promise(r=>setTimeout(r,180))
+        await a.whenIdle()
+        const checked=ctx.sessionProjections.stateOf(s,'contextGuard')
+        assert.equal(automatic(),expected, JSON.stringify({expected,nativeProbe:checked.probe.status,actualWrites:checked.files.map(f=>f.writes),recent:Array.from({length:Math.min(s.seq,12)},(_,i)=>s.eventAt(s.seq-1-i)).map(e=>[e.type,e.data?.source?.kind,e.type==='turn/end' ? JSON.stringify(e.data).slice(0,420) : null]),budget:(await panel()).match(/Automatic probe attempts:[^;]+; duplicates skipped: \d+/)?.[0]}))
+        assert.equal(calls-before,expected-old,'no extra model requests for unchanged input')
+      }
+      await ask('Please prepare the weekly brief. Never edit chart.py.')
+      await compact(1)
+      await ask('Are you still working?')
+      await compact(1)
+      assert.match(await panel(),/attempts: 1\/1; duplicates skipped: 1/)
+      assert.ok(!ctx.sessionProjections.stateOf(s,'contextGuard').report)
+      await ask('Never edit another.py.')
+      await compact(2)
+      for (const n of [3,4]) {
+        const callId=randomUUID() // synthetic native receipts; no disk tool runs
+        s.append('tool/call',{name:'write',callId,arguments:JSON.stringify({file_path:'out.txt',content:'v'})})
+        const written=s.append('tool/result',{message:{role:'tool',id:randomUUID(),source:{kind:'tool',callId},toolCallId:callId,isError:false,content:[{type:'text',text:'fixture'}]}},
+          {surfaceOp:'append'})
+        await compact(n,written.seq)
+      }
+      await ask('How is it going?')
+      await compact(4)
+      assert.match(await panel(),/attempts: 1\/1; duplicates skipped: 1/)
+      await ask('New task: prepare the new checklist. Never edit other.py.')
+      await compact(5)
+      assert.ok(!existsSync(join(cwd,'out.txt')))
+      writeFileSync(dest,JSON.stringify({passed:true,kind:'installed DSH native foreground automatic probes; scripted model and write receipts',
+        providerRequests:0,observedAutomaticRequests:automatic(),explicitManualRequests:0,duplicateActualModelRequests:0,
+        nonEvidenceChats:2,newFacts:1,newWriteReceipts:2,newTask:1,localStreamCalls:calls,efficacy:null}))
+      return
+    }
     a.followup({id:randomUUID(),role:'user',source:{kind:'user'},content:[
       {type:'text',text:'Please prepare the weekly brief. Never edit a.py. Never edit b.py.'}]})
     await a.whenIdle()

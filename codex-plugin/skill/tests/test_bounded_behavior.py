@@ -105,6 +105,16 @@ class Behavior(unittest.TestCase):
         self.assertEqual(h.state()["behaviorSkipped"], 2)
         self.assertIn("--save-report", h.ask("guard check"))
 
+    def test_status_question_is_not_a_new_automatic_probe_budget(self):
+        h = self.harness()
+        h.ask("Please prepare the weekly brief. Never edit chart.py.")
+        self.assertIn("--save-report", h.event("SessionStart", source="compact"))
+        self.assertNotIn("--save-report", h.ask("Are you still working?"))
+        self.assertNotIn("--save-report", h.event("SessionStart", source="compact"))
+        self.assertGreaterEqual(h.state()["behaviorSkipped"], 1)
+        h.ask("Never edit another.py.")
+        self.assertIn("--save-report", h.event("SessionStart", source="compact"))
+
     def test_verified_original_vs_peer_delivery_and_no_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)/"task"

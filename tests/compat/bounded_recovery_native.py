@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def run(dsh):
+def run(dsh, budget=False):
     cli = Path(dsh).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="ctx50-synthetic-") as tmp:
         tmp = Path(tmp)
@@ -40,11 +40,12 @@ def run(dsh):
         for name in ["cordis.yml","cordis.patch.yml"]:
             (profile/name).write_text("[]\n",encoding="utf8")
         patch = tmp/"test.patch.yml"
-        patch.write_text((ROOT/"tests/compat/dsh-native-smoke/test.patch.yml").read_text(encoding="utf8").replace("ctx46-native-smoke","ctx50-bounded-native").replace("autoProbe: false","autoProbe: true\n    probeDelayMs: 0"),encoding="utf8")
+        config = "autoProbe: true\n    probeDelayMs: 0" + ("\n    backgroundProbe: false" if budget else "")
+        patch.write_text((ROOT/"tests/compat/dsh-native-smoke/test.patch.yml").read_text(encoding="utf8").replace("ctx46-native-smoke","ctx50-bounded-native").replace("autoProbe: false",config),encoding="utf8")
         receipt = tmp/"result.json"
         keep = {"PATH","PATHEXT","SYSTEMROOT","WINDIR","COMSPEC","TEMP","TMP","LOCALAPPDATA","PROGRAMFILES","PROCESSOR_ARCHITECTURE"}
         env = {k:v for k,v in os.environ.items() if k.upper() in keep}
-        env.update(DSH_HOME=str(home), DSH_PERMISSION_MODE="read-only", CTX50_RECEIPT=str(receipt), HOME=str(tmp),
+        env.update(CTX50_BUDGET="1" if budget else "0", DSH_HOME=str(home), DSH_PERMISSION_MODE="read-only", CTX50_RECEIPT=str(receipt), HOME=str(tmp),
                    USERPROFILE=str(tmp), APPDATA=str(tmp/"roaming"), NO_COLOR="1")
         out = subprocess.run([str(cli),"--profile","headless","--patch",str(patch)],env=env,cwd=task,
                              capture_output=True,encoding="utf8",errors="replace",timeout=65)
@@ -56,4 +57,6 @@ def run(dsh):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--dsh", required=True, help="path to an existing installed DSH CLI")
-    run(p.parse_args().dsh)
+    p.add_argument("--budget", action="store_true", help="exercise actual foreground automatic scheduling with a scripted model")
+    args = p.parse_args()
+    run(args.dsh, args.budget)

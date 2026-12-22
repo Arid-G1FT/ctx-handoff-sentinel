@@ -25,7 +25,7 @@ import { createReadLedger } from './lib/read-evidence.js'
 import { projectScope } from './lib/project-scope.js'
 import { defaultMemoryDir, executeMemory } from './lib/project-memory.js'
 import { explicitCommand, failure, lookupSession, readSessionCard, success, captureTaskBoundary, userText } from './lib/session-card.js'
-import { availableRules, recoveryStatus, recoveryText, latestCompaction, noticeReport, renderPanel } from './lib/session-recovery.js'
+import { availableRules, probeInputs, recoveryStatus, recoveryText, latestCompaction, noticeReport, renderPanel } from './lib/session-recovery.js'
 import {
   ADVICE_MARKER,
   PROBE_MARKER,
@@ -756,10 +756,11 @@ export function apply(ctx, config) {
       let budget
       if (compaction && task) {
         const card = readSessionCard(session, trustedPins(session, state), task)
-        const revision = createHash('sha256').update(JSON.stringify([
-          task.first, task.project, card.items, card.facts ?? [], card.requirements,
-          state.auditRevision, state.files.map(f => [f.path, f.seq ?? null])
-        ])).digest('hex')
+        // auditRevision/task.changed deliberately protect delivery of an old
+        // report after *any* owner intervention. They are not a spending key.
+        const revision = createHash('sha256').update(JSON.stringify(
+          probeInputs(session, task, state, card, compaction)
+        )).digest('hex')
         const prior = autoAttempts.get(task)
         if (prior?.revision === revision) {
           prior.skipped = Math.min(65535, prior.skipped + 1)

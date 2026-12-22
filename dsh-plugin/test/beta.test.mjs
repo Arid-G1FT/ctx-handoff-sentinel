@@ -1007,6 +1007,59 @@ test('P2: no verdict for missing/truncated/incomplete reports; at most one autom
 })
 
 
+test('P2: progress chat invalidates an audit lease, not its retry budget; real input changes buy one retry', async t => {
+  const cwd = await project(t)
+  let starts = 0
+  const h = harness(cwd, { probeDelayMs:0, services:{ subagents:{ startActivation(){
+    starts++
+    return {result:Promise.resolve({stopReason:'completed',output:'malformed'})}
+  } } } })
+  t.after(h.close)
+  const compact = async () => {
+    await h.session.append('compaction/end',{compactionId:'budget-'+h.events.length})
+    await wait(30)
+  }
+  const panel = async () => (await h.execute('panel')).text
+  await h.user('Please prepare the weekly brief. Never edit chart.py.')
+  await compact()
+  const lease = h.state.auditRevision
+  const inputs = await panel()
+  assert.match(inputs,/Never edit chart\.py/u)
+  assert.equal(starts,1)
+  await h.user('Are you still working?')
+  assert.ok(h.state.auditRevision > lease)
+  await compact()
+  assert.equal(starts,1)
+  assert.match(await panel(),/attempts: 1\/1; duplicates skipped: 1/)
+  assert.ok(!h.state.report)
+  await h.user('Perhaps use CSV as the output format.')
+  await compact()
+  assert.equal(starts,1)
+  await h.user('Use CSV as the output format.')
+  await compact()
+  assert.equal(starts,2)
+  for (const id of ['first-write','same-path-new-write']) {
+    await h.session.append('tool/call',{name:'write',callId:id,arguments:JSON.stringify({file_path:join(cwd,'out.txt'),content:'v'})})
+    await h.session.append('tool/result',{message:{role:'tool',toolCallId:id,isError:false}})
+    const prior = starts
+    await compact()
+    assert.equal(starts,prior+1)
+    await h.user('How is it going?')
+    await compact()
+    assert.equal(starts,prior+1)
+    assert.match(await panel(),/attempts: 1\/1; duplicates skipped: 1/)
+  }
+  await writeFile(join(cwd,'.git','HEAD'),'ref: refs/heads/elsewhere\n')
+  await h.user('Please prepare the new checklist. Never edit other.py.')
+  await compact()
+  assert.equal(starts,5)
+  await h.user('Are you still working?')
+  await compact()
+  assert.equal(starts,5)
+  await h.execute('check')
+  assert.equal(starts,6) // owner-requested check, not an automatic retry
+})
+
 test('P2: natural facts are source-scoped, reversible and never allow an action', async () => {
   const {fileRules,makeBehaviorLedger} = await import('../lib/behavior-check.js')
   const f = (id,text,status='stated') => ({id,seq:0,kind:'constraint',status,text,version:1})
