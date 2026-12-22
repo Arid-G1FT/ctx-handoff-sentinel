@@ -1,0 +1,109 @@
+{
+  "scenario": "four synthetic lines, two native read calls; isolated profiles",
+  "main": {
+    "host": "installed DSH headless",
+    "model": "synthetic stream",
+    "passed": false,
+    "streamSteps": 3,
+    "toolEvents": [
+      {
+        "seq": 15,
+        "type": "tool/call",
+        "error": false,
+        "lines": []
+      },
+      {
+        "seq": 16,
+        "type": "tool/result",
+        "error": false,
+        "lines": [
+          1,
+          2
+        ]
+      },
+      {
+        "seq": 20,
+        "type": "tool/call",
+        "error": false,
+        "lines": []
+      },
+      {
+        "seq": 21,
+        "type": "tool/result",
+        "error": false,
+        "lines": [
+          3,
+          4
+        ]
+      }
+    ],
+    "panelClassifiedCumulative": false
+  },
+  "candidate": {
+    "host": "installed DSH headless",
+    "model": "synthetic stream",
+    "passed": true,
+    "streamSteps": 3,
+    "toolEvents": [
+      {
+        "seq": 15,
+        "type": "tool/call",
+        "error": false,
+        "lines": []
+      },
+      {
+        "seq": 16,
+        "type": "tool/result",
+        "error": false,
+        "lines": [
+          1,
+          2
+        ]
+      },
+      {
+        "seq": 20,
+        "type": "tool/call",
+        "error": false,
+        "lines": []
+      },
+      {
+        "seq": 21,
+        "type": "tool/result",
+        "error": false,
+        "lines": [
+          3,
+          4
+        ]
+      }
+    ],
+    "panelClassifiedCumulative": true
+  },
+  "realModel": false,
+  "foregroundAudit": {
+    "kind": "installed DSH / synthetic model stream / native foreground audits",
+    "passed": true,
+    "rows": [
+      {
+        "trial": 1,
+        "panelFirst": "未知",
+        "reportCount": null,
+        "compactions": 1,
+        "state": "skipped"
+      },
+      {
+        "trial": 2,
+        "panelFirst": "2",
+        "reportCount": 2,
+        "compactions": 1,
+        "state": "answered"
+      },
+      {
+        "trial": 3,
+        "panelFirst": "2",
+        "reportCount": 3,
+        "compactions": 1,
+        "state": "answered"
+      }
+    ]
+  }
+}

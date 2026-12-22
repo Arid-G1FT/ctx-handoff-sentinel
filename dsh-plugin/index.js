@@ -20,6 +20,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { reconcileTaskCard } from './lib/card-host.js'
+import { createReadLedger } from './lib/read-evidence.js'
 import { projectScope } from './lib/project-scope.js'
 import { defaultMemoryDir, executeMemory } from './lib/project-memory.js'
 import { explicitCommand, failure, lookupSession, readSessionCard, success, taskBoundary, userText } from './lib/session-card.js'
@@ -846,7 +847,11 @@ export function apply(ctx, config) {
 
   // The red-verdict popup calls this endpoint; it never asks the user to type
   // a command. No webServer? The dock falls back to copying /guard handoff.
-  const handoffCheck = installHandoffCheck(ctx)
+  const liveReads = createReadLedger()
+  const readScope = session => session && isMainSession(session) && !guestTurns.has(session) ? currentTask(session) : null
+  const handoffCheck = installHandoffCheck(ctx, (target, observation, actor) => {
+    if (actor?.name === 'read') liveReads.observed(readScope(actor.agent?.session), serviceOf('fs'), target, observation, actor)
+  })
   registerHandoffRoute()
 
   // Triggers: a successful compaction means working memory was rewritten;
@@ -854,6 +859,10 @@ export function apply(ctx, config) {
   // compact. All three only decide *when* to test — never how to grade.
   ctx.on('session/event', (session, event) => {
     handoffCheck.onEvent(session, event)
+    if ((event.type === 'tool/call' || event.type === 'tool/result') && Number.isSafeInteger(event.seq) &&
+        event.seq >= (session.inheritedEventCount ?? 0) && session.eventAt?.(event.seq)?.seq === event.seq) {
+      liveReads.event(readScope(session), session.header?.cwd, event)
+    }
     const type = event?.type
     if (type === 'agent/inbox/spliced') {
       const pending = pendingAudits.get(session)
@@ -1014,7 +1023,10 @@ export function apply(ctx, config) {
           const label = pending ? '已返回，待送达模型' : '本地核对，等待压缩后回合结束再复核'
           visible = { ...visible, probe: { ...state.probe, status: label } }
         }
-        return success(renderPanel(session, visible, card, status))
+        const scope = readScope(session)
+        const reads = await liveReads.snapshot(scope)
+        if (scope !== readScope(session)) return failure('当前任务已切换，请重新打开面板。')
+        return success(renderPanel(session, visible, card, status, reads, task, compaction))
       }
 
       if (command.verb === 'status' || command.verb === 'help') {

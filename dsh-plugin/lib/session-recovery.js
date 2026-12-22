@@ -96,6 +96,25 @@ export function recoveryStatus(session, card, compaction, ready, limit) {
   return text === null ? '无待恢复项。' : '待送 · ' + text.split('\n').at(-1)
 }
 
+// An exact summary line and shadowed source are evidence of retention, not recall.
+export function firstReportAndRecovery(session, compaction, card, first, firstAudit, project) {
+  const grid = compaction.summary?.data, known = Array.isArray(grid?.summary) && Array.isArray(grid?.shadowedSeqs)
+  const retainedText = new Set(textOfContent(grid?.summary).split(/\r?\n/u).map(t=>t.trim().replace(/^[-*]\s+/u,'')))
+  const ids = new Set(known ? grid.shadowedSeqs : [])
+  const verified = known ? card.items.filter(i=>i.seq>=first && i.seq<compaction.seq && ids.has(i.seq) && retainedText.has(i.text)).length : null
+  const firstFiles = firstAudit && firstAudit.compactionId === compaction.id && firstAudit.compactionSeq === compaction.seq &&
+    firstAudit.seq > compaction.seq && compaction.seq >= first && (firstAudit.project === null || firstAudit.project === project)
+    ? firstAudit.files : null
+  let delivered = false
+  const start = Math.max(first,compaction.seq + 1,session.inheritedEventCount ?? (session.header?.isSeeded ? session.seq : 0))
+  for (let seq=start; Number.isSafeInteger(seq) && seq < session.seq && typeof session.eventAt === 'function'; seq++) {
+    const e=session.eventAt(seq), src=e?.data?.source
+    if (e?.seq === seq && e.type === 'user/message' && src?.kind === RECOVERY_SOURCE &&
+        src.principal === undefined && src.compactionId === compaction.id) { delivered=true; break }
+  }
+  return {retained:verified, delivered, firstFiles}
+}
+
 function repeatedConflict(session, card, compaction) {
   const corrections = card.items.filter((item) => item.supersedes !== undefined)
   if (corrections.length === 0) return []
@@ -118,7 +137,7 @@ function repeatedConflict(session, card, compaction) {
   return corrections.filter((item) => (counts.get(item.id) ?? 0) >= 2)
 }
 
-export function renderPanel(session, state, card, recoveryStatus) {
+export function renderPanel(session, state, card, recoveryStatus, reads, task, compression) {
   const rows = ['上下文哨兵 · 当前会话', `自检 ${state.probe.status} · 压缩 ${state.compactions} · 恢复 ${recoveryStatus}`]
   if (card === null) rows.push('当前任务或 Git 作用域待核验。请明确「目标：…」，或用 `/guard find` 手动查阅本会话历史。')
   for (const item of card?.items ?? []) {
@@ -135,6 +154,17 @@ export function renderPanel(session, state, card, recoveryStatus) {
   }
   const counts = assessment?.counts
   if (counts !== undefined) rows.push(`会话文件回执 · 写入 ${counts.actualFiles} · 报告 ${counts.reportedFiles} · 漏报 ${counts.missing}；仅表示报告覆盖。`)
+  if (reads) {
+    const c = reads.counts
+    rows.push(`本任务工具正文回执：单次读全 ${c.full} · 同版分段读全 ${c.cumulative} · 片段 ${c.partial} · 待核验 ${c.unknown} · 跨版本 ${c.crossVersion}。文件列名不计入正文。仅表示宿主返回了内容，不证明模型独立记得。`)
+    if (reads.overflow) rows.push(`仅统计最近 256 个事件，较早 ${reads.overflow} 个不计入。`)
+  } else rows.push('本任务暂无可核验的在线工具正文回执；不得按清单反推正文缺失。')
+  if (card && task) {
+    if (compression && task.first < compression.seq) {
+      const observed = firstReportAndRecovery(session, compression, card, task.first, state.firstAudit, task.project)
+      rows.push(`压缩摘要逐条可核：${observed.retained ?? '未知'}；后来送达恢复：${observed.delivered ? '有回执' : '无可核回执'}；首次自报文件：${observed.firstFiles ?? '未知'}。三个来源分列，不据此推断丢失数量。`)
+    }
+  }
   const conflicts = card === null ? [] : repeatedConflict(session, card, state.lastCompaction)
   if (conflicts.length > 0) rows.push(`纠正后连续两份自检回执仍重述旧内容：${conflicts.map((item) => `[${item.id}]`).join('、')}。建议由用户判断是否交接。`)
   return rows.join('\n')

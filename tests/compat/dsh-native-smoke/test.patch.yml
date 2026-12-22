@@ -1,0 +1,14 @@
+- id: headless-runner
+  disabled: true
+- id: session-title-llm
+  disabled: true
+- id: agent-instructions
+  disabled: true
+- id: skill-filesystem
+  disabled: true
+- id: dsh-context-guard
+  config:
+    autoProbe: false
+- insert:
+    - id: ctx46-native-smoke
+      name: '@local/ctx46-native-smoke'
