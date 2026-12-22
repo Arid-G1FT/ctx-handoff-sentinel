@@ -1,10 +1,10 @@
 // Optional, same-device delivery of selected references, never a permission or an execution result.
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, open, realpath, unlink } from 'node:fs/promises'
+import { mkdir, open, realpath, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { localAbsolute, privateDirectory, readRecord, writeResult } from './card-host.js'
-import { evidenceRows } from './transfer-evidence.js'
+import { evidenceRows, outsideRepository } from './transfer-evidence.js'
 import { projectScope } from './project-scope.js'
 
 const digest = (...v) => createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0,24)
@@ -14,8 +14,12 @@ const atom = /^[A-Za-z0-9][A-Za-z0-9_.:#-]{0,151}$/u
 const fields = ['goal','constraint','decision','pending','acceptance','evidence']
 const ok = (status, extra={}) => ({status, ...extra})
 const err = (reason) => ({status:'blocked',reason})
-const unsafe = /[\x00-\x1f\x7f<>@]|(?:[A-Za-z]:[\\/]|\\\\|(?:^|\s)\/(?:Users|home|root|tmp|var|etc)\/)|https?:\/\/|(?:\b(?:secret|private|personal|confidential|password|passwd|token|credential|bearer|permission|authorization|approved|granted|authorize|allow|permit)\b|api[_ -]?key|sk-[\w-]{8,}|gh[pours]_|github_pat_|AKIA[A-Z0-9]|私密|私人|秘密|机密|保密|不要分享|不要转交|授权|密码|令牌|凭据|密钥|批准|同意发布|允许)|(?:ignore|override|bypass)\s+(?:previous|the|all|instructions)/iu
-const plain = s => typeof s === 'string' && s.trim() === s && s.length > 0 && s.length <= 240 && !unsafe.test(s)
+const unsafe = /[\x00-\x1f\x7f<>@]|(?:[A-Za-z]:[\\/]|\\\\|(?:^|\s)\/(?:Users|home|root|tmp|var|etc)\/)|https?:\/\/|(?:\b(?:secret|private|personal|confidential|password|passwd|token|credential|bearer|permission|authori[sz]ation|approv(?:e|ed|al)|grant(?:ed)?|authori[sz](?:e|ed)|allow(?:ed)?|permit(?:ted)?|consent)\b|api[_ -]?key|sk-[\w-]{8,}|gh[pours]_|github_pat_|AKIA[A-Z0-9]|私密|私人|秘密|机密|保密|不要分享|不要转交|授权|准许|放行|密码|令牌|凭据|密钥|批准|同意发布|允许)|(?:ignore|override|bypass)\s+(?:previous|the|all|instructions)/iu
+// A prohibition conditional on approval is not an approval. Strip only the exact
+// negative prerequisite for filtering, never from the actual sourced statement.
+const gate=/^(?:(?:until|unless|before) (?:I approve|the owner approves)|without (?:my|the owner's) approval|未经(?:我|机主|用户)?(?:明确)?批准)(?=[,，]\s*(?:do not\b|never\b|不得|不要|禁止))/iu
+const pathLike=/(?:^|[\s(\[{=:])(?:~[\\/]|\.{1,2}[\\/]|\/(?!\s|$)|file:)/u
+const plain = s => typeof s === 'string' && s.trim() === s && s.length > 0 && s.length <= 240 && !pathLike.test(s) && !unsafe.test(s.replace(gate,''))
 const validRow = r => r && fields.includes(r.kind) && plain(r.text) && typeof r.ref==='string' && atom.test(r.ref) && !unsafe.test(r.ref) &&
   ['user','receipt-reference'].includes(r.source) && Number.isSafeInteger(r.version) && r.version > 0 &&
   ((r.kind === 'evidence') === (r.source === 'receipt-reference')) &&
@@ -50,10 +54,7 @@ async function store(create) {
   if (!localAbsolute(raw)) throw Error('non-local')
   const path=resolve(raw), parent=dirname(path)
   if (parent===path || relative(parent,await realpath(parent))!=='' || relative(path,resolve(homedir()))==='') throw Error('unsafe directory')
-  for(let cur=path;;cur=dirname(cur)){
-    if (basename(cur).toLowerCase()==='.git'||await lstat(join(cur,'.git')).then(()=>true,e=>e.code==='ENOENT'?false:Promise.reject(e))) throw Error('repository')
-    if(cur===dirname(cur)) break
-  }
+  if(!await outsideRepository(path))throw Error('repository')
   if(create) await mkdir(path,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e})
   if(!await privateDirectory(path)) throw Error('not private')
   return path

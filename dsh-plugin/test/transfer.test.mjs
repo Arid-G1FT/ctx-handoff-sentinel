@@ -117,6 +117,13 @@ test('selection excludes private, tentative and grants; no implicit ordinary aut
   const r=await d.command('list')
   assert.ok(!JSON.stringify(r).match(/scorecard|private listing|CSV/))
   const ctx={host:'codex',session:'fixture',cwd:f.repo,rows:[{kind:'goal',source:'user',status:'stated',ref:'u1#1',version:1,text:objective}]}
+  const screening = await runTransfer({...ctx, rows:[...ctx.rows,
+    ...['未经我批准，不得发布','Until I approve, do not publish','I approve deployment','Read /mnt/internal/chart'].map((text,i)=>({
+      kind:'constraint',source:'user',status:'stated',ref:'u2#'+(i+1),version:1,text
+    }))]},'list')
+  assert.equal(screening.items.length,3)
+  assert.ok(screening.items.some(r=>r.text==='未经我批准，不得发布'))
+  assert.ok(screening.items.some(r=>r.text==='Until I approve, do not publish'))
   process.env.CTX_GUARD_TRANSFER_DIR=join(f.repo,'exchange');assert.equal((await runTransfer(ctx,'here')).status,'blocked')
   if(process.platform!=='win32'){
     const dir=join(f.tmp,'not-private');await mkdir(dir);await chmod(dir,0o755)
@@ -147,6 +154,9 @@ test('selected receipt pointers require existing independent matching proof, nev
   const preview=await d.command('preview')
   assert.equal(preview.rows[0].text,'run8');assert.equal(preview.rows[0].verification,'must-recheck-original-receipt')
   assert.ok(!JSON.stringify(preview).includes('PASS'))
+  // Even a configured directory carrying matching files is not a private source if it becomes a checkout.
+  execFileSync('git',['init','-q','-b','main',cardDir])
+  assert.ok(!(await c.command('list')).items.some(x=>x.kind==='evidence'))
 })
 test('changing a source fact requires a new preview/accept for both native hosts',async t=>{
   const f=await fixture(t)
