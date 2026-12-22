@@ -501,6 +501,57 @@
         "Do not publish"
       ],
       "absent": []
+    },
+    {
+      "name": "comma-condition-is-one-fact",
+      "messages": [
+        {
+          "id": "x",
+          "text": "Please prepare a chart."
+        },
+        {
+          "id": "y",
+          "text": "Do not use red, when the slides are printed in grayscale."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Do not use red, when the slides are printed in grayscale",
+          "status": "stated"
+        }
+      ],
+      "forbiddenFacts": [
+        "Do not use red"
+      ],
+      "absent": []
+    },
+    {
+      "name": "same-explicit-switch-on-both-hosts",
+      "messages": [
+        {
+          "id": "s1",
+          "text": "Please prepare the chart. Do not use OLD-HOLD."
+        },
+        {
+          "id": "s2",
+          "text": "Switch the task to: Prepare a travel note."
+        },
+        {
+          "id": "s3",
+          "text": "We still need the arrival date."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "pending",
+          "text": "We still need the arrival date",
+          "status": "stated"
+        }
+      ],
+      "absent": [
+        "OLD-HOLD"
+      ]
     }
   ]
 }

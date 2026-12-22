@@ -55,6 +55,24 @@ class SpontaneousCard(unittest.TestCase):
                 for absent in case["absent"]:
                     self.assertNotIn(absent, card)
 
+    def test_uncertain_ban_is_never_an_independent_legacy_rule_in_card_or_recovery(self):
+        name = "candidate"
+        self.event(name, "SessionStart", source="startup")
+        for i,text in enumerate(["Please prepare a chart.", "Do not delete the chart.",
+                                 "Do not use red. Unless perhaps the palette is tagged seasonal."]):
+            self.event(name, "UserPromptSubmit", prompt=text, turn_id=str(i))
+        state = session_state.load(name, self.root, self.store)
+        self.assertFalse(any("perhaps" in h["text"] or h["text"] == "Do not use red" for h in state.get("contextHints", [])))
+        import context_card
+        self.assertFalse(any("perhaps" in c for c in context_card.review_material(state, [])[1]))
+        for command in ["card", "pack"]:
+            content = self.event(name, "UserPromptSubmit", prompt="guard "+command)
+            self.assertIn("Do not delete the chart", content)
+            rows = [json.loads(line[line.index("{"):]) for line in content.splitlines() if "{" in line and line.rstrip().endswith("}")]
+            relevant = [r for r in rows if "perhaps" in r["text"] or r["text"] == "Do not use red"]
+            self.assertTrue(relevant)
+            self.assertTrue(all(r.get("status") == "candidate" and "seasonal" in r["text"] for r in relevant))
+
     def test_no_asserted_natural_fact_without_resolvable_turn(self):
         self.event("no-src", "SessionStart", source="startup")
         for turn in (None, "", "invalid#123"):

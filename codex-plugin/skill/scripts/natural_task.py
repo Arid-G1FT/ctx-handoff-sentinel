@@ -16,7 +16,7 @@ LIMIT = re.compile(r"^(?:never\b|do not\b|don't\b|must not\b|only (?:use|change|
 ACCEPT = re.compile(r"^(?:the (?:task|work|job|draft) is (?:complete|done|accepted) (?:when|only if)\b|(?:it's|it is) done (?:when|only if)\b|acceptance (?:requires|means)\b|(?:只有|等到|必须).*(?:才算|方算|才能算)(?:完[成工]|通过|达标)|验收(?:要求|标准)(?:是|为))", re.I)
 PENDING = re.compile(r"^(?:(?:we|i) (?:still need|(?:am|are) (?:still )?waiting for)\b|(?:we're|i'm) waiting for\b|still missing\b|还(?:缺|差|需要确认|没(?:有)?确定)|尚(?:缺|待)|仍需确认|还在等)", re.I)
 DECISION = re.compile(r"^(?:(?:i(?:'ve| have)?|we(?:'ve| have)?) (?:decided|chose|selected)\b|(?:我(?:们)?)(?:已经)?(?:决定|选择)|方案(?:就)?(?:选|定为))", re.I)
-MAYBE = re.compile(r"\b(?:maybe|might|perhaps|possibly)\b|也许|或许|说不定|可能", re.I)
+MAYBE = re.compile(r"\b(?:maybe|might|perhaps|possibly|could we|not sure|consider(?:ing)?)\b|也许|可能|不确定|说不准|或许|考虑|要不|[?？]", re.I)
 FMT = r"([a-z][a-z0-9+-]{0,15})"
 FORMATS = [(op, re.compile(pattern, re.I)) for op, pattern in (
     ("set", r"(?:use|let's use) " + FMT + r" (?:as|for) the output format"),

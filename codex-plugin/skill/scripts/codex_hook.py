@@ -205,7 +205,7 @@ def handle(payload, state_dir=None):
         if match:
             command = (match[1] or "status").casefold()
     plain = plain_request(payload.get("prompt")) if event == "UserPromptSubmit" and not command else ""
-    switch = re.match(r"^(?:新任务|换个任务|切换任务|new task|switch tasks?)\s*[:：]\s*(\S[^\n]*)", plain, re.I)
+    switch = re.match(r"^(?:(?:新任务|换个任务|切换任务|new task|switch (?:the )?tasks?)\s*[:：]\s*|(?:switch (?:the )?tasks? to|切换[到为](?:新)?任务)\s*(?:[:：]\s*|\s+))(\S[^\n]*)", plain, re.I)
     request = task_request(plain)
     source = payload.get("source", "late") if event == "SessionStart" else "late"
 

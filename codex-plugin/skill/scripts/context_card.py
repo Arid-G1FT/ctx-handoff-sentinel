@@ -60,8 +60,14 @@ def collect(state, text, turn, cwd):
     # Keep the complete condition in the natural row; legacy explicit syntax
     # remains supported for other sentences.
     legacy = [s for _, s in natural_task.segments(text)
-              if not re.search(r"\b(?:if|unless|until|before|after|except|provided)\b|如果|除非|只有|之前|以后|才(?:能|算|可以)|但(?:是)?|不过|否则", s, re.I)]
-    for part in (p for s in legacy for p in re.split(r"[，,]", s)):
+              if not natural_task.MAYBE.search(s) and not re.search(r"\b(?:if|when|unless|until|before|after|except|provided|without)\b|如果|除非|只有|之前|以后|才(?:能|算|可以)|但(?:是)?|不过|否则", s, re.I)]
+    # Only split a comma-list when every element is explicit legacy syntax.
+    # A descriptive/qualifying tail is part of its source, not a new fact.
+    legacy_head = re.compile(r"^(?:撤销|取消许可|只允许|只可以|禁止|不许|不要|不准|严禁|不得|不能|下一步|接下来|需要\[|已提供\[|(?:检查|测试|构建|编译).*(?:未|失败))")
+    def legacy_parts(sentence):
+        parts = [x.strip() for x in re.split(r"[，,]", sentence)]
+        return parts if len(parts) > 1 and all(legacy_head.match(x) for x in parts) else [sentence]
+    for part in (p for s in legacy for p in legacy_parts(s)):
         part = part.strip()
         if not part or len(part) > 160:
             continue

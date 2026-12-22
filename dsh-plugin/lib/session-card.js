@@ -1,5 +1,5 @@
 import { resumesTask, textOfContent } from './core.js'
-import { naturalRows, addNatural, reportedText, foldedCondition } from './natural-facts.js'
+import { naturalRows, addNatural, reportedText, foldedCondition, uncertain } from './natural-facts.js'
 
 export const success = (text) => ({ kind: 'success', text })
 export const failure = (text) => ({ kind: 'error', text })
@@ -109,7 +109,7 @@ export function readSessionCard(session, pins, scope) {
       if (correction !== null) {
         const original = items.get(correction[1])
         const replacement = correction[2].trim()
-        if (original?.kind === 'ban' && original.text !== replacement && prohibition.test(replacement)) {
+        if (original?.kind === 'ban' && original.text !== replacement && prohibition.test(replacement) && !uncertain.test(replacement)) {
           items.delete(original.id)
           // Do not retain a stale natural-language view of an explicitly corrected ban.
           for (let n = facts.length - 1; n >= 0; n--) {
@@ -121,7 +121,9 @@ export function readSessionCard(session, pins, scope) {
         }
       } else if (taskGoal !== null) {
         goal = { ...source, kind: 'goal', text: taskGoal[1].trim() }
-      } else if (prohibition.test(line)) {
+      } else if (prohibition.test(line) && !uncertain.test(line)) {
+        // Literal owner pins are separate; an uncertain natural line must
+        // never become a certain ban in a handoff check or compaction recovery.
         items.set(id, { ...source, kind: 'ban', text: line })
       } else if (requirement !== null) {
         const [, status, step, information] = requirement

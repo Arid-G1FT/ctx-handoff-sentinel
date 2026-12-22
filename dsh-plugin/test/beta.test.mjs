@@ -824,6 +824,31 @@ test('natural task facts: the real /guard panel and /guard read handlers agree w
   })
 })
 
+test('uncertain ordinary ban remains pending in panel/read and cannot become a recovered or audited legacy ban', async t => {
+  const h = harness(await project(t)); t.after(h.close)
+  const conditional = 'Do not use red. Unless perhaps the palette is tagged seasonal.'
+  await h.user('目标：Prepare the chart.')
+  await h.user('Do not delete the chart.')
+  await h.execute('pin 不要移除参照项')
+  await h.user(conditional)
+  const panel = await h.execute('panel')
+  assert.ok(panel.text.includes('待核对') && panel.text.includes('perhaps'))
+  assert.match(panel.text,/不要移除参照项/u)
+  assert.ok(!panel.text.split('\n').some(l=>l.includes('约束 [u') && l.includes('perhaps')))
+  const card = readSessionCard(h.session,[],{first:0})
+  assert.ok(!card.items.some(x=>x.kind==='ban' && x.text.includes('perhaps')), 'same inputs used by the handoff audit')
+  const fact = card.facts.find(x=>x.text.includes('perhaps'))
+  assert.equal(fact?.status,'candidate')
+  assert.ok((await h.execute('read '+fact.id)).text.includes('perhaps'))
+  await h.session.append('compaction/summary',{compactionId:'c',summary:[],shadowedSeqs:[0,1,2,3]})
+  const seq=h.session.seq
+  await h.session.append('compaction/end',{compactionId:'c'})
+  await h.user('audit',{kind:PROBE_SOURCE,form:'notice',guardCompactionId:'c',guardCompactionSeq:seq,[REPORT_FIELD]:JSON.stringify({verdict:'green'})})
+  const [recovery]=await h.step()
+  assert.match(recovery?.content[0].text,/Do not delete the chart/u)
+  assert.doesNotMatch(recovery.content[0].text,/perhaps|seasonal/u)
+})
+
 test('a session with no committed owner event cannot supply a stated natural fact', () => {
   const fake = { id:'synthetic', seq:1, eventAt: () => ({seq:99, type:'user/message',
     data:{role:'user',source:{kind:'user'}, content:[{type:'text',text:'Do not publish.'}]}}) }
