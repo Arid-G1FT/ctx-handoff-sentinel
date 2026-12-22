@@ -331,6 +331,10 @@ async function checkWrite(ctx, job, exec, result, edits) {
     const batch = plan.status === 'verified' && !candidate && alignments(job.users, draft, prose, rules)
     const result = await reviewDraft(ctx, job, draft, signal, { repair: candidate?.ref, pairs: batch?.pairs })
     if (job.cancelled || !job.current() || !await readBack(fs, original, path, raw, signal)) return 'pending'
+    if (batch && batch.required.some(id => !result.selected?.includes(id))) {
+      job.detail = result.detail ?? 'ambiguous'
+      return 'pending'
+    }
     if (batch && result.selected) {
       const refs = Object.fromEntries(Object.values(batch.pairs).map((ref, i) => ['v' + (i + 1), ref]))
       const check = await reviewDraft(ctx, job, draft, signal, { pairs: refs })

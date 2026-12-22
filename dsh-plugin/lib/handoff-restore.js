@@ -195,6 +195,36 @@ function aligned(source, target) {
   return a.length === b.length && a.every((part, i) => comparable(part.replaceAll(' ', ''), b[i].replaceAll(' ', '')))
 }
 
+// An exclusive task summary can contradict a two-step request even when
+// another section correctly quotes it. Only match a complete, unqualified
+// action. Keep the actual object (including a descriptive attribute) intact.
+function scopeLines(source, lines, prose) {
+  const scopes = new Map()
+  const step = /^(?:核对|检查|整理|核查|汇总|统计|比对|清点|校对|记录|归类|编制|制作)\p{Script=Han}{3,32}$/u
+  const tasks = source.map(value => {
+    const order = /^请?先(\p{Script=Han}+)，(?:然后|再)(\p{Script=Han}+)。$/u.exec(value)
+    if (!order || order[1] === order[2] || protectedText.test(value) || protectedContext.test(value) ||
+        /[未待经须禁限]|本地|权限|隐私|敏感|批准|方可|内部|外部|公开|之前|之后|完成/u.test(value)) return
+    const actions = order.slice(1)
+    if (actions.every(action => step.test(action) &&
+        !/先|再|然后|上传|删除|发送|发布|合并|执行/u.test(action))) return actions
+  })
+  if (!tasks.some(Boolean)) return scopes
+  for (const [index, line] of lines.entries()) {
+    if (![1, 2, 4, 8].includes(prose.get(index))) continue
+    const prefix = listItem.exec(line)?.[0] ?? ''
+    const match = /^(本次|本轮|当前任务)(?:只|仅)(\p{Script=Han}+)。$/u.exec(line.slice(prefix.length))
+    if (!match) continue
+    const [, intro, action] = match
+    const plain = action.replace(/(?:颜色|规格|尺寸|型号|批次|版本)(?=\p{Script=Han}{2,4}$)/u, '')
+    const rows = tasks.flatMap((steps, i) => steps?.some(s => s === action || s === plain) ? [i] : [])
+    if (rows.length !== 1 || source.some((s, i) => i !== rows[0] && (s.includes(plain) || protectedText.test(s)))) continue
+    if ((lines[index - 1]?.trim() && !/^## \d+[.、]/u.test(lines[index - 1])) || lines[index + 1]?.trim()) continue
+    scopes.set(index, { row: rows[0], steps: tasks[rows[0]], value: prefix + intro + action + '。' })
+  }
+  return scopes
+}
+
 export function alignments(users, draft, prose, { compact, clearSource }) {
   if (users.length !== 1 || users[0].length > 1600 || privateOrAuthority(users[0])) return
   const owner = users[0].replaceAll('\r\n', '\n')
@@ -208,8 +238,14 @@ export function alignments(users, draft, prose, { compact, clearSource }) {
   // A closed heading introducing the live task is not an example or
   // withdrawal. Keep all other context, including any trailing condition.
   const live = context.replace(/^(?:当前最重要的事实:)?以下(?:是|为|记录|列出)(?:本轮|本次|当前)(?:任务)?(?:要求|事项|指示)。\r?$/gmu, '')
-  if (scoped.test(live) || qualified.test(context) || otherSource.test(live)) return
-  const keys = lines.map(compact)
+  // The middle of 当前任务 spells 前任. Ignore only that self-reference,
+  // not an attribution to a former owner elsewhere in the same line.
+  const attribution = live.replace(/^当前任务(?=[只仅])/gmu, '本轮')
+  if (scoped.test(live) || qualified.test(context) || otherSource.test(attribution)) return
+  const scopes = scopeLines(source, lines, prose)
+  // Locate the sequence separately. A summary cannot compete with the
+  // full instruction for the same location.
+  const keys = lines.map((line, i) => scopes.has(i) ? '' : compact(line))
   const targets = new Map()
   for (const [row, value] of source.entries()) {
     const i = locate(compact(value), keys)
@@ -232,5 +268,24 @@ export function alignments(users, draft, prose, { compact, clearSource }) {
     pairs[id] = { source: 'u1', row: row + (text === owner ? 1 : 2), line: 'd' + (i + 1) }
     edits.set(id, { index: i, value: prefix + value })
   }
-  return edits.size ? { pairs, edits } : undefined
+  const grouped = new Set()
+  for (const [index, scope] of scopes) {
+    const target = [...targets].find(([, row]) => row === scope.row)?.[0]
+    const value = source[scope.row]
+    if (![2, 4, 8].includes(prose.get(target)) || !clearSource(lines, compact(value))) return
+    const counterpart = lines[target].replace(listItem, '')
+    if (!scope.steps.every(step => counterpart.includes(step.slice(0, 2)) && counterpart.includes(step.slice(2)))) return
+    // Never relax a summary in the presence of a separate qualification.
+    if (lines.some((line, i) => !scopes.has(i) && !/^## \d+[.、]/u.test(line) &&
+        /须经|待批|签字|不得|例外|仅限|许可|同意|授权|批准|可见|前提|除非|仅可|只可|只允许|只能|暂不|不可|仅当|待确认|不许|尚未获|请勿|只限|仅允许|仅能|需要批准/u.test(line))) return
+    const row = scope.row + (text === owner ? 1 : 2)
+    const id = 'p' + (edits.size + 1)
+    pairs[id] = { source: 'u1', row, line: 'd' + (index + 1), operation: 'dropExclusive' }
+    edits.set(id, { index, value: scope.value })
+    grouped.add(row)
+  }
+  // Partial votes on one instruction must not leave its summary or
+  // another confirmed contradiction behind. Unrelated rows stay optional.
+  const required = Object.keys(pairs).filter(id => grouped.has(pairs[id].row))
+  return edits.size && edits.size <= 8 ? { pairs, edits, required } : undefined
 }
