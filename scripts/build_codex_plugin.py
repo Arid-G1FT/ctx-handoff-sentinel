@@ -25,6 +25,12 @@ def build(market):
     for name in ("transfer-codex.mjs", "transfer.js", "transfer-witness.js", "transfer-evidence.js", "project-scope.js", "card-host.js", "task-card.js"):
         shutil.copyfile(ROOT / "dsh-plugin/lib" / name, runtime / name)
     (runtime / "package.json").write_text('{"type":"module"}', encoding="utf-8")
+    # Both hosts ship the exact same read-only final delivery decision logic.
+    final = scripts / "final-check"
+    final.mkdir()
+    (final / "package.json").write_text('{"type":"module"}\n', encoding="utf-8")
+    for name in ("final-delivery.mjs", "card-host.js", "task-card.js"):
+        shutil.copyfile(ROOT / "dsh-plugin/lib" / name, final / name)
     catalog = {
         "name": "context-sentinel-local",
         "interface": {"displayName": "本地上下文哨兵"},

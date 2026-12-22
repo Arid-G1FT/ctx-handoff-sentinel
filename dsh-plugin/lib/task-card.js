@@ -1,7 +1,7 @@
 // Local comparison only. The trusted card (never the summary) defines requirements.
 const scopeKeys = ['project', 'task', 'branch']
 const targetKeys = ['version', 'snapshot', 'config', 'range']
-const channels = ['test', 'acceptance', 'release']
+const standardChannels = ['test', 'acceptance', 'release']
 const kinds = ['goal', 'constraint', 'ban', 'decision', 'material', 'permission', 'result', 'evidence']
 const object = (x) => x !== null && typeof x === 'object' && !Array.isArray(x)
 const text = (s) => typeof s === 'string' && s.trim().length > 0
@@ -61,7 +61,7 @@ function compare(item, rows, valid, scope, now) {
   return result
 }
 
-export function reconcile(current, card, observed, receipts, now = Date.now()) {
+export function reconcile(current, card, observed, receipts, now = Date.now(), channels = standardChannels) {
   const { scope, target, globalBans = [] } = current ?? {}
   const evidence = Object.fromEntries(channels.map((name) => [name, 'unverified']))
   const counts = { restored: 0, omitted: 0, conflict: 0, unverifiable: 0 }

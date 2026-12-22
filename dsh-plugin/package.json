@@ -35,6 +35,7 @@
     "lib/transfer.js",
     "lib/transfer-witness.js",
     "lib/transfer-evidence.js",
+    "lib/final-delivery.mjs",
     "lib/task-card.js",
     "lib/natural-facts.js",
     "lib/session-card.js",

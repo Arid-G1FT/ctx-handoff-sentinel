@@ -21,6 +21,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { reconcileTaskCard } from './lib/card-host.js'
+import { finalDelivery, describe as describeDelivery } from './lib/final-delivery.mjs'
 import { createReadLedger } from './lib/read-evidence.js'
 import { projectScope } from './lib/project-scope.js'
 import { dshSourceWitnesses } from './lib/transfer-witness.js'
@@ -1088,7 +1089,12 @@ export function apply(ctx, config) {
 
       if (command.verb === 'reconcile') {
         if (!isOwner() || !isMainSession(session)) return failure('任务卡核对只接受主会话的所有者命令。')
-        if (command.text !== '') return { kind: 'error', text: '用法：`/guard reconcile`' }
+        if (command.text === 'final') {
+          if (ownerCommand(agent, invocation) === null) return failure('最终核对只接受当前主会话的机主命令。')
+          const report = await finalDelivery(options.taskCardDir, session)
+          return { kind: report.status === 'checked' ? 'success' : 'error', text: describeDelivery(report) }
+        }
+        if (command.text !== '') return { kind: 'error', text: '用法：`/guard reconcile` 或 `/guard reconcile final`' }
         const summary = await reconcileTaskCard(options.taskCardDir, session)
         if (summary === null) {
           return { kind: 'error', text: '本地任务卡待核验：未启用、作用域不匹配，或材料目录不可用。' }
