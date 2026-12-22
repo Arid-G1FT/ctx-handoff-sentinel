@@ -5,6 +5,10 @@ until they diverge.
 
 ## Unreleased
 
+### DSH 0.4.19 · local candidate
+
+- Check task summaries and ordered steps together before the single handoff edit. Require two complete, matching votes on related conflicts, retain descriptive detail, then review the saved document. Keep uncertain limits and permissions out of automatic scope fixes.
+
 ### DSH 0.4.18 · local candidate
 
 - Match quotes to the edited draft, then review the whole document for conflicting scope and unsupported claims. Separate a successful readback from a remaining model concern or review failure. Report validated message and line numbers when available, discard stale locations and keep the one-edit limit.

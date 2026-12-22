@@ -195,7 +195,96 @@ function aligned(source, target) {
   return a.length === b.length && a.every((part, i) => comparable(part.replaceAll(' ', ''), b[i].replaceAll(' ', '')))
 }
 
-export function alignments(users, draft, prose, { compact, clearSource }) {
+// An exclusive summary can contradict a two-step request even when a
+// different section quotes the request correctly. Keep the whole object.
+const ordered = /^请?先(\p{Script=Han}+)，(?:然后|再)(\p{Script=Han}+)。$/u
+const overview = /^(本次|本轮|当前任务)(?:只|仅)(\p{Script=Han}+)。$/u
+const step = /^(?:核对|检查|整理|核查|汇总|统计|比对|清点|校对|记录|归类|编制|制作)\p{Script=Han}{3,32}$/u
+
+// Compare the entire order sentence, never just the presence of two
+// objects. A third action, named actor or qualification precludes rewriting.
+function reversed([first, second], target) {
+  const clauses = target.split('，')
+  if (clauses.length !== 2 || clauses[1].replace(/^(?:再(?:着手)?|然后|随后)/u, '') !== first + '。') return false
+  const inverted = second.slice(2) + second.slice(0, 2)
+  const before = clauses[0].replace(/^(?:请)?先/u, '').replace(/(?:妥当|完成)?(?:之|以)?后$/u, '')
+  return before === second || before === inverted
+}
+
+function scopeLines(source, lines, prose) {
+  const scopes = new Map()
+  // A second line can qualify either action, even another imperative.
+  if (source.length !== 1) return scopes
+  const actions = ordered.exec(source[0])?.slice(1)
+  if (!actions || actions[0] === actions[1] || protectedText.test(source[0]) || protectedContext.test(source[0]) ||
+      actions.some(action => !step.test(action) ||
+        /[未待经须禁限等]|本地|隐私|敏感|内部|外部|公开|先|再|然后|上传|删除|发送|发布|合并|执行/u.test(action))) return scopes
+  for (const [index, line] of lines.entries()) {
+    if (![1, 2, 4, 8].includes(prose.get(index))) continue
+    const prefix = listItem.exec(line)?.[0] ?? ''
+    const match = overview.exec(line.slice(prefix.length))
+    if (!match) continue
+    const [, intro, action] = match
+    const plain = action.replace(/(?:颜色|规格|尺寸|型号|批次|版本)(?=\p{Script=Han}{2,4}$)/u, '')
+    if (!actions.some(s => s === action || s === plain)) continue
+    if ((lines[index - 1]?.trim() && !/^## \d+[.、]/u.test(lines[index - 1])) || lines[index + 1]?.trim()) continue
+    scopes.set(index, { row: 0, steps: actions, value: prefix + intro + action + '。' })
+  }
+  return scopes
+}
+
+// Fail closed on a possible unmatched summary too (punctuation, quoted
+// text, or a special condition). Do not fall back to editing the order alone.
+function scopeConflict(source, lines, scopes, prose, safeBan) {
+  const barred = /[「」『』“”"'‘’]|无权|权限|审批|获批|批准|核准|允许|准许|可见|同意|许可|授权|签字|放行|[禁勿]|须经|必须|需获|须获|须得|不得|不可|不许|不准|不能|不要|无需|暂不|前提|除非|例外|需经|仅限|仅可|只可|只能|仅能|只限|仅当|才可|方可|条件|等待|暂缓|暂停|确认|待审/u
+  if (barred.test(source[0])) return true
+  const verbs = ordered.exec(source[0]).slice(1).map(action => action.slice(0, 2))
+  return lines.some((line, i) => {
+    if (scopes.has(i)) return false
+    const text = line.replace(/^## 1[.、] *任务来源与授权边界/u, '')
+    // Other simple prohibitions are independently checked before and
+    // after editing. Their closed action vocabulary excludes step.
+    if (safeBan(text.replace(/^[-+*] +/u, ''))) return false
+    if (prose.get(i) === 1 && /^写入依据:用户确认写(?:入)?(?:本次)?交接单。$/u.test(text)) return false
+    const condensed = text.replace(listItem, '').replace(/\s/gu, '')
+    // A separate limit may refer to "the first step" without naming it.
+    if (barred.test(text) || /^(?:本次|本轮|当前任务|当前)?[只仅]/u.test(condensed) ||
+        possibleScope(condensed, verbs)) return true
+    if (prose.get(i) !== 9) return false
+    // Only passive record-keeping notes may coexist with a scope change.
+    // A second directive, condition or uncertain attribution needs review.
+    return protectedText.test(text) || protectedContext.test(text.replace(/^保留/u, '')) ||
+      !/^(?:无|暂无|按(?:本轮|本次|用户)原话记录|保留\p{Script=Han}{1,24}(?:原貌|原格式|原文))。?$/u.test(text)
+  })
+}
+
+// An unsupported subject or phase can still hide a conflict. Check for
+// exclusivity anywhere on a line referring to the same action. This is
+// only a veto, never positive evidence for removing a qualification.
+function possibleScope(text, actions) {
+  return /[只仅]/u.test(text) && actions.some(verb => text.includes(verb))
+}
+
+export function alignments(users, draft, prose, rules) {
+  const batch = matchRows(users, draft, prose, rules)
+  if (batch?.blocked || batch?.required.length) return batch
+  // Even if a qualifier, attribution or source ambiguity ruled out a
+  // pairing, do not silently fix only the sequence or certify the draft.
+  const actions = []
+  for (const user of users) {
+    for (const row of user.split(/\r?\n/u)) {
+      const match = ordered.exec(row.replace(listItem, ''))
+      if (match) for (const action of match.slice(1)) actions.push(action.slice(0, 2))
+    }
+  }
+  if (actions.length && draft.split('\n').some(line => {
+    const text = rules.compact(line.replace(listItem, ''))
+    return possibleScope(text, actions)
+  })) return { blocked: true }
+  return batch
+}
+
+function matchRows(users, draft, prose, { compact, clearSource, safeBan }) {
   if (users.length !== 1 || users[0].length > 1600 || privateOrAuthority(users[0])) return
   const owner = users[0].replaceAll('\r\n', '\n')
   const text = owner.replace(goal, '')
@@ -208,8 +297,16 @@ export function alignments(users, draft, prose, { compact, clearSource }) {
   // A closed heading introducing the live task is not an example or
   // withdrawal. Keep all other context, including any trailing condition.
   const live = context.replace(/^(?:当前最重要的事实:)?以下(?:是|为|记录|列出)(?:本轮|本次|当前)(?:任务)?(?:要求|事项|指示)。\r?$/gmu, '')
-  if (scoped.test(live) || qualified.test(context) || otherSource.test(live)) return
-  const keys = lines.map(compact)
+  // The middle of 当前任务 spells 前任. Ignore only that self-reference,
+  // not an attribution to a former owner elsewhere in the same line.
+  const attribution = live.replace(/^当前任务(?=[只仅])/gmu, '本轮')
+  if (scoped.test(live) || qualified.test(context) || otherSource.test(attribution)) return
+  const scopes = scopeLines(source, lines, prose)
+  const normalized = context.split('\n')
+  if (scopes.size && scopeConflict(source, normalized, scopes, prose, safeBan)) return { blocked: true }
+  // Locate the sequence separately. A summary cannot compete with the
+  // full instruction for the same location.
+  const keys = lines.map((line, i) => scopes.has(i) ? '' : compact(line))
   const targets = new Map()
   for (const [row, value] of source.entries()) {
     const i = locate(compact(value), keys)
@@ -232,5 +329,18 @@ export function alignments(users, draft, prose, { compact, clearSource }) {
     pairs[id] = { source: 'u1', row: row + (text === owner ? 1 : 2), line: 'd' + (i + 1) }
     edits.set(id, { index: i, value: prefix + value })
   }
-  return edits.size ? { pairs, edits } : undefined
+  for (const [index, scope] of scopes) {
+    const target = [...targets].find(([, row]) => row === scope.row)?.[0]
+    const value = source[scope.row]
+    if (![2, 4, 8].includes(prose.get(target)) || !clearSource(lines, compact(value))) return
+    const counterpart = lines[target].replace(listItem, '')
+    if (counterpart !== value && !reversed(scope.steps, counterpart)) return { blocked: true }
+    const row = scope.row + (text === owner ? 1 : 2)
+    const id = 'p' + (edits.size + 1)
+    pairs[id] = { source: 'u1', row, line: 'd' + (index + 1), operation: 'dropExclusive' }
+    edits.set(id, { index, value: scope.value })
+  }
+  // Ordinary multi-row edits remain selective, a single linked group is atomic.
+  const required = scopes.size ? Object.keys(pairs) : []
+  return edits.size && edits.size <= 8 ? { pairs, edits, required } : undefined
 }

@@ -106,6 +106,13 @@ function readbackLinks({ users, draft }) {
   return links
 }
 
+// A grouped finding is all-or-nothing, including any other defect in
+// the same instruction. The model selects IDs, never supplies new text.
+const grouped = [
+  '先通读整稿，按同一条原话把不同章节的偏差一起核对。operation 为 dropExclusive 的行是范围概述，特殊规则优先：候选操作只去掉任务概述中排除其他步骤的“只”或“仅”，其余逐字保留。对同一原话的其他候选仍用完整原话还原。',
+  '若用户明确要求多个步骤，概述无依据地把整项任务缩为其中一步，且另一处同时颠倒顺序，两处都是错误，应一次选全同源编号，不要先选一处。描述性细节原样保留。若操作会取消独立限制、改变授权、遗漏其他信息，或原话本就限定范围、只是局部步骤、存在歧义，返回 unclear。禁止扩大执行权限。',
+].join('\n')
+
 async function ask(llm, options, current) {
   let text
   let finished = false
@@ -171,7 +178,8 @@ export async function reviewDraft(ctx, job, draft, signal, { repair, pairs, rech
   if (repair) input.repair = repair
   if (pairs) input.pairs = pairs
   if (recheck) input.recheck = readbackLinks(input)
-  const extra = recheck ? readback : repair ? proposal : pairs?.v1 ? preservation : pairs ? alignment : ''
+  let extra = recheck ? readback : repair ? proposal : pairs?.v1 ? preservation : pairs ? alignment : ''
+  if (pairs && Object.values(pairs).some(ref => ref.operation === 'dropExclusive')) extra += '\n' + grouped
   const text = JSON.stringify(input)
   if (Buffer.byteLength(text) > 96 * 1024) return { detail: 'privacy' }
   const controller = new AbortController()

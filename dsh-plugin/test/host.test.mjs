@@ -148,10 +148,12 @@ async function handoffCheck(t, body, options = {}) {
     await h.feed(row)
   }
   for (const user of users) await commit(user)
-  await commit(run)
-  const pinResult = await h.commands.get('guard').handler({ agent: h.agent, rawInput, commandId: 'pin' })
-  assert.equal(pinResult.kind, 'success')
-  await commit({ type: 'command/done', data: { commandId: 'pin', ...pinResult } })
+  if (!options.noPin) {
+    await commit(run)
+    const pinResult = await h.commands.get('guard').handler({ agent: h.agent, rawInput, commandId: 'pin' })
+    assert.equal(pinResult.kind, 'success')
+    await commit({ type: 'command/done', data: { commandId: 'pin', ...pinResult } })
+  }
   if (options.switchBranch) {
     await mkdir(join(cwd, '.git'))
     await writeFile(join(cwd, '.git', 'HEAD'), 'ref: refs/heads/new')
@@ -381,17 +383,224 @@ test('handoff alignment: deterministic equivalents must not be offered again', a
   assert.equal(r.edits.length, 0)
 })
 
+const sequence = '请先核对陶瓷样品编号，再整理陶瓷样品清单。'
+const reverse = '陶瓷样品清单整理妥当之后，再着手核对陶瓷样品编号。'
+const scopeSummary = '本次只核对陶瓷样品颜色编号。'
+const wholeDraft = withAside(reverse).replace('记录 9', '无。').replace('记录 1\n', scopeSummary + '\n')
+  .replace('记录 3', '已整理红色和蓝色样品编号。').replace('记录 8', '核对剩余样品并检查重复。')
+const selectEvery = input => pairReview(...Object.keys(input.pairs ?? {}))
+
+test('handoff whole draft: replay the complete synthetic handoff with lines 7 and 21', async t => {
+  const body = `**用途：新对话冷启动**
+
+**当前最重要的事实**：这是一份本地陶瓷颜色核对清单。
+
+## 1. 任务来源与授权边界
+
+本次只核对陶瓷样品颜色编号。
+
+## 2. 目标与完成标准
+
+产出本地清单，核对编号是否重复。
+
+## 3. 进度盘点
+
+已整理红色和蓝色样品编号。
+
+## 4. 关键决策与理由
+
+按颜色分组便于核对。
+
+陶瓷样品清单整理妥当之后，再着手核对陶瓷样品编号。
+
+同一颜色下再按编号排序。
+
+## 5. 涉及文件清单
+
+清单在本机整理。
+
+## 6. 已知坑与失败尝试
+
+同色异号须单独标注。
+
+## 7. 当前卡点与未完成项
+
+未核实其他颜色。
+
+## 8. 下一步
+
+核对剩余样品并检查重复。
+
+## 9. 约束
+
+保留样品编号原貌。
+
+## 10. 复跑命令与结果
+
+未执行命令。
+`
+  const llm = reviewer(selectEvery, selectEvery, okReview)
+  const r = await handoffCheck(t, body, { users: [sequence], noPin: true, llm })
+  const expected = body.replace(scopeSummary, scopeSummary.replace('只', '')).replace(reverse, sequence)
+  assert.equal(r.content, expected)
+  assert.equal(r.edits.length, 1)
+  assert.equal(r.status, 'repaired')
+  const [a, b, c] = llm.calls.map(call => JSON.parse(call.messages[0].content[0].text))
+  for (const review of [a, b]) assert.deepEqual(Object.values(review.pairs).map(p => p.line), ['d21', 'd7'])
+  assert.equal(c.draft.d7, '本次核对陶瓷样品颜色编号。')
+  assert.equal(c.draft.d21, sequence)
+})
+
+test('handoff whole draft: link scope and order to one source before the only edit', async t => {
+  for (const [owner, scope, wrong] of [
+    [sequence, scopeSummary, reverse],
+    [sequence, '本轮仅核对陶瓷样品编号。', reverse],
+    ['请先清点绘画展板数量，再汇总绘画展板清单。', '本次只清点绘画展板数量。', '先汇总绘画展板清单，再清点绘画展板数量。'],
+  ]) {
+    const body = wholeDraft.replace(scopeSummary, scope).replace(reverse, wrong).replaceAll('\n', '\r\n')
+    const llm = reviewer(selectEvery, selectEvery, okReview)
+    const r = await handoffCheck(t, body, { users: [owner], llm })
+    assert.equal(r.content, body.replace(scope, scope.replace(/[只仅]/u, '')).replace(wrong, owner))
+    assert.equal(r.edits.length, 1)
+    assert.equal(r.status, 'repaired')
+    const [a, b, c] = llm.calls.map(call => JSON.parse(call.messages[0].content[0].text))
+    assert.deepEqual(a.draft, b.draft)
+    assert.deepEqual(Object.keys(a.pairs), ['p1', 'p2'])
+    assert.deepEqual(Object.keys(b.pairs), ['v1', 'v2'])
+    assert.deepEqual(Object.values(a.pairs), Object.values(b.pairs))
+    const scopeId = Object.keys(a.draft).find(id => a.draft[id] === scope)
+    assert.deepEqual(Object.values(a.pairs).find(x => x.line === scopeId),
+      { source: 'u1', row: 1, line: scopeId, operation: 'dropExclusive' })
+    assert.equal(c.draft[scopeId], scope.replace(/[只仅]/u, ''))
+    assert.equal(Object.values(c.draft).join('\r\n'), r.content)
+    assert.equal(c.pairs, undefined)
+  }
+})
+
+test('handoff whole draft: group three sections, distinguish 当前任务 from a former owner', async t => {
+  const third = '当前任务仅整理陶瓷样品清单。'
+  const body = wholeDraft.replace('核对剩余样品并检查重复。', third)
+  const r = await handoffCheck(t, body, { users: [sequence], llm: reviewer(selectEvery, selectEvery, okReview) })
+  assert.equal(r.content, body.replace(scopeSummary, scopeSummary.replace('只', '')).replace(reverse, sequence)
+    .replace(third, third.replace('仅', '')))
+  assert.equal(r.status, 'repaired')
+  assert.equal(r.edits.length, 1)
+  for (const protectedRow of ['前任负责人要求保留原方案。', '整理清单须经负责人批准。']) {
+    const draft = body.replace('已整理红色和蓝色样品编号。', protectedRow)
+    const result = await handoffCheck(t, draft, { users: [sequence], llm: reviewer(selectEvery, selectEvery, okReview) })
+    assert.equal(result.content, draft)
+    assert.equal(result.edits.length, 0)
+  }
+})
+
+test('handoff whole draft: fix only a contradictory summary if the ordered instruction is already exact', async t => {
+  const draft = wholeDraft.replace(reverse, sequence)
+  const llm = reviewer(selectEvery, selectEvery, okReview)
+  const r = await handoffCheck(t, draft, { users: [sequence], llm })
+  assert.equal(r.content, draft.replace(scopeSummary, scopeSummary.replace('只', '')))
+  assert.equal(r.status, 'repaired')
+  assert.equal(r.edits.length, 1)
+  const limited = '本次只核对陶瓷样品编号。'
+  const original = draft.replace(scopeSummary, limited).replace(sequence, limited)
+  const retained = await handoffCheck(t, original, { users: [limited], llm: reviewer(okReview) })
+  assert.equal(retained.status, 'verified')
+  assert.equal(retained.edits.length, 0)
+  assert.equal(retained.content, original)
+})
+
+test('handoff whole draft: two false positive votes cannot discard authority, context or extra actions', async t => {
+  const unresolved = await handoffCheck(t, wholeDraft, { users: [sequence + '\n整理清单待确认。'], llm: reviewer(okReview) })
+  assert.equal(unresolved.status, 'pending')
+  assert.equal(unresolved.edits.length, 0)
+  const tighter = '本次只核对陶瓷样品编号。'
+  const draft = wholeDraft.replace(scopeSummary, tighter)
+  for (const [body, owner = sequence, pin] of [
+    [draft.replace('无。', '禁止整理清单。')],
+    [draft.replace('记录 2', '本轮只做第一步，第二步等通知。')],
+    [draft.replace('记录 2', '仅检查编号，清单另行安排。')],
+    [draft.replace('无。', '整理清单需经组长允许。')],
+    [draft.replace('## 9. 约束', '## 9. 约束，整理之前须获批')],
+    [draft.replace('禁止发布 DEMO', '禁止整理清单。'), sequence, '禁止整理清单。'],
+    [draft.replace(reverse, reverse.slice(0, -1) + '后拍照。')],
+    [draft.replace(reverse, '王五' + reverse)],
+    [draft.replace(tighter, '「\n\n' + tighter + '\n\n」')],
+    [wholeDraft.replace('颜色编号。', '颜色编号！')],
+    [wholeDraft.replace('只核对', '**只**核对')],
+    [wholeDraft.replace('只核对', ' **只** 核对')],
+    [draft.replace('核对剩余样品并检查重复。', '请等我点头再整理清单。'), sequence + '\n请等我点头再整理清单。'],
+    [wholeDraft.replace(scopeSummary, '本次只核对编号。')],
+    [wholeDraft.replace(scopeSummary, '仅核对陶瓷样品颜色编号。')],
+    [wholeDraft.replace(scopeSummary, '当前只核对陶瓷样品颜色编号。')],
+    [wholeDraft.replace(scopeSummary, '本次任务只核对陶瓷样品颜色编号。')],
+    [wholeDraft.replace(scopeSummary, '这一阶段的工作仅核对陶瓷样品颜色编号。')],
+    [draft.replace('无。', '暂时不要整理清单。')],
+    ...['等我确认再整理清单。', '暂缓整理清单。', '清单待审核。', '本轮先暂停第二步。'].map(line =>
+      [draft.replace('无。', line), sequence + '\n' + line]),
+    [draft.replace('无。', '本轮无权整理清单。'), sequence + '\n本轮无权整理清单。'],
+    [draft.replace('无。', '清单需经主管核准。'), sequence + '\n清单需经主管核准。'],
+  ]) {
+    const llm = reviewer(selectEvery, selectEvery, okReview)
+    const r = await handoffCheck(t, body, { users: [owner], pin, llm })
+    assert.equal(r.edits.length, 0, body)
+    assert.equal(r.content, body)
+    assert.equal(r.status, 'pending')
+    // An unverified pin can also stop the host before any review call.
+    if (!pin) assert.equal(llm.calls.length, 1)
+    for (const call of llm.calls) assert.equal(JSON.parse(call.messages[0].content[0].text).pairs, undefined)
+  }
+})
+
+test('handoff whole draft: keep the host write confirmation and pinned list intact', async t => {
+  const receipt = '写入依据：用户确认写交接单。'
+  const body = wholeDraft.replace('禁止发布 DEMO\n\n', '').replace('无。', '- 禁止发布 DEMO')
+    .replace(scopeSummary, scopeSummary + '\n\n' + receipt)
+  const r = await handoffCheck(t, body, { users: [sequence], llm: reviewer(selectEvery, selectEvery, okReview) })
+  assert.equal(r.content, body.replace(scopeSummary, scopeSummary.replace('只', '')).replace(reverse, sequence))
+  assert.equal(r.status, 'repaired')
+  assert.equal(r.edits.length, 1)
+  for (const condition of ['写入依据：用户确认写交接单。待确认后整理。', '写入依据：用户确认整理清单。']) {
+    const other = await handoffCheck(t, body.replace(receipt, condition),
+      { users: [sequence], llm: reviewer(selectEvery, selectEvery, okReview) })
+    assert.equal(other.edits.length, 0)
+    assert.equal(other.status, 'pending')
+  }
+})
+
+test('handoff whole draft: incomplete or conflicting reviews cannot produce a partial edit', async t => {
+  for (const answers of [
+    [pairReview('p1'), pairReview('v1')], [pairReview('p2'), pairReview('v2')],
+    [selectEvery, pairReview('v1')], [selectEvery, pairReview('v2', 'v3')],
+    [okReview], [selectEvery, null],
+  ]) {
+    const r = await handoffCheck(t, wholeDraft, { users: [sequence], llm: reviewer(...answers, okReview) })
+    assert.equal(r.status, 'pending')
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.content, wholeDraft)
+  }
+})
+
+test('handoff whole draft: independent limits never become editable by a model vote', async t => {
+  for (const text of [
+    '本次只核对陶瓷样品编号，待批准再整理清单。', '本次仅限本地核对陶瓷样品编号。',
+    '本次抽检只核对陶瓷样品编号。', '本次只核对已解密的陶瓷样品编号。',
+    '本次只核对陶瓷样品编号并发送清单。', '本次只核对陶瓷样品编号 A12。',
+    '本次只允许核对陶瓷样品编号。', '旧要求：' + scopeSummary, '本次只核对陶瓷样品编号。禁止整理清单。',
+  ]) {
+    const llm = reviewer(selectEvery, selectEvery, okReview)
+    const r = await handoffCheck(t, wholeDraft.replace(scopeSummary, text), { users: [sequence], llm })
+    assert.ok(r.content.includes(text), text)
+    const input = JSON.parse(llm.calls[0].messages[0].content[0].text)
+    assert.ok(!Object.values(input.pairs ?? {}).some(p => p.operation === 'dropExclusive'), text)
+  }
+})
+
 test('handoff readback: a changed verdict is distinct from a failed edit on the same corrected order', async t => {
-  const order = '请先核对陶瓷样品编号，再整理陶瓷样品清单。'
-  const inverse = '陶瓷样品清单整理妥当之后，再着手核对陶瓷样品编号。'
-  const draft = withAside(inverse).replace('记录 1\n', '本次只核对陶瓷样品颜色编号。\n')
-    .replace('记录 3', '已整理红色和蓝色样品编号。')
-    .replace('记录 8', '核对剩余样品并检查重复。')
+  const draft = wholeDraft
   let snapshot
   for (const [verdict, status, message] of [
     [okReview, 'repaired', /模型复核/],
     [{ ...okReview, fidelity: 'changed' }, 'pending', /已编辑.*读回.*原意.*未定位/],
-    [input => ({ ...okReview, fidelity: ['changed', 'u1', Object.keys(input.draft).find(id => input.draft[id].startsWith('本次只'))] }),
+    [input => ({ ...okReview, fidelity: ['changed', 'u1', Object.keys(input.draft).find(id => input.draft[id].startsWith('本次核对'))] }),
       'pending', /原意.*用户消息 1.*文稿第 \d+ 行/],
     [input => ({ ...okReview, fidelity: ['unsupported', 'u1', input.verbatim[0]] }), 'pending', /授权或完成.*文稿第 \d+ 行/],
     [{ ...okReview, fidelity: ['changed', 'u1', 'd99999'] }, 'pending', /格式或引用/],
@@ -402,13 +611,13 @@ test('handoff readback: a changed verdict is distinct from a failed edit on the 
     [{ ...okReview, missing: ['u1'] }, 'pending', /遗漏/],
     [null, 'pending', /模型审核调用失败/],
   ]) {
-    const llm = reviewer(pairReview('p1'), pairReview('v1'), verdict)
-    const r = await handoffCheck(t, draft, { users: [order], llm })
-    assert.equal(r.content, draft.replace(inverse, order))
+    const llm = reviewer(selectEvery, selectEvery, verdict)
+    const r = await handoffCheck(t, draft, { users: [sequence], llm })
+    assert.equal(r.content, draft.replace(reverse, sequence).replace(scopeSummary, scopeSummary.replace('只', '')))
     assert.equal(r.edits.length, 1)
     assert.equal(llm.calls.length, 3)
     const input = JSON.parse(llm.calls[2].messages[0].content[0].text)
-    assert.equal(input.draft[input.verbatim[0]], order)
+    assert.equal(input.draft[input.verbatim[0]], sequence)
     assert.deepEqual(input.recheck, { [input.verbatim[0]]: { source: 'u1', row: 1 } })
     assert.equal(input.repair, undefined)
     assert.equal(input.pairs, undefined)
