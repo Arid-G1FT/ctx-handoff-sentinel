@@ -237,16 +237,22 @@ function scopeLines(source, lines, prose) {
 
 // Fail closed on a possible unmatched summary too (punctuation, quoted
 // text, or a special condition). Do not fall back to editing the order alone.
-function scopeConflict(source, lines, scopes, safeBan) {
-  const barred = /[「」『』“”"'‘’]|无权|权限|审批|获批|批准|核准|允许|准许|可见|同意|许可|授权|签字|放行|[禁勿]|须经|必须|需获|须获|须得|不得|不可|不许|不准|不能|无需|暂不|前提|除非|例外|需经|仅限|仅可|只可|只能|仅能|只限|仅当|才可|方可|条件/u
-  if (source.some(s => barred.test(s) || protectedText.test(s))) return true
+function scopeConflict(source, lines, scopes, prose, safeBan) {
+  const barred = /[「」『』“”"'‘’]|无权|权限|审批|获批|批准|核准|允许|准许|可见|同意|许可|授权|签字|放行|[禁勿]|须经|必须|需获|须获|须得|不得|不可|不许|不准|不能|不要|无需|暂不|前提|除非|例外|需经|仅限|仅可|只可|只能|仅能|只限|仅当|才可|方可|条件|等待|暂缓|暂停|确认|待审/u
+  if (source.some(s => barred.test(s) || protectedText.test(s) || protectedContext.test(s) ||
+      (!ordered.test(s) && !s.startsWith('请')))) return true
   return lines.some((line, i) => {
     if (scopes.has(i)) return false
-    const text = line.normalize('NFKC').replace(/[\x60*_~\p{Cf}]/gu, '')
-      .replace(/^## 1[.、] *任务来源与授权边界/u, '')
-    // Other simple pinned prohibitions are independently checked before
-    // and after the edit. Their closed action vocabulary excludes step.
-    return !safeBan(text) && (barred.test(text) || /(?:本次|本轮|当前任务)(只|仅)/u.test(text))
+    const text = line.replace(/^## 1[.、] *任务来源与授权边界/u, '')
+    // Other simple prohibitions are independently checked before and
+    // after editing. Their closed action vocabulary excludes step.
+    if (safeBan(text)) return false
+    if (barred.test(text) || /(?:本次|本轮|当前任务)(只|仅)/u.test(text)) return true
+    if (prose.get(i) !== 9) return false
+    // Only passive record-keeping notes may coexist with a scope change.
+    // A second directive, condition or uncertain attribution needs review.
+    return protectedText.test(text) || protectedContext.test(text.replace(/^保留/u, '')) ||
+      !/^(?:无|暂无|按(?:本轮|本次|用户)原话记录|保留\p{Script=Han}{1,24}(?:原貌|原格式|原文))。?$/u.test(text)
   })
 }
 
@@ -268,10 +274,13 @@ export function alignments(users, draft, prose, { compact, clearSource, safeBan 
   const attribution = live.replace(/^当前任务(?=[只仅])/gmu, '本轮')
   if (scoped.test(live) || qualified.test(context) || otherSource.test(attribution)) return
   const scopes = scopeLines(source, lines, prose)
-  const disputed = scopes.size || source.some(s => ordered.test(s)) && lines.some(line =>
-    /(?:本次|本轮|当前任务)(?:只|仅)/u.test(line) &&
-    source.some(s => [...anchors(s)].some(fragment => line.includes(fragment))))
-  if (disputed && scopeConflict(source, lines, scopes, safeBan)) return { blocked: true }
+  const normalized = context.split('\n')
+  const disputed = scopes.size || source.some(s => {
+    const actions = ordered.exec(s)?.slice(1)
+    return actions && normalized.some(line => /(?:本次|本轮|当前任务)(只|仅)/u.test(line) &&
+      actions.some(action => line.includes(action.slice(0, 2))))
+  })
+  if (disputed && scopeConflict(source, normalized, scopes, prose, safeBan)) return { blocked: true }
   // Locate the sequence separately. A summary cannot compete with the
   // full instruction for the same location.
   const keys = lines.map((line, i) => scopes.has(i) ? '' : compact(line))

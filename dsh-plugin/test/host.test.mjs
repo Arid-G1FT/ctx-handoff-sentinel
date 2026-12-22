@@ -386,7 +386,7 @@ test('handoff alignment: deterministic equivalents must not be offered again', a
 const sequence = '请先核对陶瓷样品编号，再整理陶瓷样品清单。'
 const reverse = '陶瓷样品清单整理妥当之后，再着手核对陶瓷样品编号。'
 const scopeSummary = '本次只核对陶瓷样品颜色编号。'
-const wholeDraft = withAside(reverse).replace('记录 1\n', scopeSummary + '\n')
+const wholeDraft = withAside(reverse).replace('记录 9', '无。').replace('记录 1\n', scopeSummary + '\n')
   .replace('记录 3', '已整理红色和蓝色样品编号。').replace('记录 8', '核对剩余样品并检查重复。')
 const selectEvery = input => pairReview(...Object.keys(input.pairs ?? {}))
 
@@ -512,16 +512,21 @@ test('handoff whole draft: two false positive votes cannot discard authority, co
   const tighter = '本次只核对陶瓷样品编号。'
   const draft = wholeDraft.replace(scopeSummary, tighter)
   for (const [body, owner = sequence, pin] of [
-    [draft.replace('记录 9', '禁止整理清单。')],
-    [draft.replace('记录 9', '整理清单需经组长允许。')],
+    [draft.replace('无。', '禁止整理清单。')],
+    [draft.replace('无。', '整理清单需经组长允许。')],
     [draft.replace('## 9. 约束', '## 9. 约束，整理之前须获批')],
     [draft.replace('禁止发布 DEMO', '禁止整理清单。'), sequence, '禁止整理清单。'],
     [draft.replace(reverse, reverse.slice(0, -1) + '后拍照。')],
     [draft.replace(reverse, '王五' + reverse)],
     [draft.replace(tighter, '「\n\n' + tighter + '\n\n」')],
     [wholeDraft.replace('颜色编号。', '颜色编号！')],
-    [draft.replace('记录 9', '本轮无权整理清单。'), sequence + '\n本轮无权整理清单。'],
-    [draft.replace('记录 9', '清单需经主管核准。'), sequence + '\n清单需经主管核准。'],
+    [wholeDraft.replace('只核对', '**只**核对')],
+    [wholeDraft.replace(scopeSummary, '本次只核对编号。')],
+    [draft.replace('无。', '暂时不要整理清单。')],
+    ...['等我确认再整理清单。', '暂缓整理清单。', '清单待审核。', '本轮先暂停第二步。'].map(line =>
+      [draft.replace('无。', line), sequence + '\n' + line]),
+    [draft.replace('无。', '本轮无权整理清单。'), sequence + '\n本轮无权整理清单。'],
+    [draft.replace('无。', '清单需经主管核准。'), sequence + '\n清单需经主管核准。'],
   ]) {
     const llm = reviewer(selectEvery, selectEvery, okReview)
     const r = await handoffCheck(t, body, { users: [owner], pin, llm })
