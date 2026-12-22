@@ -508,6 +508,133 @@ test('handoff whole draft: fix only a contradictory summary if the ordered instr
   assert.equal(retained.content, original)
 })
 
+const backwards = '先整理陶瓷样品清单，再核对陶瓷样品编号。'
+const scopeCase = (summary, next = '检查文稿。') => withAside(backwards).replace('按颜色排序。', '记录本轮具体要求。')
+  .replace('记录 1\n', summary + '\n').replace('记录 8', next).replace('记录 9', '按本轮原话记录。')
+
+test('handoff resolution: distinguish task wording and emphasis from a separate restriction', async t => {
+  for (const [line, fixed] of [
+    ['本次 **只** 核对陶瓷样品编号。', '本次核对陶瓷样品编号。'],
+    ['本轮**仅**核对陶瓷样品编号。', '本轮核对陶瓷样品编号。'],
+    ['本次任务只核对陶瓷样品编号。', '本次任务核对陶瓷样品编号。'],
+    ['本次只核对编号。', '本次核对编号。'],
+  ]) {
+    const draft = scopeCase(line)
+    const llm = reviewer(selectEvery, selectEvery, okReview)
+    const r = await handoffCheck(t, draft, { users: [sequence], llm })
+    assert.equal(r.status, 'repaired', line)
+    assert.equal(r.content, draft.replace(line, fixed).replace(backwards, sequence))
+    assert.equal(r.edits.length, 1)
+    assert.equal(llm.calls.length, 3)
+  }
+})
+
+test('handoff resolution: group an independent second request without losing its source', async t => {
+  const order = '请先检查装箱标签页码，再汇总装箱标签清单。'
+  const reversed = '先汇总装箱标签清单，再检查装箱标签页码。'
+  const color = '请将展架颜色设为蓝色。'
+  const draft = scopeCase('本次只检查装箱标签页码。', color.replace('蓝', '红')).replace(backwards, reversed)
+  const users = [order + '\n' + color]
+  const llm = reviewer(selectEvery, selectEvery, okReview)
+  const r = await handoffCheck(t, draft, { users, llm })
+  assert.equal(r.status, 'repaired')
+  assert.equal(r.content, draft.replace('只检查', '检查').replace(reversed, order).replace('红色', '蓝色'))
+  assert.equal(r.edits.length, 1)
+  const first = JSON.parse(llm.calls[0].messages[0].content[0].text)
+  assert.deepEqual(Object.values(first.pairs).map(p => p.row), [1, 2, 1])
+  for (const answers of [[pairReview('p1', 'p3')], [selectEvery, pairReview('v1', 'v3')]]) {
+    const veto = await handoffCheck(t, draft, { users, llm: reviewer(...answers) })
+    assert.equal(veto.status, 'pending')
+    assert.equal(veto.edits.length, 0)
+  }
+  for (const other of ['请将展架颜色设为红色并拍照。', '请将展架颜色设为红色，等待确认。', '请将标签颜色设为红色。']) {
+    const blocked = await handoffCheck(t, draft.replace('请将展架颜色设为红色。', other), {
+      users, llm: reviewer(selectEvery, selectEvery, okReview),
+    })
+    assert.equal(blocked.status, 'pending')
+    assert.equal(blocked.edits.length, 0)
+  }
+})
+
+test('handoff resolution: restore the entire conditional request, never the order in isolation', async t => {
+  for (const limit of ['请等我点头再整理清单。', '整理清单待确认。']) {
+    const original = sequence + '\n' + limit
+    const draft = scopeCase('本次只核对陶瓷样品编号。', limit)
+    const llm = reviewer(selectEvery, selectEvery, okReview)
+    const r = await handoffCheck(t, draft, { users: [original], llm })
+    assert.equal(r.content, draft.replace(backwards, original).replace('本次只核对陶瓷样品编号。', original))
+    const splitVote = await handoffCheck(t, draft, {
+      users: [original], llm: reviewer(pairReview('p1'), pairReview('v1'), okReview),
+    })
+    assert.equal(splitVote.edits.length, 0)
+    assert.equal(splitVote.status, 'pending')
+    assert.equal(r.status, 'repaired')
+    assert.equal(r.edits.length, 1)
+    assert.equal(llm.calls.length, 3)
+    const refs = JSON.parse(llm.calls[0].messages[0].content[0].text).pairs
+    assert.equal(refs.p1.operation, 'restoreConditional')
+    for (const changed of [draft.replace(limit, '检查文稿。'), draft.replace(limit, '已经确认。'),
+      draft.replace(backwards, '王五' + backwards), draft.replace('记录 2', '不得整理清单。')]) {
+      const bad = await handoffCheck(t, changed, { users: [original], llm: reviewer(selectEvery, selectEvery, okReview) })
+      assert.equal(bad.status, 'pending')
+      assert.equal(bad.edits.length, 0)
+    }
+  }
+})
+
+test('handoff resolution: a local step is not the entire task, fix only the proven reversal', async t => {
+  for (const scope of ['当前只核对陶瓷样品颜色编号。', '仅核对陶瓷样品颜色编号。', '这一阶段的工作仅核对陶瓷样品颜色编号。']) {
+    const body = scopeCase(scope)
+    const llm = reviewer(selectEvery, selectEvery, okReview)
+    const r = await handoffCheck(t, body, { users: [sequence], llm })
+    assert.equal(r.content, body.replace(backwards, sequence))
+    assert.equal(r.edits.length, 1)
+    assert.equal(r.status, 'pending')
+    assert.match(r.delivered.content[0].text, /顺序.*范围/)
+    assert.equal(llm.calls.length, 3)
+    const veto = await handoffCheck(t, body, { users: [sequence], llm: reviewer(selectEvery, okReview) })
+    assert.equal(veto.edits.length, 0)
+    const changed = await handoffCheck(t, body, {
+      users: [sequence], llm: reviewer(selectEvery, selectEvery, { ...okReview, fidelity: ['changed', 'u1', 'd7'] }),
+    })
+    assert.equal(changed.status, 'pending')
+    assert.match(changed.delivered.content[0].text, /顺序.*范围.*文稿第 7 行/)
+    const failed = await handoffCheck(t, body, { users: [sequence], llm: reviewer(selectEvery, selectEvery, null) })
+    assert.equal(failed.status, 'pending')
+    assert.match(failed.delivered.content[0].text, /模型审核调用失败/)
+  }
+})
+
+test('handoff resolution: an unsupported object attribute cannot be confirmed by recognizing the prefix', async t => {
+  for (const line of ['本次 **只** 核对陶瓷样品颜色编号。', '本次任务只核对陶瓷样品颜色编号。', '本轮仅核对陶瓷样品批次编号。']) {
+    const draft = scopeCase(line)
+    const r = await handoffCheck(t, draft, { users: [sequence], llm: reviewer(selectEvery, selectEvery, okReview) })
+    assert.equal(r.status, 'pending')
+    assert.equal(r.edits.length, 1)
+    assert.equal(r.content, draft.replace(backwards, sequence))
+    assert.match(r.delivered.content[0].text, /顺序.*对象/)
+  }
+})
+
+test('handoff resolution: keep uncertain conditions, competing objects and unsupported formatting intact', async t => {
+  const draft = scopeCase('本次只核对陶瓷样品编号。')
+  for (const body of [
+    scopeCase('本次只核对编号。', '另一份展架编号需要处理。'),
+    scopeCase('本次 **只核对** 陶瓷样品编号。'), scopeCase('本次 **只* 核对陶瓷样品编号。'),
+    scopeCase('本次任务只核对陶瓷样品编号。', '等组长点头再整理清单。'),
+    scopeCase('这一阶段的工作仅核对陶瓷样品编号。', '整理清单须经负责人批准。'),
+    scopeCase('本轮仅核对陶瓷样品编号，得到批准后再整理清单。'),
+    scopeCase('本次只核对陶瓷样品编号。', '整理清单须经负责人批准。'),
+    draft.replace(backwards, '王五' + backwards),
+    draft.replace(backwards, reverse.slice(0, -1) + '后拍照。'),
+  ]) {
+    const r = await handoffCheck(t, body, { users: [sequence], llm: reviewer(selectEvery, selectEvery, okReview) })
+    assert.equal(r.status, 'pending', body)
+    assert.equal(r.edits.length, 0)
+    assert.equal(r.content, body)
+  }
+})
+
 test('handoff whole draft: two false positive votes cannot discard authority, context or extra actions', async t => {
   const unresolved = await handoffCheck(t, wholeDraft, { users: [sequence + '\n整理清单待确认。'], llm: reviewer(okReview) })
   assert.equal(unresolved.status, 'pending')
@@ -525,13 +652,10 @@ test('handoff whole draft: two false positive votes cannot discard authority, co
     [draft.replace(reverse, '王五' + reverse)],
     [draft.replace(tighter, '「\n\n' + tighter + '\n\n」')],
     [wholeDraft.replace('颜色编号。', '颜色编号！')],
-    [wholeDraft.replace('只核对', '**只**核对')],
-    [wholeDraft.replace('只核对', ' **只** 核对')],
     [draft.replace('核对剩余样品并检查重复。', '请等我点头再整理清单。'), sequence + '\n请等我点头再整理清单。'],
     [wholeDraft.replace(scopeSummary, '本次只核对编号。')],
     [wholeDraft.replace(scopeSummary, '仅核对陶瓷样品颜色编号。')],
     [wholeDraft.replace(scopeSummary, '当前只核对陶瓷样品颜色编号。')],
-    [wholeDraft.replace(scopeSummary, '本次任务只核对陶瓷样品颜色编号。')],
     [wholeDraft.replace(scopeSummary, '这一阶段的工作仅核对陶瓷样品颜色编号。')],
     [draft.replace('无。', '暂时不要整理清单。')],
     ...['等我确认再整理清单。', '暂缓整理清单。', '清单待审核。', '本轮先暂停第二步。'].map(line =>

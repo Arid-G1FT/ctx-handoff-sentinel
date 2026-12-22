@@ -323,6 +323,7 @@ async function checkWrite(ctx, job, exec, result, edits) {
   const initial = pins.map(pin => pin.restore ? pin : {
     ...pin, direct: job.users?.find(t => directBan(t, safeBan) === pin.text),
   })
+  let unresolved = false
   let plan = inspectHandoff(value.after, initial, job.marker, prose)
   if (job.users && (plan.status !== 'pending' || plan.detail === 'missing')) {
     const draft = value.after.slice(0, value.after.indexOf(job.marker))
@@ -331,7 +332,8 @@ async function checkWrite(ctx, job, exec, result, edits) {
     const batch = plan.status === 'verified' && !candidate && alignments(job.users, draft, prose, rules)
     const result = await reviewDraft(ctx, job, draft, signal, { repair: candidate?.ref, pairs: batch?.pairs })
     if (job.cancelled || !job.current() || !await readBack(fs, original, path, raw, signal)) return 'pending'
-    if (batch && (batch.blocked || batch.required.some(id => !result.selected?.includes(id)))) {
+    if (batch && (batch.blocked || (batch.unresolved && result.unrelated?.length) ||
+        batch.required.some(id => !result.selected?.includes(id)))) {
       job.detail = result.detail ?? 'ambiguous'
       return 'pending'
     }
@@ -345,6 +347,7 @@ async function checkWrite(ctx, job, exec, result, edits) {
         job.detail = check.detail ?? 'ambiguous'
         return 'pending'
       }
+      unresolved = batch.unresolved === true
       const lines = value.after.split('\n')
       for (const id of result.selected) {
         const { index, value } = batch.edits.get(id)
@@ -355,6 +358,7 @@ async function checkWrite(ctx, job, exec, result, edits) {
         plan = { ...plan, status: 'repair', detail: result.unrelated.length ? 'pairedAside' : 'verbatim', clean: plan.clean ?? lines.join('\n') }
       }
     } else if (candidate && result.restore) {
+      unresolved = batch.unresolved === true
       const lines = value.after.split('\n')
       lines[candidate.index] = candidate.value
       plan = { status: 'repair', detail: 'verbatim', clean: lines.join('\n'), all: initial }
@@ -413,11 +417,15 @@ async function checkWrite(ctx, job, exec, result, edits) {
         !job.current()) return 'pending'
     const reason = result.detail || (result.missing.length ? 'missing' : result.unrelated.length ? 'unrelated' : null)
     if (reason) {
-      job.detail = 'recheck'
+      job.detail = unresolved ? 'orderOnly' : 'recheck'
       job.review = { reason }
       if (result.line) Object.assign(job.review, { source: result.source, line: result.line })
       return 'pending'
     }
+  }
+  if (unresolved) {
+    job.detail = 'orderOnly'
+    return 'pending'
   }
   job.detail = plan.detail
   return 'repaired'

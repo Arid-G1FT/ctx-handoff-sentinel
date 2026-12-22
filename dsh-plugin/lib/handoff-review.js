@@ -109,9 +109,29 @@ function readbackLinks({ users, draft }) {
 // A grouped finding is all-or-nothing, including any other defect in
 // the same instruction. The model selects IDs, never supplies new text.
 const grouped = [
-  '先通读整稿，按同一条原话把不同章节的偏差一起核对。operation 为 dropExclusive 的行是范围概述，特殊规则优先：候选操作只去掉任务概述中排除其他步骤的“只”或“仅”，其余逐字保留。对同一原话的其他候选仍用完整原话还原。',
+  '先通读整稿，按同一条原话把不同章节的偏差一起核对。operation 为 dropExclusive 的行是范围概述，特殊规则优先：候选操作只去掉任务概述中排除其他步骤的“只”或“仅”，若限定词单独加粗，同时去除该词的加粗标记和两侧空格，其余逐字保留。对同一原话的其他候选仍用完整原话还原。',
   '若用户明确要求多个步骤，概述无依据地把整项任务缩为其中一步，且另一处同时颠倒顺序，两处都是错误，应一次选全同源编号，不要先选一处。描述性细节原样保留。若操作会取消独立限制、改变授权、遗漏其他信息，或原话本就限定范围、只是局部步骤、存在歧义，返回 unclear。禁止扩大执行权限。',
 ].join('\n')
+
+// The first two calls review proposed changes, not an already revised
+// document. A separate full review can still veto the saved result.
+function pairInstructions(pairs) {
+  const refs = Object.values(pairs)
+  const check = pairs.v1
+  const task = check ? '独立反查每项拟议编辑是否会丢失条件、对象、归属或独立信息。' : '逐项判断拟议编辑是否有用户原话依据、能否准确修正这处偏差。'
+  const operation = refs[0].operation
+  if (operation === 'restoreConditional' || operation === 'orderOnly') {
+    const change = operation === 'restoreConditional'
+      ? 'restoreConditional 把两处各自替换成同一条用户消息的完整两行原话，重复保留确认条件。核对范围概述是否把有条件的第二步排除在整项任务之外，另一处是否正好颠倒顺序。须两处均成立，整组才可选。任何独立的限制不能删除。'
+      : 'orderOnly 只将独立写反的顺序句替换为对应的用户原话。概述中的范围、阶段和对象细节一律不改，继续标记待核验。该概述的疑点不影响对顺序句的单独判断。若其确实影响顺序、存在其他条件或无法无损还原，不选。'
+    return task + change + '\n本次 fidelity 记录编辑选择，不是整稿结论。pairs 的每个编号对应 users[source] 和 draft[line]。同意修正则返回所有相关编号，如 ' +
+      JSON.stringify({ fidelity: Object.keys(pairs), missing: [], unrelated: [] }) +
+      '。若不安全或无错误则按通常规则报告。仅返回编号，禁止生成替换正文。'
+  }
+  const standard = check ? preservation : alignment
+  if (!refs.some(ref => ref.operation === 'dropExclusive')) return standard
+  return standard + '\n' + grouped
+}
 
 async function ask(llm, options, current) {
   let text
@@ -178,8 +198,7 @@ export async function reviewDraft(ctx, job, draft, signal, { repair, pairs, rech
   if (repair) input.repair = repair
   if (pairs) input.pairs = pairs
   if (recheck) input.recheck = readbackLinks(input)
-  let extra = recheck ? readback : repair ? proposal : pairs?.v1 ? preservation : pairs ? alignment : ''
-  if (pairs && Object.values(pairs).some(ref => ref.operation === 'dropExclusive')) extra += '\n' + grouped
+  const extra = recheck ? readback : repair ? proposal : pairs ? pairInstructions(pairs) : ''
   const text = JSON.stringify(input)
   if (Buffer.byteLength(text) > 96 * 1024) return { detail: 'privacy' }
   const controller = new AbortController()

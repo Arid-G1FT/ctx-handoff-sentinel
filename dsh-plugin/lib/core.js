@@ -346,7 +346,7 @@ export function applyGuardEvent(state, event) {
           ['pending', 'verified', 'repaired'].includes(check.status)) {
         const detail = Object.hasOwn(handoffDetails, check.detail) ? check.detail : null
         const handoff = { ...state.handoff, status: check.status, detail }
-        if (detail === 'recheck' && check.status === 'pending') handoff.review = reviewIssue(check.review)
+        if (['recheck', 'orderOnly'].includes(detail) && check.status === 'pending') handoff.review = reviewIssue(check.review)
         return touch(state, { handoff }, time)
       }
       if (row?.role !== 'user' || source?.kind !== PROBE_SOURCE || source.form !== 'notice' ||
@@ -1253,6 +1253,7 @@ export function buildVerdictNotice(report, assessment) {
 }
 
 const handoffDetails = {
+  orderOnly: '已修正顺序并读回，保留原有限定，请核对对象和适用范围是当前步骤还是整项任务',
   verbatim: '按本轮原话修正文稿',
   pairedAside: '按本轮原话修正文稿并移除独立闲聊段落',
   reviewed: '已核对本轮原话与新稿', aside: '移除独立闲聊段落', restored: '补回本轮直接禁令',
@@ -1307,6 +1308,10 @@ export function handoffLabel({ status, detail, review }) {
     return '交接单已自动' + action + '，重新读回核验通过。缺少本轮原话，未审语义。' + scope
   }
   if (status === 'pending') {
+    if (detail === 'orderOnly') {
+      const issue = reviewIssue(review)
+      return '交接单待核验，' + handoffDetails.orderOnly + '。' + (issue ? reviewLabel(issue) + '。' : '') + scope
+    }
     const issue = detail === 'recheck' && reviewIssue(review)
     if (issue) return '交接单待核验，已编辑一次并逐字读回。' + reviewLabel(issue) + '。' + scope
     const reason = ['boundary', 'structure', 'extra', 'conflict', 'missing', 'scope', 'privacy', 'unavailable', 'route', 'timeout', 'limit', 'interrupted', 'provider', 'incomplete', 'format', 'ambiguous', 'changed', 'unsupported', 'recheck'].includes(detail)
