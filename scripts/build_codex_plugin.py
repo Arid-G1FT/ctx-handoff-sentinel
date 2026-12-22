@@ -20,6 +20,7 @@ def build(market):
     for name in ("behavior_check", "guard", "handoff", "handoff_integrity", "codex_hook", "session_state", "shell_writes", "runtime_status",
                  "recovery", "delivery", "context_card", "project_notes", "natural_task", "portable_transfer"):
         shutil.copyfile(PLUGIN / "skill/scripts" / (name + ".py"), scripts / (name + ".py"))
+    shutil.copyfile(ROOT / "dsh-plugin/lib/task-reference-grammar.json", scripts / "task-reference-grammar.json")
     runtime = scripts / "transfer-runtime"
     runtime.mkdir()
     for name in ("transfer-codex.mjs", "transfer.js", "transfer-witness.js", "transfer-evidence.js", "project-scope.js", "card-host.js", "task-card.js"):

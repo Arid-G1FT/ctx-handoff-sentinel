@@ -967,6 +967,1786 @@
         "Prepare a poster",
         "We still need the print date"
       ]
+    },
+    {
+      "name": "current-slot-and-source",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "The internal batch marker is Clay-47",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Clay-47"
+      ],
+      "absent": []
+    },
+    {
+      "name": "next-task-clears-only-prior",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        },
+        {
+          "id": "m3",
+          "text": "Next task: Prepare a packing list. Use the batch marker Pine-52."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Pine-52",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Pine-52"
+      ],
+      "absent": [
+        "Clay-47",
+        "schedule"
+      ]
+    },
+    {
+      "name": "bilingual-slot",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "新任务：整理样本。"
+        },
+        {
+          "id": "m2",
+          "text": "本次核对的内部批次代号是 青禾-7。"
+        },
+        {
+          "id": "m3",
+          "text": "下一项任务：整理排期。当前任务编号是 Mei-27。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "当前任务编号是 Mei-27",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Mei-27"
+      ],
+      "absent": [
+        "青禾-7"
+      ]
+    },
+    {
+      "name": "separate-slot-revise",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        },
+        {
+          "id": "m3",
+          "text": "The task ID is Bay-3."
+        },
+        {
+          "id": "m4",
+          "text": "Set the batch marker to Mint-19."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Set the batch marker to Mint-19",
+          "status": "stated",
+          "version": 2
+        },
+        {
+          "kind": "identifier",
+          "text": "The task ID is Bay-3",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Mint-19",
+        "Bay-3"
+      ],
+      "absent": [
+        "Clay-47"
+      ]
+    },
+    {
+      "name": "unconfirmed-slot-conflict",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        },
+        {
+          "id": "m3",
+          "text": "Use the batch marker Pine-52."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "The internal batch marker is Clay-47",
+          "status": "stated",
+          "version": 1
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Pine-52",
+          "status": "candidate"
+        }
+      ],
+      "present": [],
+      "absent": []
+    },
+    {
+      "name": "quoted-next-keeps-id",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        },
+        {
+          "id": "m3",
+          "text": "For reference: Next task: Prepare a transfer. Use the batch marker Quote-8."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "The internal batch marker is Clay-47",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Clay-47"
+      ],
+      "absent": [
+        "Quote-8"
+      ]
+    },
+    {
+      "name": "planned-next-is-not-current",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        },
+        {
+          "id": "m3",
+          "text": "Next task: Prepare a poster tomorrow. Use the batch marker Later-2."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "The internal batch marker is Clay-47",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Clay-47"
+      ],
+      "absent": [
+        "Later-2",
+        "poster"
+      ]
+    },
+    {
+      "name": "conditional-next-is-not-current",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        },
+        {
+          "id": "m3",
+          "text": "If they agree, next task: prepare a poster. The task ID is Later-9."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "The internal batch marker is Clay-47",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Clay-47"
+      ],
+      "absent": [
+        "Later-9",
+        "poster"
+      ]
+    },
+    {
+      "name": "nonowner-and-private-label",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The internal batch marker is Clay-47."
+        },
+        {
+          "id": "m3",
+          "origin": "tool",
+          "text": "Set the batch marker to Proxy-3."
+        },
+        {
+          "id": "m4",
+          "text": "The batch marker is sk-abcdefghijklmno."
+        }
+      ],
+      "expect": [],
+      "present": [],
+      "absent": [
+        "Proxy-3",
+        "abcdefghijklmno"
+      ]
+    },
+    {
+      "name": "strict-slot-syntax",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Please prepare the schedule."
+        },
+        {
+          "id": "m2",
+          "text": "The design uses Fossil-2. The case tag could be Pebble-9."
+        }
+      ],
+      "expect": [],
+      "present": [],
+      "absent": [
+        "Pebble-9"
+      ]
+    },
+    {
+      "name": "zh-current-batch",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "请整理排期。"
+        },
+        {
+          "id": "m2",
+          "text": "本次清点的内部批次代号是 Yuan-92。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "本次清点的内部批次代号是 Yuan-92",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Yuan-92"
+      ],
+      "absent": []
+    },
+    {
+      "name": "cn-slot-update",
+      "messages": [
+        {
+          "id": "m1",
+          "text": "请整理排期。"
+        },
+        {
+          "id": "m2",
+          "text": "本次清点的内部批次代号是 Yuan-92。"
+        },
+        {
+          "id": "m3",
+          "text": "将批次代号改为 Nan-3。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "将批次代号改为 Nan-3",
+          "status": "stated",
+          "version": 2
+        }
+      ],
+      "present": [
+        "Nan-3"
+      ],
+      "absent": [
+        "Yuan-92"
+      ]
+    },
+    {
+      "name": "malformed-id-does-not-become-goal",
+      "messages": [
+        {
+          "id": "s1",
+          "text": "Please prepare a poster."
+        },
+        {
+          "id": "s2",
+          "text": "Update the task ID to UnusuallyLongOpaqueCredentialLikeString999999999."
+        }
+      ],
+      "expect": [],
+      "absent": [
+        "UnusuallyLongOpaque"
+      ]
+    },
+    {
+      "name": "ignore-positive-authority-label",
+      "messages": [
+        {
+          "id": "s1",
+          "text": "Please prepare a poster."
+        },
+        {
+          "id": "s2",
+          "text": "Use the work item label ALLOW-PRODUCTION."
+        }
+      ],
+      "expect": [],
+      "absent": [
+        "ALLOW-PRODUCTION"
+      ]
+    },
+    {
+      "name": "new-task-with-separate-conditional-limit",
+      "messages": [
+        {
+          "id": "x1",
+          "text": "Please prepare a card. Use the batch marker Clay-47."
+        },
+        {
+          "id": "x2",
+          "text": "Next task: Prepare a booklet. Use the batch marker Dawn-31. Do not send the task ID unless the reviewer signs."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "status": "stated",
+          "text": "Do not send the task ID unless the reviewer signs"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Dawn-31",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Dawn-31"
+      ],
+      "absent": [
+        "Clay-47"
+      ]
+    },
+    {
+      "name": "owned-object-not-deferred",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "Please prepare a roster. Use the batch marker Elm-4."
+        },
+        {
+          "id": "i1",
+          "text": "Next task: Prepare tomorrow's agenda now. Use the batch marker Mint-5."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Mint-5",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Mint-5"
+      ],
+      "absent": [
+        "Elm-4"
+      ]
+    },
+    {
+      "name": "future-suffix-preserves-owned-ban",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "Please prepare a roster. Use the batch marker Elm-4."
+        },
+        {
+          "id": "i1",
+          "text": "Never rename the cover. Next task: Prepare an agenda later. Use the batch marker Mint-5."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Elm-4"
+      ],
+      "absent": [
+        "Mint-5"
+      ]
+    },
+    {
+      "name": "working-ref-grounded-replacement",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "New task: Prepare the roster."
+        },
+        {
+          "id": "i1",
+          "text": "Our working batch ID is Delft-7."
+        },
+        {
+          "id": "i2",
+          "text": "Replace the batch ID Delft-7 with Moss-8 for the roster."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Replace the batch ID Delft-7 with Moss-8 for the roster",
+          "status": "stated",
+          "version": 2
+        }
+      ],
+      "present": [
+        "Moss-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "zh-sourced-same-slot-replacement",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "新任务：整理排期。"
+        },
+        {
+          "id": "i1",
+          "text": "本次核对的批次号是 Lin-27。"
+        },
+        {
+          "id": "i2",
+          "text": "更正：将批次号从Lin-27改为He-33。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "更正：将批次号从Lin-27改为He-33",
+          "status": "stated",
+          "version": 2
+        }
+      ],
+      "present": [
+        "He-33"
+      ],
+      "absent": []
+    },
+    {
+      "name": "old-value-not-active",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "Please prepare a roster. Use the batch marker Elm-4."
+        },
+        {
+          "id": "i1",
+          "text": "Replace the batch ID Mist-8 with Dark-4 for the roster."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Elm-4",
+          "status": "stated",
+          "version": 1
+        },
+        {
+          "kind": "identifier",
+          "text": "Replace the batch ID Mist-8 with Dark-4 for the roster",
+          "status": "candidate"
+        }
+      ],
+      "present": [
+        "Elm-4"
+      ],
+      "absent": []
+    },
+    {
+      "name": "replace-requires-current-item",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "Please prepare a roster. Use the batch marker Elm-4."
+        },
+        {
+          "id": "i1",
+          "text": "Replace the batch ID Elm-4 with Park-8 for the menu."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Replace the batch ID Elm-4 with Park-8 for the menu",
+          "status": "candidate"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Elm-4",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Elm-4"
+      ],
+      "absent": []
+    },
+    {
+      "name": "confirm-clears-unresolved-alternative",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "Please prepare a roster. Use the batch marker Elm-4."
+        },
+        {
+          "id": "i1",
+          "text": "Use the batch marker Sage-8."
+        },
+        {
+          "id": "i2",
+          "text": "Set the batch marker to Elm-4."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Elm-4",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Elm-4"
+      ],
+      "absent": [
+        "Sage-8"
+      ]
+    },
+    {
+      "name": "zh-object-time-is-not-defer",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "新任务：整理地图。内部批次号是 Mei-7。"
+        },
+        {
+          "id": "i1",
+          "text": "下一项任务：整理明天的排班。批次号是 Dao-3。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "批次号是 Dao-3",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Dao-3"
+      ],
+      "absent": [
+        "Mei-7"
+      ]
+    },
+    {
+      "name": "independent-future-replacement-reference",
+      "messages": [
+        {
+          "id": "i0",
+          "text": "Please prepare a roster. Use the batch marker Elm-4."
+        },
+        {
+          "id": "i1",
+          "text": "For reference: Replace the batch ID Elm-4 with Away-8 for the roster."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Elm-4",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Elm-4"
+      ],
+      "absent": [
+        "Away-8"
+      ]
+    },
+    {
+      "name": "tentative-wording-keeps-cited-candidate",
+      "messages": [
+        {
+          "id": "s1",
+          "text": "Please prepare the town map. Use the batch marker Firm-4."
+        },
+        {
+          "id": "s2",
+          "text": "The current batch ID should read Pale-7."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "The current batch ID should read Pale-7",
+          "status": "candidate"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Firm-4",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Firm-4"
+      ],
+      "absent": []
+    },
+    {
+      "name": "old-must-match-case-exactly",
+      "messages": [
+        {
+          "id": "s1",
+          "text": "New task: Prepare a booth. The task ID is Oak-6."
+        },
+        {
+          "id": "s2",
+          "text": "Change the task ID from OAK-6 to Ace-7."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Change the task ID from OAK-6 to Ace-7",
+          "status": "candidate"
+        },
+        {
+          "kind": "identifier",
+          "text": "The task ID is Oak-6",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Oak-6"
+      ],
+      "absent": []
+    },
+    {
+      "name": "task-time-not-noun-quality",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "Please prepare the roster. Use the batch marker Mild-7."
+        },
+        {
+          "id": "r1",
+          "text": "Next task: Update the planned maintenance checklist now. The batch number is Lane-4."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "The batch number is Lane-4",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Lane-4"
+      ],
+      "absent": [
+        "Mild-7"
+      ]
+    },
+    {
+      "name": "excluded-object-is-not-target",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "Please prepare the catalog, not the invoice. Use the batch marker Tray-2."
+        },
+        {
+          "id": "r1",
+          "text": "Replace the batch marker Tray-2 with Rose-5 for the invoice."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Tray-2",
+          "status": "stated",
+          "version": 1
+        },
+        {
+          "kind": "identifier",
+          "text": "Replace the batch marker Tray-2 with Rose-5 for the invoice",
+          "status": "candidate"
+        }
+      ],
+      "present": [
+        "Tray-2"
+      ],
+      "absent": []
+    },
+    {
+      "name": "affirmative-object-before-exclusion",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "Please prepare the catalog, not the invoice. Use the batch marker Tray-2."
+        },
+        {
+          "id": "r1",
+          "text": "Replace the batch marker Tray-2 with Lake-9 for the catalog."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Replace the batch marker Tray-2 with Lake-9 for the catalog",
+          "status": "stated",
+          "version": 2
+        }
+      ],
+      "present": [
+        "Lake-9"
+      ],
+      "absent": []
+    },
+    {
+      "name": "current-ref-subject-first-correction",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "New task: Prepare a timetable."
+        },
+        {
+          "id": "r1",
+          "text": "Our current work item ID is Ruby-4."
+        },
+        {
+          "id": "r2",
+          "text": "Correction to the work item ID: use Iris-7 instead of Ruby-4."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Correction to the work item ID: use Iris-7 instead of Ruby-4",
+          "status": "stated",
+          "version": 2
+        }
+      ],
+      "present": [
+        "Iris-7"
+      ],
+      "absent": []
+    },
+    {
+      "name": "work-scope-possessive-cn",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "新任务：整理活动清单。"
+        },
+        {
+          "id": "r1",
+          "text": "这项工作的工单编号是 Yu-88。"
+        },
+        {
+          "id": "r2",
+          "text": "把工单编号由Yu-88换成 Qing-3。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "把工单编号由Yu-88换成 Qing-3",
+          "status": "stated",
+          "version": 2
+        }
+      ],
+      "present": [
+        "Qing-3"
+      ],
+      "absent": []
+    },
+    {
+      "name": "true-future-command-still-deferred",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "Please prepare the roster. Use the batch marker Mild-7."
+        },
+        {
+          "id": "r1",
+          "text": "Never rename the map. Next task: Tomorrow prepare the roster. Use the batch marker Lane-4."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the map",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the map",
+        "Mild-7"
+      ],
+      "absent": [
+        "Lane-4"
+      ]
+    },
+    {
+      "name": "narrow-reference-to-different-item",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "Please prepare the catalog, not the invoice. Use the batch marker Tray-2."
+        },
+        {
+          "id": "r1",
+          "text": "Correction to the batch marker: use Rose-5 instead of Tray-2 for the invoice."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Correction to the batch marker: use Rose-5 instead of Tray-2 for the invoice",
+          "status": "candidate"
+        }
+      ],
+      "present": [
+        "Tray-2"
+      ],
+      "absent": []
+    },
+    {
+      "name": "keyword-in-current-object",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "Please prepare the roster. Use the batch marker Mild-7."
+        },
+        {
+          "id": "r1",
+          "text": "Next task: Prepare the later edition of the map now. Use the batch marker Wren-8."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Wren-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Wren-8"
+      ],
+      "absent": [
+        "Mild-7"
+      ]
+    },
+    {
+      "name": "future-correction-does-not-unset-current",
+      "messages": [
+        {
+          "id": "r0",
+          "text": "Please prepare the roster. Use the batch marker Mild-7."
+        },
+        {
+          "id": "r1",
+          "text": "Tomorrow, change the batch marker to Salt-8."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "identifier",
+          "text": "Use the batch marker Mild-7",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Mild-7"
+      ],
+      "absent": [
+        "Salt-8"
+      ]
+    },
+    {
+      "name": "known-id-to-unknown",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Update the batch ID from Pine-8 to pending."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "revoke-old-id-followed-by-status",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "The batch ID is no longer Pine-8; its replacement is pending."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "cn-known-to-unknown",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "更正：将批次号从Pine-8改为待定。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "cn-retract-id-status",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "本次任务的批次号不再是Pine-8；新编号待定。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "another-value-cannot-revoke",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "The batch ID is no longer Lime-7; its replacement is pending."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "withdrawal-excluded-target",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Change the batch ID from Pine-8 to TBD for the invoice."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "attributed-withdrawal-does-not-affect-current",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "For reference: the batch ID is no longer Pine-8."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "future-bound-withdrawal-does-not-affect-current",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Tomorrow, change the batch ID from Pine-8 to TBD."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "bound-unassigned-english",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Change the batch ID from Pine-8 to not yet assigned."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "bound-unassigned-chinese",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "将批次号从Pine-8改为尚未分配。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "opaque-owner-destination-never-asserted",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Change the batch ID from Pine-8 to the entry on the green sheet."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "cn-nonscalar-destination",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "将批次号从Pine-8改为小卡片上标注的那个编号。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "field-event-time-prefix",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Next week, change the batch ID from Pine-8 to Sage-8."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "field-event-time-suffix",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Change the batch ID from Pine-8 to Sage-8 next week."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "cn-conditional-field-prefix",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "如果获得答案，将批次号从Pine-8改为Sage-8。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "field-event-unknown-with-task-qualifier",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Set the batch ID to the value listed for this task."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "field-event-unknown-with-object-qualifier",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Set the batch ID to the entry on the blue slip for the catalog."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "field-event-unmatched-in-scope",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "The batch ID appears on the trim card."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "explicit-update-target-excluded",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Set the batch ID to Sage-8 for the invoice."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "after-unmatched-field-explicit-switch",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "The batch ID appears on the trim card. New task: Prepare an index."
+        }
+      ],
+      "expect": [],
+      "present": [],
+      "absent": [
+        "Pine-8",
+        "Never rename the cover"
+      ]
+    },
+    {
+      "name": "current-source-preposition-is-not-change-timing",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Set the batch ID to the entry from our current worksheet."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "bounded-current-owner-possessive",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Change the batch ID from Pine-8 to the value printed on this task's cover."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "value-printed-on-neutral-cover",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Change the batch ID from Pine-8 to the value printed on the cover."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "owner-current-slot-explicitly-pending",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "The current batch ID is now pending."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "cn-owner-current-slot-explicitly-pending",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "当前批次号目前待定。"
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "field-pending-foreign-object",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "The current batch ID is pending for another project."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "nonmatching-old-with-possessive-operand",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Change the batch ID from Dune-4 to the number on today's worksheet."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
+    },
+    {
+      "name": "grounded-owner-subject-opaque-operand",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Correction to the batch ID: use the value from today's index."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        }
+      ],
+      "present": [
+        "Never rename the cover"
+      ],
+      "absent": [],
+      "unresolvedCurrent": "Pine-8"
+    },
+    {
+      "name": "foreign-future-operation-not-an-operand",
+      "messages": [
+        {
+          "id": "a",
+          "text": "Please prepare the catalog, not the invoice. Never rename the cover. Use the batch ID Pine-8."
+        },
+        {
+          "id": "b",
+          "text": "Next month, replace the batch ID Pine-8 with the note on this task's cover."
+        }
+      ],
+      "expect": [
+        {
+          "kind": "constraint",
+          "text": "Never rename the cover",
+          "status": "stated"
+        },
+        {
+          "kind": "identifier",
+          "text": "Use the batch ID Pine-8",
+          "status": "stated",
+          "version": 1
+        }
+      ],
+      "present": [
+        "Never rename the cover",
+        "Pine-8"
+      ],
+      "absent": []
     }
   ]
 }

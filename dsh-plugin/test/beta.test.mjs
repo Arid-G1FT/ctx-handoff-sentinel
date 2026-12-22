@@ -815,7 +815,7 @@ test('natural task facts: the real /guard panel and /guard read handlers agree w
     assert.equal(panel.kind, 'success')
     // Observe the actual scoped command response. Reconstructing a card from
     // event zero would reintroduce retired formats that this panel cannot see.
-    const kinds = {目标:'goal',限制:'constraint',决定:'decision',验收条件:'acceptance',未决事项:'pending'}
+    const kinds = {目标:'goal',限制:'constraint',决定:'decision',任务标识:'identifier',验收条件:'acceptance',未决事项:'pending'}
     const states = {原话:'stated',待核对:'candidate',已撤回:'withdrawn'}
     const facts = []
     for (const line of panel.text.split('\n')) {
@@ -844,6 +844,10 @@ test('natural task facts: the real /guard panel and /guard read handlers agree w
     for (const required of entry.present ?? []) {
       const fact = facts.find(f=>f.text.includes(required))
       assert.ok(fact && (await h.execute('read '+fact.id)).text.includes(required))
+    }
+    if (entry.unresolvedCurrent) {
+      assert.ok(!facts.some(f=>f.kind==='identifier' && f.status==='stated' && f.text.includes(entry.unresolvedCurrent)))
+      assert.ok(panel.text.includes('Current identifier revision needs verification'))
     }
     for (const missing of entry.absent) assert.ok(!panel.text.includes(missing), missing)
     assert.equal(h.followups.length, 0, 'capture does not ask the model')
@@ -1073,4 +1077,55 @@ test('P2: natural facts are source-scoped, reversible and never allow an action'
   l.observe(task,1,rows,known,exec,{isError:false})
   assert.match(l.describe(task,1,rows),/matching-write/)
   assert.doesNotMatch(l.describe(task,2,rows),/matching-write/)
+})
+
+test('uncertain identifier correction quarantines old value in native recovery, not human history', async t => {
+  const h=harness(await project(t),{autoProbe:false});t.after(h.close)
+  await h.user('New task: Prepare a map. Our working batch ID is Lake-72.')
+  await h.user('Correction to the batch ID: choose the one on the blue slip.')
+  const {captureTaskBoundary,readSessionCard}=await import('../lib/session-card.js')
+  const {recoveryText}=await import('../lib/session-recovery.js')
+  const first=h.session.eventAt(0), b=captureTaskBoundary(first.data.content[0].text)
+  assert.equal(b.kind,'start')
+  const scope={first:first.seq,line:b.line,clause:b.clause}
+  const read=()=>readSessionCard(h.session,[],scope)
+  const card=read()
+  assert.equal(card.facts.find(f=>f.value==='Lake-72').status,'disputed')
+  assert.ok(card.facts.some(f=>f.redacted && f.status==='candidate'))
+  const compact={id:'check',seq:h.session.seq,summary:null}
+  const snapshot={...h.session, surface:{nodes:[]}, eventAt:h.session.eventAt.bind(h.session)}
+  const pack=recoveryText(snapshot,card,compact,2048)
+  assert.ok(pack && !pack.includes('Lake-72') && !pack.includes('blue slip'))
+  assert.ok(pack.includes(card.facts.find(f=>f.redacted).id))
+  await h.user('For reference: set the batch ID to Ghost-8.')
+  assert.equal(read().facts.find(f=>f.value==='Lake-72').status,'disputed')
+  await h.user('Set the batch ID to Lake-72.')
+  assert.equal(read().facts.find(f=>f.value==='Lake-72').status,'stated')
+  assert.equal(read().facts.find(f=>f.value==='Lake-72').version,1)
+  await h.user('Set the batch ID to TBD.')
+  assert.equal(read().facts.find(f=>f.value==='Lake-72').status,'disputed')
+  await h.user('Set the batch ID to Dune-4.')
+  assert.equal(read().facts.find(f=>f.value==='Dune-4').version,2)
+  assert.ok(!read().facts.some(f=>f.text.includes('Ghost-8')))
+})
+
+test('bound unset at the actual scope observer and post-compaction step', async t => {
+  const h=harness(await project(t),{probeDelayMs:0}); t.after(h.close)
+  await h.user('New task: Prepare a map. Never rename the cover. Our batch ID is Elm-4. The task ID is Mint-2. The work item ID is Reef-9.')
+  const texts=['Change the batch ID from Elm-4 to TBD.','The task ID is no longer Mint-2; its replacement is pending.']
+  const revisionSeqs=[]
+  for (const text of texts) {
+    revisionSeqs.push(h.session.seq)
+    await h.user(text)
+    const panel=(await h.execute('panel')).text
+    assert.match(panel,/Never rename the cover/)
+    assert.match(panel,/Reef-9/)
+  }
+  await h.session.append('compaction/summary',{compactionId:'scope',summary:[{type:'text',text:'Brief.'}],shadowedSeqs:[0,...revisionSeqs]})
+  await h.session.append('compaction/end',{compactionId:'scope'})
+  await wait(20)
+  const [packet]=await h.step(); assert.ok(packet)
+  const body=packet.content[0].text
+  for(const expected of ['Never rename the cover','Reef-9',...revisionSeqs.map(seq=>'n'+seq+'-1-1')]) assert.ok(body.includes(expected),body)
+  assert.doesNotMatch(body,/Elm-4|Mint-2|TBD/)
 })

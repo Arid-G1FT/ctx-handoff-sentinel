@@ -128,6 +128,88 @@ class ContextTests(unittest.TestCase):
         self.assertNotIn("BAN-184", str(self.state()["lastAssessment"]))
         self.assertIn("VERIFY-672", self.event("SessionStart", source="resume"))
 
+    def test_scoped_reference_is_returned_after_report_not_verified(self):
+        self.ask("New task: Prepare a paper index. Use the batch marker Folio-7.", turn_id="owner1")
+        self.ask("Next task: Prepare a sample list. Use the batch marker ReEd-6.", turn_id="owner2")
+        self.ask("Replace the batch ID ReEd-6 with PaNm-3 for the sample list.", turn_id="owner3")
+        self.ask("The batch marker is Blue-2.", turn_id="owner4")  # conflicting declaration
+        self.assertNotIn("ReEd-6", self.event("SessionStart", source="compact"))
+        sessions.save_assessment("one", self.root, {}, {"level": "yellow", "reportDigest": "r2"}, state_dir=self.store)
+        recovery = self.event("PostToolUse", tool_name="noop", tool_use_id="receipt")
+        self.assertIn("PaNm-3", recovery)
+        self.assertIn("owner3#1", recovery)
+        self.assertIn("owner4#1", recovery)  # unresolved source pointer, never its value
+        for absent in ("Folio-7", "ReEd-6", "Blue-2"):
+            self.assertNotIn(absent, recovery)
+        self.assertNotIn("ReEd-6", str(self.state()["lastAssessment"]))
+        self.assertNotIn("ReEd-6", self.event("PostToolUse", tool_name="noop", tool_use_id="duplicate"))
+
+    def assert_field_event_recovery(self, message, known):
+        self.ask("New task: Prepare a catalog. Never rename the cover. The batch ID is Birch-8. The task ID is Bay-3.", turn_id="start")
+        self.ask(message, turn_id="revision")
+        self.event("SessionStart", source="compact")
+        sessions.save_assessment("one", self.root, {}, {"level":"yellow","reportDigest":"x"}, state_dir=self.store)
+        body=self.event("PostToolUse", tool_name="noop", tool_use_id="delivery")
+        for keep in ("Prepare a catalog","Never rename the cover","Bay-3"):
+            self.assertIn(keep,body)
+        self.assertEqual("Birch-8" in body,known)
+        self.assertEqual("revision#1" in body,not known)
+        self.assertNotIn("Sage-8",body)
+        self.assertNotIn("value listed",body)
+
+    def test_future_prefix_is_not_current_value(self):
+        self.assert_field_event_recovery("Next week, change the batch ID from Birch-8 to Sage-8.",True)
+
+    def test_future_suffix_is_not_current_value(self):
+        self.assert_field_event_recovery("Change the batch ID from Birch-8 to Sage-8 next week.",True)
+
+    def test_current_field_pointer_not_an_id(self):
+        self.assert_field_event_recovery("Set the batch ID to the value listed for this task.",False)
+
+    def test_current_field_source_from_same_worksheet(self):
+        self.assert_field_event_recovery("Set the batch ID to the entry from our current worksheet.",False)
+
+    def test_bound_current_field_source_with_possessive(self):
+        self.assert_field_event_recovery("Change the batch ID from Birch-8 to the value printed on this task's cover.",False)
+
+    def test_declarative_pending_is_not_a_current_identifier(self):
+        self.assert_field_event_recovery("The current batch ID is now pending.",False)
+
+    def test_bound_unset_survives_compaction_without_losing_other_task_facts(self):
+        self.ask("New task: Prepare a map. Never rename the cover. Our batch ID is Elm-4. The task ID is Mint-2. The work item ID is Reef-9.", turn_id="start")
+        self.ask("Change the batch ID from Elm-4 to TBD.", turn_id="bound")
+        self.ask("The task ID is no longer Mint-2; its replacement is pending.", turn_id="retired")
+        self.assertNotIn("Elm-4", self.event("SessionStart", source="compact"))
+        sessions.save_assessment("one", self.root, {}, {"level":"yellow","reportDigest":"x"}, state_dir=self.store)
+        restored=self.event("PostToolUse", tool_name="noop", tool_use_id="delivery")
+        for required in ("Never rename the cover", "Reef-9", "bound#1", "retired#1"):
+            self.assertIn(required, restored)
+        for absent in ("Elm-4","Mint-2","TBD"):
+            self.assertNotIn(absent, restored)
+
+    def test_unresolved_owner_revision_never_asserts_stale_reference(self):
+        self.ask("New task: Prepare a map. Our working batch ID is Lake-72.", turn_id="a")
+        self.ask("Correction to the batch ID: choose the one on the blue slip.", turn_id="b")
+        pack = self.ask("guard pack")
+        self.assertNotIn("Lake-72", pack)
+        self.assertNotIn("blue slip", pack)
+        self.assertIn("b#1", pack)
+        self.assertIn("disputed", pack)
+        self.ask("For reference: set the batch ID to Ghost-8.", turn_id="x")
+        self.assertNotIn("Lake-72", self.ask("guard pack"))
+        self.ask("Set the batch ID to Lake-72.", turn_id="c")
+        restored = self.ask("guard pack")
+        self.assertIn("Lake-72", restored)
+        self.assertNotIn("disputed", restored)
+        self.assertNotIn("Ghost-8", restored)
+        self.ask("Set the batch ID to TBD.", turn_id="d")
+        self.assertNotIn("Lake-72", self.ask("guard pack"))
+        self.ask("Set the batch ID to Dune-4.", turn_id="e")
+        card = self.ask("guard card")
+        self.assertIn("Dune-4", card)
+        self.assertNotIn("Lake-72", card)
+        self.assertIn('"version": 2', card)
+
     def test_closed_session_cannot_receive_recovery(self):
         self.ask("禁止发布 CLOSED-1")
         self.event("SessionStart", source="compact")

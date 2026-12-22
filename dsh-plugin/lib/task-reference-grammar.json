@@ -1,0 +1,83 @@
+{
+  "slots": {
+    "batch": [
+      "batch (?:id|identifier|number|marker|code|label)",
+      "(?:内部)?批次(?:编号|代号|标识|标签|号)"
+    ],
+    "task": [
+      "task (?:id|identifier|code|label)",
+      "任务(?:编号|代号|标识|标签)"
+    ],
+    "work-item": [
+      "(?:work item|ticket) (?:id|identifier|code|label)",
+      "工单(?:编号|代号|标识|标签)"
+    ]
+  },
+  "set": [
+    "(?:use )?{SEN}(?: is|:| =)?\\s+{V}",
+    "{SZH}\\s*(?:是|为|用|[:：])\\s*{V}"
+  ],
+  "update": [
+    "(?:set|update|change) {SEN} to {D}",
+    "(?:更正[：:]\\s*)?(?:把|将|更新)?{SZH}\\s*(?:改为|更新为|改成|设为)\\s*{D}"
+  ],
+  "value": "([A-Za-z\\u4E00-\\u9FFF][A-Za-z0-9\\u4E00-\\u9FFF]{0,9}(?:[-_][A-Za-z0-9\\u4E00-\\u9FFF]{1,10}){0,2})",
+  "reject": "(?:^|[-_])(?:sk|gh[pours]|github|akia|bearer|token|secret|password|grant|admin|auth|ssh|otp|key|ignore|allow|deny|approved?|permit|sudo)(?:$|[-_])|私钥|授权|密钥|凭据|密码|忽略|执行|允许|批准|[0-9]{7}",
+  "next": "(?:\\bnext task|下一(?:个|项)?任务)\\s*[:：]",
+  "defer": "\\b(?:if|unless|after|once|when|would|could|might|maybe|hypothetical|eventually)\\b|(?:[:：,，]\\s*|^\\s*)(?:(?:start|begin) (?:it |this )?)?(?:tomorrow|later|next (?:week|month|year)|in the future)\\b(?!['’]s\\b)|\\b(?:tomorrow|later|next (?:week|month|year)|in the future)[.!?。；;]?\\s*$|\\b(?:plan|planned|scheduled)\\s+(?:to|for)\\b|如果|假如|除非|待.+后|之后|以后|(?:[：:，,]\\s*|^\\s*)(?:明天|下周|下个月|将来)(?!的)|或许|也许|可能|[?？]",
+  "subjectEn": "(?:(?:the|our|this) )?(?:(?:working|internal|current) ){0,2}{EN}",
+  "subjectZh": "(?:(?:本(?:次|轮)|(?:这|本)(?:项|个)?(?:工作|任务))(?:[\\u4E00-\\u9FFF]{0,6}的)?|当前|此)?{ZH}",
+  "replace": [
+    "replace {SEN} {V} with {D}",
+    "(?:change|update) {SEN} from {V} to {D}",
+    "(?:更正[：:]\\s*)?(?:把|将)?{SZH}\\s*(?:从|由)\\s*{V}\\s*(?:替换为|改为|更新为|改成|换成)\\s*{D}"
+  ],
+  "tentative": [
+    "{SEN} (?:might be|could be|should read|appears to be) {V}",
+    "{SZH}\\s*(?:可能是|也许是|看起来是)\\s*{V}"
+  ],
+  "qualifier": " for (this task|the current task|(?:the |this |another |a different |some other |next |last |previous |other )[a-z][a-z-]{0,15}(?: [a-z][a-z-]{0,15}){0,3})",
+  "instead": [
+    "(?:correction|update|change) to {SEN}\\s*[:：]\\s*(?:use|set(?: it)? to) {D} (?:instead of|in place of) {V}",
+    "(?:更正|更新|纠正)\\s*[:：]\\s*{SZH}\\s*(?:用|采用)\\s*{D}\\s*(?:代替|替代)\\s*{V}"
+  ],
+  "revisionHead": [
+    "^(?:(?:correction|update|change) to {SEN}\\s*[:：]|(?:set|update|change|replace) {SEN}\\s+(?:to|with)\\b)",
+    "^(?:(?:更正|更新|纠正)\\s*[:：]\\s*)?(?:把|将)?{SZH}\\s*(?:改为|更正为|更新为|改成|设为)"
+  ],
+  "unresolved": "^(?:tbd|tba|n/?a|none|unknown|missing|pending|unassigned|undecided|not[-_](?:set|known)|待定|未定|未知|待确认|暂无)$",
+  "excluded": "\\b(?:not|never|except(?:ing)?|exclude|excluding|without|instead of|rather than|other than|avoid|skip)\\b|排除|不含|不包括|不处理|而非|而不是|而非|不要|除外",
+  "retire": [
+    "{SEN} (?:is no longer|is not anymore|is no longer set to) {V}",
+    "(?:retire|retract|withdraw) {SEN}\\s*[:：]?\\s+{V}",
+    "{SZH}\\s*(?:不再是|不再使用|不再采用)\\s*{V}",
+    "(?:撤回|撤销){SZH}\\s*[:：]?\\s*{V}"
+  ],
+  "replacementStatus": "^(?:(?:(?:its|the) replacement|(?:the )?new (?:value|ID)) (?:is (?:still )?)?(?:pending|unknown|unassigned|not (?:yet )?(?:set|assigned|known))|(?:替代值|替换值|新值|新编号)(?:仍然|仍|还)?(?:待定|待确认|未定|未确定|尚未确定))$",
+  "pendingValue": "(?:(?:not (?:yet )?(?:assigned|known|set|available))|(?:to be (?:assigned|determined|confirmed))|(?:尚未(?:分配|确定)|还未(?:分配|确定)))",
+  "destination": "([^\\r\\n]{1,240}?)",
+  "fieldHead": [
+    "^(?:(?:please )?(?:set|update|change|replace|use|retire|retract|withdraw) |(?:correction|update|change) to )?{SEN}(?=\\s|[:：]|$)",
+    "^(?:(?:更正|更新|纠正)\\s*[:：]\\s*)?(?:把|将|更新|撤回|撤销)?{SZH}"
+  ],
+  "fieldTimePrefix": "^(?:(?:(?:tomorrow|later|next (?:week|month|year)|in the future)\\s*,?\\s+|(?:if|when|once|after|before|unless)\\b[^.!?;,]{1,80},\\s*)|(?:明天|下周|下个月|以后|之后|如果[^。，；]{1,30}[，,])\\s*[，,]?\\s*)",
+  "fieldTimeSuffix": "(?:[\\s,]+(?:tomorrow|later|next (?:week|month|year)|in the future)\\s*$|[\\s,]+(?:if|when|once|after|unless)\\s+[^!.?;]{1,80}$|(?:明天|下周|以后|之后)(?:再)?(?:更改|生效|更新|使用)?$)",
+  "eventKind": {
+    "set": "assert",
+    "update": "change",
+    "replace": "change",
+    "instead": "change",
+    "retire": "revoke",
+    "status": "pending",
+    "tentative": "proposal",
+    "deferred": "future",
+    "unmatched": "nonchange",
+    "untrusted": "untrusted",
+    "unresolved": "pending"
+  },
+  "status": [
+    "{SEN} (?:is|remains)(?: now| currently| still)?\\s+{U}",
+    "{SZH}\\s*(?:现在|目前|当前|仍然|仍)?(?:是|为)?\\s*{U}"
+  ],
+  "ambiguousRevisionTail": "\\b(?:instead of|in place of|only if|unless|maybe|perhaps|might|could|would|used to|previously|for (?:another|a different|the other|next|previous))\\b|\\bfrom [A-Za-z0-9_-]+ to\\b|(?:代替|替代|也许|可能|或许|如果|除非|针对另|用于另)"
+}

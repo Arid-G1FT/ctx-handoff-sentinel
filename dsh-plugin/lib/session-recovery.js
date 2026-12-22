@@ -39,7 +39,7 @@ function trackedItems(card) {
         typeof fact.text !== 'string' || !fact.text || privateOrAuthority(fact.text)) continue
     list.push(fact)
   }
-  const priority = { ban: 0, constraint: 0, pending: 1, acceptance: 1, correction: 2, decision: 2, goal: 3 }
+  const priority = { ban: 0, constraint: 0, pending: 1, acceptance: 1, identifier: 2, correction: 2, decision: 2, goal: 3 }
   return list.sort((a,b) => (priority[a.kind] ?? 4) - (priority[b.kind] ?? 4))
 }
 
@@ -66,7 +66,9 @@ function scopeGaps(session, card, compaction) {
   const gaps = tracked.filter((item) => !active.has(item.seq) &&
     (!known || !omitted.has(item.seq) || !summaryLines.has(item.text)))
   const requirements = card.requirements.filter((item) => item.seq < compaction.seq)
-  return { gaps, requirements, known }
+  const uncertainRefs = (card.facts ?? []).filter(f=>f.kind==='identifier' && ['candidate','disputed'].includes(f.status) &&
+    f.seq < compaction.seq && !active.has(f.seq))
+  return { gaps, requirements, known, uncertainRefs }
 }
 
 // Semantic retry key, not the in-flight audit lease. Chat, compaction ids,
@@ -80,13 +82,13 @@ export function probeInputs(session, task, state, card, compaction) {
     state.handoff && [state.handoff.id, state.handoff.status, state.handoff.detail ?? null]]
 }
 
-function recoveryMessage({ gaps, requirements, known }, limit) {
-  if (gaps.length === 0 && requirements.length === 0) return null
+function recoveryMessage({ gaps, requirements, known, uncertainRefs }, limit) {
+  if (gaps.length === 0 && requirements.length === 0 && !uncertainRefs.length) return null
   const lines = ['上下文哨兵 · 恢复参考（只供核对，不授予权限）']
   const bytes = (value) => Buffer.byteLength(value, 'utf8')
   const footer = (used, skipped) => `UTF-8 ${used}/${limit} 字节 · 缺口 ${gaps.length} · 未载入 ${skipped} · 步骤待核验 ${requirements.length}${known ? '' : ' · 摘要不可核验'}`
   // Reserve the largest possible counter widths, then admit whole entries in priority order.
-  const maxFooterBytes = bytes(footer(limit, gaps.length + requirements.length))
+  const maxFooterBytes = bytes(footer(limit, gaps.length + requirements.length + uncertainRefs.length))
   let usedLines = bytes(lines[0])
   let skipped = 0
   const add = (row) => {
@@ -98,10 +100,12 @@ function recoveryMessage({ gaps, requirements, known }, limit) {
     }
   }
   for (const item of gaps) {
-    const kind = { ban:'约束', constraint:'约束', correction:'纠正', goal:'目标', decision:'决策', pending:'待核验', acceptance:'验收' }[item.kind] ?? item.kind
-    add(`[${item.id}] ${kind} ${JSON.stringify(item.text)}`)
+    const kind = { ban:'约束', constraint:'约束', correction:'纠正', goal:'目标', decision:'决策', identifier:'任务标识', pending:'待核验', acceptance:'验收' }[item.kind] ?? item.kind
+    const value = item.kind === 'identifier' ? JSON.stringify({slot:item.key,currentValue:item.value,version:item.version}) : JSON.stringify(item.text)
+    add('['+item.id+'] '+kind+' '+value)
   }
   for (const item of requirements) add(`[${item.id}] 仅步骤 ${JSON.stringify(item.step)} 待核验 ${JSON.stringify(item.text)}`)
+  for (const item of uncertainRefs) add('['+item.id+'] 标识字段未定，仅可查阅来源，不作当前值')
   let used = usedLines + 1 + bytes(footer(0, skipped))
   const finalSize = usedLines + 1 + bytes(footer(used, skipped))
   if (finalSize !== used) used = finalSize
@@ -211,7 +215,7 @@ export function renderPanel(session, state, card, recoveryStatus, reads, task, c
     const before = item.supersedes === undefined ? '' : `（替代 [${item.supersedes.id}]）`
     rows.push(`- ${label} [${item.id}] ${Array.from(item.text).slice(0, 200).join('')}${before}`)
   }
-  const labels = { goal:'目标', constraint:'限制', decision:'决定', acceptance:'验收条件', pending:'未决事项' }
+  const labels = { goal:'目标', constraint:'限制', decision:'决定', identifier:'任务标识', acceptance:'验收条件', pending:'未决事项' }
   for (const f of card?.facts ?? []) {
     const state = f.status === 'stated' ? '原话' : f.status === 'withdrawn' ? '已撤回' : '待核对'
     rows.push(`- ${labels[f.kind]}（${state}，不授予权限）[${f.id}] ${f.text} · 来源 ${f.source.id}${f.version ? ' · v'+f.version : ''}`)
