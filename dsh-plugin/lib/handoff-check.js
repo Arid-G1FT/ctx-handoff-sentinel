@@ -432,7 +432,7 @@ async function checkWrite(ctx, job, exec, result, edits) {
   return 'repaired'
 }
 
-export function installHandoffCheck(ctx) {
+export function installHandoffCheck(ctx, observeRead) {
   const jobs = new WeakMap()
   // Preserve the host policy and any refusal. An unguarded backend still has
   // to compare the exact revision observed on this one fresh document.
@@ -471,6 +471,7 @@ export function installHandoffCheck(ctx) {
         (event.type === 'user/message' && event.data?.source?.kind === 'user')) cancel(session)
   }
   ctx.on('fs/observed', (target, observation, actor) => {
+    observeRead?.(target, observation, actor)
     const job = jobs.get(actor?.agent?.session)
     if (!job?.active || job.agent !== actor.agent || observation?.kind !== 'present') return
     const entry = { target, version: observation.version, callId: actor.callId }

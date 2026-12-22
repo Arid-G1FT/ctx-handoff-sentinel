@@ -30,7 +30,7 @@ export const ADVICE_MARKER = '[[DSH-CONTEXT-GUARD:ADVICE]]'
  */
 export const REPORT_FIELD = 'guardReport'
 /** Wire/state semantic version. Bump when the fold semantics change. */
-export const STATE_VERSION = 12
+export const STATE_VERSION = 13
 
 const MAX_FILES = 200
 export const MAX_PINS = 20
@@ -104,6 +104,7 @@ export function initialGuardState(header = {}, inheritedEventCount = 0) {
     seenCompactions: [],
     lastCompaction: null,
     lastSummary: null,
+    firstAudit: null,
     probe: emptyProbe(),
     report: null,
     userVerdict: null,
@@ -177,6 +178,18 @@ function requestHandoffCheck(state, message, time) {
   return touch(state, { handoff: { id: message.id, status: 'requested', path, callId: null } }, time)
 }
 
+// Historical count only: an accepted, first result of this specific successful
+// compaction. Use the canonical lifecycle (reset, cancel, guest, new epoch),
+// not a second parser over excerpts of the log.
+function firstAudit(state, event, report, bound) {
+  const c = state.lastCompaction
+  if (state.firstAudit || !bound || !c || c.failed || !c.compactionId ||
+      report.forCompactionSeq !== c.seq || !Number.isSafeInteger(event.seq) ||
+      event.seq <= c.seq || c.seq < state.inheritedEventCount) return state.firstAudit
+  return {compactionSeq:c.seq, compactionId:c.compactionId, seq:event.seq,
+    files:report.files.length, project:report.project ?? null}
+}
+
 function foldNotice(state, source, event, time) {
   const machine = source[REPORT_FIELD]
   if (typeof machine !== 'string' || !machine.trim()) return state
@@ -202,6 +215,7 @@ function foldNotice(state, source, event, time) {
       answeredForCompactionSeq: state.lastCompaction?.seq ?? state.probe.forCompactionSeq,
       answerText: '',
     },
+    firstAudit: firstAudit(state,event,report,source.principal === undefined && source.form === 'notice'),
     ...(report.inbox ? { userVerdict: null } : {}),
     report,
   }, time)
@@ -266,13 +280,14 @@ export function applyGuardEvent(state, event) {
       const id = lastCompaction.compactionId
       if (id !== null && state.seenCompactions.includes(id)) return state
       if (failed) {
-        return touch(state, { lastCompaction, lastSummary: null }, time)
+        return touch(state, { lastCompaction, lastSummary: null, firstAudit: null }, time)
       }
       return touch(state, {
         compactions: state.compactions + 1,
         seenCompactions: id === null ? state.seenCompactions : [...state.seenCompactions, id],
         lastCompaction,
         lastSummary: null,
+        firstAudit: null,
         probe: {
           ...emptyProbe(),
           status: 'due',
@@ -392,6 +407,8 @@ export function applyGuardEvent(state, event) {
             promptSeq: numberOr(event.seq, 0),
             promptAt: time,
             requestedBy,
+            firstBound: data.source.principal === undefined && matchesAuditCompaction(data.source,state.lastCompaction)
+              ? state.lastCompaction?.seq ?? null : null,
             answerSeq: null,
             answerAt: null,
             answerText: '',
@@ -429,7 +446,8 @@ export function applyGuardEvent(state, event) {
         return touch(state, { probe }, time)
       }
       report.assessment = assessReport(state, report)
-      return touch(state, { probe, report }, time)
+      return touch(state, { probe, report,
+        firstAudit:firstAudit(state,event,report,state.probe.firstBound === state.lastCompaction?.seq) }, time)
     }
 
     case 'command/run': {
