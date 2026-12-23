@@ -85,7 +85,9 @@ function harness(cwd, options = {}, header = {}, inherited = []) {
   const tool = (phase, args, finish) =>
     (toolHooks.get('tools/' + phase + '-execute') ?? []).reduceRight(
       (next, fn) => () => fn(...args, next), async () => finish)()
-  return { execute, user, step, tool, events, session, agent, ctx, injected, followups, replay: (event) => handler(session, event),
+  return { execute, user, step, tool, events, session, agent, ctx, injected, followups,
+    runHandler: (rawInput, commandId, signal) => command.handler({ agent, rawInput, commandId, signal }),
+    replay: (event) => handler(session, event),
     get state() { return projections.get('contextGuard').state },
     view: () => projections.get('contextGuard').definition.wire.view(projections.get('contextGuard').state),
     close: () => cleanups.forEach((entry) => entry()) }
@@ -1110,3 +1112,43 @@ test('unknown scope has no prior marker without a declared task, and native scop
     assert.doesNotMatch((await reader.execute('panel')).text,marker,mode)
   }
 })
+
+// Drive the public command lifecycle against synthetic sessions. The ordinary reset
+// reply is unchanged; this contract covers only retirement of the previous-task hint.
+for (const mode of ['success', 'failed', 'cancelled', 'no-run', 'guest-run', 'guest-peer',
+    'other-command', 'other-completion', 'new-task', 'cancel-before-done', 'superseded-run', 'active-then-unknown', 'active-failed']) {
+  test('previous-task hint follows the originating completed owner reset: ' + mode, async t => {
+    const h = harness(await project(t), {autoProbe:false}); t.after(h.close)
+    const marker = /先前登记的任务仍保留/u
+    const visible = async () => marker.test((await h.execute('panel')).text)
+    const park = () => h.user('The weather changed.')
+    await h.user('目标：检查文具。')
+    if (!mode.startsWith('active-')) await park()
+    const id = 'reset-command'
+    if (mode !== 'no-run') {
+      await h.session.append('command/run', {name:'guard', commandId:id,
+        args:mode === 'other-command' ? 'status' : 'reset',
+        source:mode === 'guest-run' ? {kind:'user', principal:{kind:'guest'}} : {kind:'user'}})
+    }
+    if (mode === 'guest-peer') h.ctx.invocation = {peer:{principal:{kind:'guest'}}}
+    const controller = new AbortController()
+    const signal = mode === 'cancelled' ? AbortSignal.abort() : controller.signal
+    const response = await h.runHandler('reset', id, signal)
+    delete h.ctx.invocation
+    assert.equal(response.kind, 'success') // legacy self-check reset response is not an owner receipt
+    if (mode === 'superseded-run') {
+      await h.session.append('command/run', {name:'guard',commandId:id,source:{kind:'user'},args:'status'})
+    }
+    if (mode === 'cancel-before-done') controller.abort()
+    if (mode.startsWith('active-')) await park()
+    if (mode === 'new-task') {
+      await h.user('目标：校对另一份手册。')
+      await park()
+    }
+    assert.equal(await visible(), true, 'no retirement before completion')
+    await h.session.append('command/done', {
+      commandId:mode === 'other-completion' ? 'other-command' : id,
+      kind:mode.endsWith('failed') ? 'error' : 'success', text:response.text})
+    assert.equal(await visible(), !['success','active-then-unknown'].includes(mode))
+  })
+}

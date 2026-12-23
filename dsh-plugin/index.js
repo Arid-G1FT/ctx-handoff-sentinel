@@ -226,6 +226,7 @@ export function apply(ctx, config) {
   const tasks = new WeakMap()
   // A single in-process provenance boundary, not a card/cache, permission, or source of active task state.
   const priorTasks = new WeakMap()
+  const priorResetReceipts = new WeakMap() // only live, host-recorded reset attempts
   const retirePrior = (session) => {
     priorTasks.delete(session)
     const active = tasks.get(session)
@@ -1025,7 +1026,23 @@ export function apply(ctx, config) {
         if (captured.task === currentTask(session)) scheduleAutoProbe(session, captured.seq)
       }
     }
+    if (type === 'command/run') {
+      // A new run cannot complete an earlier attempt with the same identifier.
+      priorResetReceipts.get(session)?.delete(event.data?.commandId)
+    }
     if (type === 'command/done') {
+      const id = event.data?.commandId
+      const resets = priorResetReceipts.get(session)
+      const reset = resets?.get(id)
+      if (reset && Number.isSafeInteger(event.seq) && event.seq > reset.seq && event.seq === session.seq - 1) {
+        const done = session.eventAt?.(event.seq)
+        if (done?.seq === event.seq && done.type === 'command/done' && done.data?.commandId === id) {
+          resets.delete(id)
+          const boundary = currentTask(session) ?? priorTasks.get(session)
+          if (done.data.kind === 'success' && !reset.signal?.aborted &&
+              boundary?.first === reset.first && boundary.project === reset.project) retirePrior(session)
+        }
+      }
       const pending = pinReceipts.get(session)
       const finished = pending && pending.command === event.data?.commandId
       if (finished) pinReceipts.delete(session)
@@ -1342,7 +1359,19 @@ export function apply(ctx, config) {
       }
 
       if (command.verb === 'reset') {
-        retirePrior(session)
+        // The legacy self-check reset result is unchanged. Only the separate task hint
+        // needs both the live root owner's command and its successful committed receipt.
+        const source = ownerCommand(agent, invocation)
+        const boundary = source && (currentTask(session) ?? priorTasks.get(session))
+        if (boundary && !invocation.signal?.aborted &&
+            state.pendingCommands.some(r => r.commandId === source.command && r.seq === source.seq && r.args === rawInput)) {
+          const resets = priorResetReceipts.get(session) ?? new Map()
+          for (const [id, row] of resets) {
+            if (!state.pendingCommands.some(r => r.commandId === id && r.seq === row.seq)) resets.delete(id)
+          }
+          resets.set(source.command, {seq:source.seq, first:boundary.first, project:boundary.project, signal:invocation.signal})
+          priorResetReceipts.set(session, resets)
+        }
         return {
           kind: 'success',
           text: '已清空自检/判定/压缩记录；固定约束和文件记录保留。',
