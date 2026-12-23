@@ -5,12 +5,12 @@ export const success = (text) => ({ kind: 'success', text })
 export const failure = (text) => ({ kind: 'error', text })
 
 // Inherited events are readable from a fork's log but do not belong to it.
-export function* ownEvents(session) {
+export function* ownEvents(session, floor = 0) {
   if (!Number.isSafeInteger(session?.seq) || typeof session.eventAt !== 'function') return
   const first = session.inheritedEventCount ?? (session.header?.isSeeded ? session.seq : 0)
-  if (!Number.isSafeInteger(first) || first < 0) return
+  if (!Number.isSafeInteger(first) || first < 0 || !Number.isSafeInteger(floor) || floor < 0) return
   const end = session.seq
-  for (let seq = first; seq < end; seq++) {
+  for (let seq = Math.max(first, floor); seq < end; seq++) {
     const event = session.eventAt(seq)
     if (event?.seq === seq) yield event
   }
@@ -86,14 +86,19 @@ export function captureTaskBoundary(text, existing = false) {
 
 /** Select explicit facts from the owned log. Other text remains available by lookup. */
 export function readSessionCard(session, pins, scope) {
-  const { first = 0, line: firstLine = 0, clause: firstClause = 0 } = scope ?? {}
+  // Only an omitted scope names the existing explicit owner session-audit view.
+  // An explicitly unknown/invalid automatic scope must never scan the whole session.
+  const first = scope === undefined ? 0 : scope?.first
+  if (!Number.isSafeInteger(first) || first < 0 || !Number.isSafeInteger(session?.seq) || first >= session.seq) {
+    return { facts: [], items: [], candidateGoal: null, requirements: [] }
+  }
+  const { line: firstLine = 0, clause: firstClause = 0 } = scope ?? {}
   const facts = []
   const items = new Map()
   const requirements = new Map()
   let goal = null
   let candidateGoal = null
-  for (const event of ownEvents(session)) {
-    if (event.seq < first) continue
+  for (const event of ownEvents(session, first)) {
     const original = userText(event)
     if (!original || containsCredential(original)) continue
     const text = beforeReference(original) || original

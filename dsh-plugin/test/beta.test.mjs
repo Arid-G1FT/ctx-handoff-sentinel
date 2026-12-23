@@ -1074,3 +1074,26 @@ test('P2: natural facts are source-scoped, reversible and never allow an action'
   assert.match(l.describe(task,1,rows),/matching-write/)
   assert.doesNotMatch(l.describe(task,2,rows),/matching-write/)
 })
+
+test('scoped task card opens only this owned epoch; scope pruning is not a content filter after opening rows', () => {
+  const rows = [
+    'Do not open a retired profile.', '目标：清点相册。', '不要修改前任底稿。', '当年别的项目。',
+    '目标：整理本轮旅行清单。', '不要修改 travel-original.tsv。', '需要[核验]：独立校对原稿。',
+  ].map((text, seq) => ({seq,type:'user/message',data:{id:'root-'+seq,role:'user',source:{kind:'user'},content:[{type:'text',text}]}}))
+  const reads=[], session={id:'current',seq:rows.length,header:{},inheritedEventCount:1,eventAt:n=>{reads.push(n);return rows[n]}}
+  const result=readSessionCard(session,[],{first:4,line:0,clause:0})
+  assert.deepEqual(reads,[4,5,6], 'opening the earlier task, even only to discard it, is unnecessary')
+  assert.ok(result.items.some(i=>i.text.includes('旅行清单')))
+  assert.ok(result.items.some(i=>i.text.includes('travel-original.tsv')))
+  assert.ok(!JSON.stringify(result).includes('前任底稿'))
+  reads.length=0
+  assert.deepEqual(readSessionCard(session,[],null),{facts:[],items:[],candidateGoal:null,requirements:[]})
+  assert.deepEqual(reads,[], 'unknown automatic task must not open this session as a fallback')
+  for (const first of [-1,1.5,'4',NaN,100]) {
+    assert.deepEqual(readSessionCard(session,[{seq:2,text:'旧钉选'}],{first}),{facts:[],items:[],candidateGoal:null,requirements:[]})
+    assert.deepEqual(reads,[])
+  }
+  // Omitting the scope is still the explicitly invoked owner session-audit mode, and does not include inherited rows.
+  readSessionCard(session,[],undefined)
+  assert.deepEqual(reads,[1,2,3,4,5,6])
+})
