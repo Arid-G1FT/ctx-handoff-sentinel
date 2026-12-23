@@ -1074,3 +1074,39 @@ test('P2: natural facts are source-scoped, reversible and never allow an action'
   assert.match(l.describe(task,1,rows),/matching-write/)
   assert.doesNotMatch(l.describe(task,2,rows),/matching-write/)
 })
+
+test('unknown turn parks a declared task boundary without restoring a card, action, or source into the next turn',async t=>{
+  const h=harness(await project(t),{autoProbe:false});t.after(h.close)
+  await h.user('目标：编写陈列目录。')
+  await h.user('不要改动 display-original.tsv。')
+  const before=await h.execute('panel');assert.match(before.text,/陈列目录/u)
+  await h.user('A sparrow landed by the window.')
+  const pending=await h.execute('panel');assert.match(pending.text,/先前登记的任务仍保留/u)
+  assert.doesNotMatch(pending.text,/陈列目录|display-original|sparrow|m\d+.*先前登记/u)
+  await h.user('继续')
+  const next=await h.execute('panel');assert.match(next.text,/先前登记的任务仍保留/u)
+  assert.doesNotMatch(next.text,/陈列目录|display-original/u)
+  assert.equal(h.followups.length,0)
+  const transfer=await h.execute('transfer read')
+  assert.equal(transfer.kind,'error');assert.doesNotMatch(transfer.text,/陈列目录|display-original/u)
+  await h.user('目标：校对新海报。')
+  const replaced=await h.execute('panel');assert.match(replaced.text,/校对新海报/u)
+  assert.doesNotMatch(replaced.text,/先前登记的任务仍保留|陈列目录|display-original/u)
+})
+test('unknown scope has no prior marker without a declared task, and native scope boundaries retire retained metadata',async t=>{
+  const marker=/先前登记的任务仍保留/u
+  for(const mode of ['no-task','ordinary-first','guest','branch','reset','host-goal-change','new-session']){
+    const cwd=await project(t),h=harness(cwd,{autoProbe:false});t.after(h.close)
+    if(mode!=='no-task'){
+      await h.user(mode==='ordinary-first'?'Please prepare an index.':'目标：编制地图。')
+    }
+    await h.user('The weather has changed.')
+    if(mode==='guest'){await h.user('Guest update.',{kind:'user',principal:{kind:'guest'}});await h.user('继续')}
+    if(mode==='branch'){await writeFile(join(cwd,'.git','HEAD'),'ref: refs/heads/other\n')}
+    if(mode==='reset')await h.execute('reset')
+    if(mode==='host-goal-change')await h.session.append('goal/change',{kind:'goal/change',operation:'clear'})
+    const reader=mode==='new-session'?harness(cwd,{autoProbe:false}):h
+    if(reader!==h)t.after(reader.close)
+    assert.doesNotMatch((await reader.execute('panel')).text,marker,mode)
+  }
+})

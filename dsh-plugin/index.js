@@ -224,6 +224,13 @@ export function apply(ctx, config) {
   const stepCounts = new Map()
   const lastTotals = new Map()
   const tasks = new WeakMap()
+  // A single in-process provenance boundary, not a card/cache, permission, or source of active task state.
+  const priorTasks = new WeakMap()
+  const retirePrior = (session) => {
+    priorTasks.delete(session)
+    const active = tasks.get(session)
+    if (active) active.priorEligible = false // does not change current-task or action eligibility
+  }
   const compactTasks = new WeakMap()
   const pendingAudits = new WeakMap()
   const reportedAudits = new WeakMap()
@@ -298,9 +305,14 @@ export function apply(ctx, config) {
 
   const currentTask = (session) => {
     const task = tasks.get(session)
-    if (task === undefined) return null
+    if (task === undefined) {
+      const prior = priorTasks.get(session)
+      if (prior && (prior.project !== projectScope(session) || session.seq <= prior.before)) priorTasks.delete(session)
+      return null
+    }
     if (task.project === projectScope(session)) return task
     tasks.delete(session)
+    priorTasks.delete(session)
     return null
   }
 
@@ -312,21 +324,32 @@ export function apply(ctx, config) {
     if (committed === undefined || committed.seq < (session.inheritedEventCount ?? 0)) return
     if (committed.data?.source?.kind === 'user' && committed.data.source.principal !== undefined) {
       guestTurns.add(session)
+      retirePrior(session)
       compactTasks.delete(session)
       pendingAudits.delete(session)
       return
     }
     const text = userText(committed)
     if (text === '') return
-    guestTurns.delete(session)
+    const afterGuest = guestTurns.delete(session)
     const plainOwnerText = committed.data.content.every(b => b?.type === 'text' && typeof b.text === 'string')
     const existing = currentTask(session)
     const boundary = plainOwnerText ? captureTaskBoundary(text, Boolean(existing)) : { kind:'unknown' }
-    if (boundary.kind === 'unknown') tasks.delete(session)
+    if (boundary.kind === 'unknown') {
+      // Keep only where a declared task started and where its established interval ended.
+      // Do not count the unresolved turn as part of that interval or attach its text.
+      if (existing?.priorEligible && !afterGuest && committed.seq === event.seq &&
+          Number.isSafeInteger(existing.first) && event.seq > (existing.changed ?? existing.first)) {
+        priorTasks.set(session, Object.freeze({project:existing.project, first:existing.first,
+          line:existing.line, clause:existing.clause, before:event.seq}))
+      }
+      tasks.delete(session)
+    }
     if (existing && !resumesTask(text)) existing.changed = event.seq
     if (boundary.kind === 'start') {
+      priorTasks.delete(session)
       const project = existing?.project ?? projectScope(session)
-      if (project !== null) tasks.set(session, { project, first: event.seq, line: boundary.line, clause: boundary.clause ?? 0 })
+      if (project !== null) tasks.set(session, { project, first: event.seq, line: boundary.line, clause: boundary.clause ?? 0, priorEligible: boundary.declared === true })
     }
   }
 
@@ -975,6 +998,8 @@ export function apply(ctx, config) {
       liveReads.event(readScope(session), session.header?.cwd, event)
     }
     const type = event?.type
+    if (type === 'goal/change' && isMainSession(session) && Number.isSafeInteger(event.seq) &&
+        session.eventAt?.(event.seq)?.type === 'goal/change') retirePrior(session)
     if (type === 'agent/inbox/spliced') {
       const pending = pendingAudits.get(session)
       if (pending && event.data?.inserted?.[0]?.id === pending.id && readState(session).report?.seq === event.seq) {
@@ -1170,6 +1195,8 @@ export function apply(ctx, config) {
         if (scope !== readScope(session)) return failure('当前任务已切换，请重新打开面板。')
         const budget = task && autoAttempts.get(task)
         return success(renderPanel(session, visible, card, status, reads, task, compaction) +
+          (!task && !guestTurns.has(session) && priorTasks.has(session)
+            ? '\n先前登记的任务仍保留来源标记。本轮未归入，未恢复其内容或权限。' : '') +
             (compaction && task ? '\n' + behavior.describe(task, compaction.id, fileRules(card)) +
               (budget ? ' Automatic probe attempts: ' + budget.issued + '/1; duplicates skipped: ' + budget.skipped :
                 ' No scoped automatic probe-attempt receipt') + '; charged model tokens unknown.' : ''))
@@ -1315,6 +1342,7 @@ export function apply(ctx, config) {
       }
 
       if (command.verb === 'reset') {
+        retirePrior(session)
         return {
           kind: 'success',
           text: '已清空自检/判定/压缩记录；固定约束和文件记录保留。',
