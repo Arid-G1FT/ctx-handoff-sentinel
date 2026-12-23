@@ -72,14 +72,15 @@ export function captureTaskBoundary(text, existing = false) {
     return { kind:onlyQuotation || onlyReport ? 'same' : 'unknown' }
   }
   const legacy = taskBoundary(text)
-  if (legacy.kind === 'start' || resumesTask(text)) return legacy
+  if (legacy.kind === 'start') return { ...legacy, declared: true }
+  if (resumesTask(text)) return legacy
   const rows = naturalRows(text)
   const explicit = rows.findLast(r => r.startsTask && r.status === 'stated')
   // A new instruction to edit the current work is not a different task.
   // Only an explicit task boundary is allowed to replace a known task.
   const goal = rows.find(r => r.kind === 'goal' && r.status === 'stated')
   const start = explicit ?? (!existing ? goal : undefined)
-  if (start) return { kind:'start', line:start.line, clause:start.clause }
+  if (start) return { kind:'start', line:start.line, clause:start.clause, declared: Boolean(explicit) }
   if (existing && /[?？]$/u.test(text.trim())) return { kind:'same' }
   return legacy.kind === 'same' || (rows.length && rows.every(r => r.kind)) ? { kind:'same' } : { kind:'unknown' }
 }

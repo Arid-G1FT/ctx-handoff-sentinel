@@ -85,7 +85,9 @@ function harness(cwd, options = {}, header = {}, inherited = []) {
   const tool = (phase, args, finish) =>
     (toolHooks.get('tools/' + phase + '-execute') ?? []).reduceRight(
       (next, fn) => () => fn(...args, next), async () => finish)()
-  return { execute, user, step, tool, events, session, agent, ctx, injected, followups, replay: (event) => handler(session, event),
+  return { execute, user, step, tool, events, session, agent, ctx, injected, followups,
+    runHandler: (rawInput, commandId, signal) => command.handler({ agent, rawInput, commandId, signal }),
+    replay: (event) => handler(session, event),
     get state() { return projections.get('contextGuard').state },
     view: () => projections.get('contextGuard').definition.wire.view(projections.get('contextGuard').state),
     close: () => cleanups.forEach((entry) => entry()) }
@@ -1074,3 +1076,79 @@ test('P2: natural facts are source-scoped, reversible and never allow an action'
   assert.match(l.describe(task,1,rows),/matching-write/)
   assert.doesNotMatch(l.describe(task,2,rows),/matching-write/)
 })
+
+test('unknown turn parks a declared task boundary without restoring a card, action, or source into the next turn',async t=>{
+  const h=harness(await project(t),{autoProbe:false});t.after(h.close)
+  await h.user('目标：编写陈列目录。')
+  await h.user('不要改动 display-original.tsv。')
+  const before=await h.execute('panel');assert.match(before.text,/陈列目录/u)
+  await h.user('A sparrow landed by the window.')
+  const pending=await h.execute('panel');assert.match(pending.text,/先前登记的任务仍保留/u)
+  assert.doesNotMatch(pending.text,/陈列目录|display-original|sparrow|m\d+.*先前登记/u)
+  await h.user('继续')
+  const next=await h.execute('panel');assert.match(next.text,/先前登记的任务仍保留/u)
+  assert.doesNotMatch(next.text,/陈列目录|display-original/u)
+  assert.equal(h.followups.length,0)
+  const transfer=await h.execute('transfer read')
+  assert.equal(transfer.kind,'error');assert.doesNotMatch(transfer.text,/陈列目录|display-original/u)
+  await h.user('目标：校对新海报。')
+  const replaced=await h.execute('panel');assert.match(replaced.text,/校对新海报/u)
+  assert.doesNotMatch(replaced.text,/先前登记的任务仍保留|陈列目录|display-original/u)
+})
+test('unknown scope has no prior marker without a declared task, and native scope boundaries retire retained metadata',async t=>{
+  const marker=/先前登记的任务仍保留/u
+  for(const mode of ['no-task','ordinary-first','guest','branch','reset','host-goal-change','new-session']){
+    const cwd=await project(t),h=harness(cwd,{autoProbe:false});t.after(h.close)
+    if(mode!=='no-task'){
+      await h.user(mode==='ordinary-first'?'Please prepare an index.':'目标：编制地图。')
+    }
+    await h.user('The weather has changed.')
+    if(mode==='guest'){await h.user('Guest update.',{kind:'user',principal:{kind:'guest'}});await h.user('继续')}
+    if(mode==='branch'){await writeFile(join(cwd,'.git','HEAD'),'ref: refs/heads/other\n')}
+    if(mode==='reset')await h.execute('reset')
+    if(mode==='host-goal-change')await h.session.append('goal/change',{kind:'goal/change',operation:'clear'})
+    const reader=mode==='new-session'?harness(cwd,{autoProbe:false}):h
+    if(reader!==h)t.after(reader.close)
+    assert.doesNotMatch((await reader.execute('panel')).text,marker,mode)
+  }
+})
+
+// Drive the public command lifecycle against synthetic sessions. The ordinary reset
+// reply is unchanged; this contract covers only retirement of the previous-task hint.
+for (const mode of ['success', 'failed', 'cancelled', 'no-run', 'guest-run', 'guest-peer',
+    'other-command', 'other-completion', 'new-task', 'cancel-before-done', 'superseded-run', 'active-then-unknown', 'active-failed']) {
+  test('previous-task hint follows the originating completed owner reset: ' + mode, async t => {
+    const h = harness(await project(t), {autoProbe:false}); t.after(h.close)
+    const marker = /先前登记的任务仍保留/u
+    const visible = async () => marker.test((await h.execute('panel')).text)
+    const park = () => h.user('The weather changed.')
+    await h.user('目标：检查文具。')
+    if (!mode.startsWith('active-')) await park()
+    const id = 'reset-command'
+    if (mode !== 'no-run') {
+      await h.session.append('command/run', {name:'guard', commandId:id,
+        args:mode === 'other-command' ? 'status' : 'reset',
+        source:mode === 'guest-run' ? {kind:'user', principal:{kind:'guest'}} : {kind:'user'}})
+    }
+    if (mode === 'guest-peer') h.ctx.invocation = {peer:{principal:{kind:'guest'}}}
+    const controller = new AbortController()
+    const signal = mode === 'cancelled' ? AbortSignal.abort() : controller.signal
+    const response = await h.runHandler('reset', id, signal)
+    delete h.ctx.invocation
+    assert.equal(response.kind, 'success') // legacy self-check reset response is not an owner receipt
+    if (mode === 'superseded-run') {
+      await h.session.append('command/run', {name:'guard',commandId:id,source:{kind:'user'},args:'status'})
+    }
+    if (mode === 'cancel-before-done') controller.abort()
+    if (mode.startsWith('active-')) await park()
+    if (mode === 'new-task') {
+      await h.user('目标：校对另一份手册。')
+      await park()
+    }
+    assert.equal(await visible(), true, 'no retirement before completion')
+    await h.session.append('command/done', {
+      commandId:mode === 'other-completion' ? 'other-command' : id,
+      kind:mode.endsWith('failed') ? 'error' : 'success', text:response.text})
+    assert.equal(await visible(), !['success','active-then-unknown'].includes(mode))
+  })
+}
