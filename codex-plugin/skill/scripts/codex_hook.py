@@ -215,7 +215,7 @@ def handle(payload, state_dir=None):
             return {"systemMessage": execute(memory[1] or "", state, state_dir)}
         if re.search(r"(?:\bguard|\$ctx-guard)\s+memory\b", payload["prompt"], re.I):
             return {"systemMessage": "项目记忆命令须单独输入。未处理或加入任务卡。"}
-        query = re.fullmatch(r"(?:/?guard|\$ctx-guard) (card|pack|panel|(?:find|read)(?: .*)?)", payload["prompt"].strip(), re.I)
+        query = re.fullmatch(r"(?:/?guard|\$ctx-guard) (card(?: export)?|pack|panel|(?:find|read)(?: .*)?)", payload["prompt"].strip(), re.I)
         match = re.fullmatch(r"(?:/?guard|\$ctx-guard)(?:\s+(status|状态|show|check))?",
                              payload["prompt"].strip(), re.IGNORECASE)
         if match:
@@ -424,6 +424,8 @@ def handle(payload, state_dir=None):
             if not state or not context_card.same_scope(state, tool_cwd):
                 return context(event, "任务或分支范围未确认。请在原范围核对，切换任务用 新任务：目标。")
             answer = context_card.show(state, query[1], request_filter=task_request)
+            if query[1].casefold() == "card export":
+                return {"systemMessage": answer}
             if query[1] == "panel" and state.get("epoch", 0) > 0:
                 answer += behavior_check.status(state, context_card.entries(state))
             return context(event, answer)
