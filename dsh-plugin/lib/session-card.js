@@ -162,6 +162,40 @@ export function readSessionCard(session, pins, scope) {
   }
 }
 
+// The manual draft consumes the same current card as the panel. Source text is
+// reference material, never a verified outcome or an execution grant.
+export function handoffCardSections(card) {
+  const safe = (row) => typeof row?.text === 'string' && row.text !== '' && !privateOrAuthority(row.text)
+  const items = (card?.items ?? []).filter(safe)
+  const facts = (card?.facts ?? []).filter(safe)
+  const cite = (row) => `[${row.id}] ${row.text}${row.source?.id ? ' · 来源 ' + row.source.id : ''}${row.version ? ' · v' + row.version : ''}`
+  const stated = (kind) => facts.filter(row => row.kind === kind && row.status === 'stated')
+  const goal = items.find(row => row.kind === 'goal' || row.kind === 'correction')
+  const naturalGoals = stated('goal')
+  const objective = goal ?? (naturalGoals.length === 1 ? naturalGoals[0] : null)
+  const constraints = new Map()
+  for (const row of [...items.filter(row => row.kind === 'ban'), ...stated('constraint')]) {
+    const key = row.text.replace(/[。.!！?？;；]+$/u, '')
+    if (!constraints.has(key)) constraints.set(key, cite(row))
+  }
+  const pending = facts.filter(row => row.kind === 'pending' || row.status !== 'stated')
+    .filter(row => row.kind !== 'decision')
+    .map(row => `${row.status === 'withdrawn' ? '已撤回' : '待核验'}：${cite(row)}`)
+  if (objective === null && naturalGoals.length > 1) {
+    for (const row of naturalGoals) pending.push(`目标待确认：${cite(row)}`)
+  }
+  return {
+    objective: objective ? cite(objective) : null,
+    acceptance: stated('acceptance').map(cite),
+    decisions: facts.filter(row => row.kind === 'decision').map(row =>
+      `${row.status === 'stated' ? '用户陈述' : row.status === 'withdrawn' ? '已撤回' : '待核对'}：${cite(row)}`),
+    constraints: [...constraints.values()],
+    pending,
+    nextSteps: (card?.requirements ?? []).filter(row => safe(row) && !privateOrAuthority(row.step))
+      .map(row => `步骤 ${row.step} 待核验：${cite(row)}`),
+  }
+}
+
 function excerpt(text, max) {
   const chars = Array.from(text)
   return chars.length <= max ? text : `${chars.slice(0, max).join('')}…`

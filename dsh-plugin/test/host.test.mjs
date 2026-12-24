@@ -1856,14 +1856,10 @@ test('host wires the projection, command, and legacy in-conversation probe', asy
   assert.equal(harness.injections.length, 1)
   assert.ok(harness.injections[0].content[0].text.includes('上下文交接哨兵'))
 
+  // This legacy harness invokes a handler without a committed owner command.
   const handoff = await harness.commands.get('guard').handler({ agent: harness.agent, rawInput: 'handoff draft' })
-  assert.equal(handoff.kind, 'success')
-  assert.match(handoff.text, /上下文交接单/)
-  const fileMatch = /交接单已写入：\n(.+\.md)/.exec(handoff.text)
-  assert.ok(fileMatch !== null)
-  const content = await readFile(fileMatch[1], 'utf8')
-  assert.match(content, /不要改动 dsh-context 包/)
-  assert.match(content, /新对话开场白/)
+  assert.equal(handoff.kind, 'error')
+  assert.match(handoff.text, /所有者命令/)
 
   for (const cleanup of harness.cleanups) cleanup()
 })
