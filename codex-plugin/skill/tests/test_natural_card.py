@@ -64,6 +64,39 @@ class SpontaneousCard(unittest.TestCase):
                 for absent in case["absent"]:
                     self.assertNotIn(absent, card)
 
+    def test_pack_deduplicates_only_emitted_constraints_and_keeps_budget_fallback(self):
+        short = "Do not edit AAAAA.py"
+        long = "Do not edit " + "C" * 135 + ".py"
+        scenarios = {
+            "pack-dedup": ["Please prepare an audit report.", "Do not edit prod.py.",
+                           "Do not edit data.csv.", "What do you think?", "Sounds good, that makes sense."],
+            "pack-fallback": ["Please prepare an audit report.", short + ".",
+                              "Do not edit BBBBBBBBBB.py.", long + "."],
+        }
+        for name, messages in scenarios.items():
+            with self.subTest(name=name):
+                self.event(name, "SessionStart", source="startup")
+                for i, text in enumerate(messages):
+                    self.event(name, "UserPromptSubmit", prompt=text, turn_id=f"u{i}")
+                self.event(name, "UserPromptSubmit", prompt="guard budget 1024")
+                card = self.event(name, "UserPromptSubmit", prompt="guard card")
+                pack = self.event(name, "UserPromptSubmit", prompt="guard pack")
+                self.assertEqual(card, self.event(name, "UserPromptSubmit", prompt="guard card"))
+                if name == "pack-dedup":
+                    self.assertEqual(pack.count("Do not edit prod.py"), 1)
+                    self.assertEqual(pack.count("Do not edit data.csv"), 1)
+                    self.assertIn("Please prepare an audit report", pack)
+                    self.assertNotIn("共省略", pack)
+                else:
+                    for text in (short, "Do not edit BBBBBBBBBB.py", long):
+                        self.assertIn(text, pack)
+                    self.assertIn('"source":"u1"', pack)
+                    self.assertIn("限制未完整列出", pack)
+                    omitted = re.search(r"guard read 编号 ([a-f0-9]{16})", pack)
+                    self.assertIsNotNone(omitted)
+                    self.assertIn('"source": "u1#1"', self.event(
+                        name, "UserPromptSubmit", prompt="guard read " + omitted[1]))
+
     def test_uncertain_ban_is_never_an_independent_legacy_rule_in_card_or_recovery(self):
         name = "candidate"
         self.event(name, "SessionStart", source="startup")
