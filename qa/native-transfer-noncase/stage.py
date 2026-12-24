@@ -35,8 +35,17 @@ def run(dest):
  d=meta('@openai/codex',expected)['dist'];require(d['integrity']=='sha512-0egaEUVD25XPkHP2DdeHtL7iXxjQIHmiT3SbY0SlhUgac77ydX2N+75L08F0DGGzRhWXdn457uHYlZxvSSkupw==','linux release mismatch');b=get(d['tarball'],200_000_000);require(d['integrity']=='sha512-'+base64.b64encode(hashlib.sha512(b).digest()).decode(),'platform distribution integrity')
  bins,hashes=extract_npm(b,dest/'native')
  (dest/'binary').write_text(bins['codex']);(dest/'supply.json').write_text(json.dumps({'package':'@openai/codex','version':V,'linuxTar':hashlib.sha256(b).hexdigest(),'native':hashes,'dshLock':hashlib.sha256(lock).hexdigest()}))
+# Bounded public publisher-member inventory only. Never emit raw archive paths
+# outside the exact vendor prefix / known package root files or names with
+# control/markup characters.
+def rejected_member(ar,x,pth):
+ name=str(pth)
+ safe=(name==x.name and len(name)<=240 and (NPM_BIN_DIR.parent in pth.parents or name in ('package/package.json','package/README.md','package/LICENSE'))
+       and all(re.fullmatch(r'[A-Za-z0-9_.+-]+',part) for part in pth.parts))
+ with ar.extractfile(x) as f:digest=hashlib.file_digest(f,'sha256').hexdigest()
+ return {'path':name if safe else '[redacted]','type':'file','mode':format(x.mode & 0o7777,'04o'),'sha256':digest}
 def extract_npm(b,out):
- out.mkdir(); hashes={};bins={};unexpected=0
+ out.mkdir(); hashes={};bins={};unexpected=0;rejected=[]
  with tarfile.open(fileobj=io.BytesIO(b),mode='r:gz') as ar:
   members=ar.getmembers();require(len(members)<4000 and sum(max(0,x.size) for x in members)<1_500_000_000,'unbounded package')
   for x in members:
@@ -51,15 +60,17 @@ def extract_npm(b,out):
    else:
     n=None
     if NPM_BIN_DIR in pth.parents or pth.name in BIN or (x.mode & 0o111 and pth not in NPM_EXEC_RESOURCES):
-     unexpected+=1;continue
+     unexpected+=1
+     if len(rejected)<128:rejected.append(rejected_member(ar,x,pth))
+     continue
    target=out/pth;target.parent.mkdir(parents=True,exist_ok=True)
    with target.open('xb') as f:shutil.copyfileobj(ar.extractfile(x),f)
    if x.mode & 0o111:target.chmod(0o755)
    if n:
     with target.open('rb') as f:hsh=hashlib.file_digest(f,'sha256').hexdigest()
     hashes[n]=hsh;bins[n]=str(target)
- # Fixed, bounded diagnostic: never print archive-controlled paths or contents.
- print(json.dumps({'package':'@openai/codex','version':V+'-linux-x64','expected':{n:{'path':str(NPM_BIN_DIR/n),'sha256':h} for n,h in NPM_REQUIRED.items()},'present':hashes,'unexpectedBinaryCount':unexpected}),flush=True)
+ # Fixed, bounded diagnostic: only validated public member paths and digests, no contents.
+ print(json.dumps({'package':'@openai/codex','version':V+'-linux-x64','expected':{n:{'path':str(NPM_BIN_DIR/n),'sha256':h} for n,h in NPM_REQUIRED.items()},'present':hashes,'unexpectedBinaryCount':unexpected,'rejectedMembers':rejected,'rejectedMembersTruncated':unexpected>len(rejected)}),flush=True)
  require(not unexpected,'unexpected native binary in pinned npm layout')
  require(set(bins)==set(NPM_REQUIRED),'published npm two-binary layout missing')
  require(hashes==NPM_REQUIRED,'native binary digest mismatch')

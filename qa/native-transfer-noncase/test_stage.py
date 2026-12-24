@@ -57,7 +57,22 @@ class PublisherLayout(unittest.TestCase):
   for n in ('package/vendor/x86_64-unknown-linux-musl/bin/codex-exec-server','package/vendor/x86_64-unknown-linux-musl/bin/unknown','package/decoy/codex','package/codex-decoy'):
    out=json.loads(self.check(self.entries+[(n,b'synthetic unexpected',0o755)],'unexpected native binary'))
    self.assertEqual(out['unexpectedBinaryCount'],1)
-   self.assertNotIn(n,json.dumps(out))
+   self.assertEqual(len(out['rejectedMembers']),1)
+   detail=out['rejectedMembers'][0]
+   expected=n if n.startswith('package/vendor/x86_64-unknown-linux-musl/') else '[redacted]'
+   self.assertEqual(detail,{'path':expected,'type':'file','mode':'0755','sha256':hashlib.sha256(b'synthetic unexpected').hexdigest()})
+   self.assertFalse(out['rejectedMembersTruncated'])
+   self.assertNotIn('synthetic unexpected',json.dumps(out))
+ def test_inventory_has_bounded_count_and_sanitized_path(self):
+  prefix='package/vendor/x86_64-unknown-linux-musl/bin/'
+  entries=[(prefix+'extra'+str(i),b'opaque',0o755) for i in range(130)]
+  entries.insert(0,(prefix+'unsafe\nname',b'opaque',0o755))
+  out=json.loads(self.check(self.entries+entries,'unexpected native binary'))
+  self.assertEqual(out['unexpectedBinaryCount'],131)
+  self.assertEqual(len(out['rejectedMembers']),128)
+  self.assertTrue(out['rejectedMembersTruncated'])
+  self.assertEqual(out['rejectedMembers'][0]['path'],'[redacted]')
+  self.assertNotIn('unsafe',json.dumps(out))
  def test_exact_paths_missing_or_duplicate_fail(self):
   self.check(self.entries[:1],'layout missing')
   self.check(self.entries+self.entries[:1],'duplicate native binary')
