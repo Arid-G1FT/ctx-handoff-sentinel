@@ -4,6 +4,12 @@ from pathlib import Path
 HERE=Path(__file__).resolve().parent
 V='0.172.0-alpha.2'; REG='registry.npmjs.org'
 BIN={'codex':'b8c20a7af7f4608bd02dea61981fa42de10e49101ae19bfa9bff1ed6bc400ec0','codex-exec-server':'7d6feec137d346f23c80de7b663b41c11a8bdd55ee2ad92d7376b48740e5e34e','codex-code-mode-host':'9e405bebceecda7cbcdebd5aa42e32528216344eb5cf1dca32adcafba0d64930'}
+# Official tagged npm publisher omits the standalone exec-server (same function
+# lives in the entrypoint); retain all standalone hashes without accepting it.
+NPM_BIN_DIR=Path('package/vendor/x86_64-unknown-linux-musl/bin')
+NPM_REQUIRED={n:BIN[n] for n in ('codex','codex-code-mode-host')}
+NPM_LAYOUT={NPM_BIN_DIR/n:n for n in NPM_REQUIRED}
+NPM_EXEC_RESOURCES={NPM_BIN_DIR.parent/'codex-path/rg',NPM_BIN_DIR.parent/'codex-resources/bwrap'}
 def require(pred,reason):
  if not pred:raise ValueError(reason)
 class NoRedirect(h.HTTPRedirectHandler):
@@ -27,17 +33,35 @@ def run(dest):
  require(alias=='npm:@openai/codex@'+expected,'no exact supported Linux x64 publisher alias; BLOCK')
  require(m['dist']['integrity']=='sha512-FCofgM0GJgVCm+FMJ/1oku+vHrbpxD9LZlDrws/GYZw1e+cn1yj0jfAJztBZtLHDhaZmsA/QCWrOq2A8HYdfQQ==','wrapper release mismatch')
  d=meta('@openai/codex',expected)['dist'];require(d['integrity']=='sha512-0egaEUVD25XPkHP2DdeHtL7iXxjQIHmiT3SbY0SlhUgac77ydX2N+75L08F0DGGzRhWXdn457uHYlZxvSSkupw==','linux release mismatch');b=get(d['tarball'],200_000_000);require(d['integrity']=='sha512-'+base64.b64encode(hashlib.sha512(b).digest()).decode(),'platform distribution integrity')
- out=dest/'native';out.mkdir(); hashes={};bins={}
+ bins,hashes=extract_npm(b,dest/'native')
+ (dest/'binary').write_text(bins['codex']);(dest/'supply.json').write_text(json.dumps({'package':'@openai/codex','version':V,'linuxTar':hashlib.sha256(b).hexdigest(),'native':hashes,'dshLock':hashlib.sha256(lock).hexdigest()}))
+def extract_npm(b,out):
+ out.mkdir(); hashes={};bins={};unexpected=0
  with tarfile.open(fileobj=io.BytesIO(b),mode='r:gz') as ar:
   members=ar.getmembers();require(len(members)<4000 and sum(max(0,x.size) for x in members)<1_500_000_000,'unbounded package')
   for x in members:
    require(x.isdir() or x.isfile(),'unsupported distribution link');pth=Path(x.name);require(not pth.is_absolute() and '..' not in pth.parts,'archive path')
    if not x.isfile():continue
+   # No unexpected files in the entrypoint bin directory, and no renamed /
+   # duplicate known Codex binaries elsewhere. rg and bwrap are separate
+   # official resource files covered by the pinned full tarball SRI.
+   if pth in NPM_LAYOUT:
+    n=NPM_LAYOUT[pth];require(n not in bins,'duplicate native binary')
+    require(bool(x.mode & 0o111),'native binary not executable')
+   else:
+    n=None
+    if NPM_BIN_DIR in pth.parents or pth.name in BIN or (x.mode & 0o111 and pth not in NPM_EXEC_RESOURCES):
+     unexpected+=1;continue
    target=out/pth;target.parent.mkdir(parents=True,exist_ok=True)
    with target.open('xb') as f:shutil.copyfileobj(ar.extractfile(x),f)
    if x.mode & 0o111:target.chmod(0o755)
-   if target.name in BIN:
-    hsh=hashlib.file_digest(target.open('rb'),'sha256').hexdigest();require(hsh==BIN[target.name] and target.name not in bins,'native binary digest mismatch');bins[target.name]=str(target);hashes[target.name]=hsh
- require(set(bins)==set(BIN),'published layout binary parity unknown; stop without substituting vendor binary')
- (dest/'binary').write_text(bins['codex']);(dest/'supply.json').write_text(json.dumps({'package':'@openai/codex','version':V,'linuxTar':hashlib.sha256(b).hexdigest(),'native':hashes,'dshLock':hashlib.sha256(lock).hexdigest()}))
+   if n:
+    with target.open('rb') as f:hsh=hashlib.file_digest(f,'sha256').hexdigest()
+    hashes[n]=hsh;bins[n]=str(target)
+ # Fixed, bounded diagnostic: never print archive-controlled paths or contents.
+ print(json.dumps({'package':'@openai/codex','version':V+'-linux-x64','expected':{n:{'path':str(NPM_BIN_DIR/n),'sha256':h} for n,h in NPM_REQUIRED.items()},'present':hashes,'unexpectedBinaryCount':unexpected}),flush=True)
+ require(not unexpected,'unexpected native binary in pinned npm layout')
+ require(set(bins)==set(NPM_REQUIRED),'published npm two-binary layout missing')
+ require(hashes==NPM_REQUIRED,'native binary digest mismatch')
+ return bins,hashes
 if __name__=='__main__':run(Path(sys.argv[1]).resolve())

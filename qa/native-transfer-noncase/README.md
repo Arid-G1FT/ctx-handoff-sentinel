@@ -18,7 +18,14 @@ protection/trigger tests, which remain unchanged in their own original kit. New
 ordinary-fixture boundary tests are independent. No product source is changed.
 
 Acquisition is separated from runtime. The stock Codex Linux0.172.0-alpha.2 wrapper,
-platform tar integrity and all three binary hashes are exact; Node24.24.0,
+platform tar integrity and the two shipped Linux entrypoint/code-mode-host hashes
+are exact. The tagged [npm publisher](https://github.com/openai/codex/blob/rust-v0.172.0-alpha.2/codex-cli/scripts/build_npm_package.py)
+explicitly omits the redundant standalone exec-server, while the tagged
+[package layout](https://github.com/openai/codex/blob/rust-v0.172.0-alpha.2/scripts/codex_package/layout.py)
+and [wrapper](https://github.com/openai/codex/blob/rust-v0.172.0-alpha.2/codex-cli/bin/codex.js)
+establish the bin paths. The fixture does not invoke standalone exec-server.
+Unexpected binary names/locations, missing entrypoints and changed hashes fail
+closed; the full pinned tar SRI retains integrity of other resources. Node24.24.0,
 DSH0.2.2-rc.5 and 741 integrity-pinned public dependency entries are exact.
 Python3.12.16 is supplied by pinned official setup-python. No npm install scripts,
 provider credentials, Git persistence, user data, private branches or sealed examples.

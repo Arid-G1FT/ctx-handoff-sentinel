@@ -1,4 +1,5 @@
-import unittest,io
+import unittest,io,tarfile,hashlib,tempfile,json,contextlib
+from pathlib import Path
 from unittest.mock import Mock,patch
 from email.message import Message
 import stage
@@ -27,4 +28,42 @@ class RegistryTransport(unittest.TestCase):
    with self.assertRaises(ValueError):stage.get(url,2)
    response.geturl.return_value=url;response.read.return_value=b'over'
    with self.assertRaises(ValueError):stage.get(url,2)
+class PublisherLayout(unittest.TestCase):
+ # Synthetic inert bytes verify layout/digest controls, not actual distribution.
+ def setUp(self):
+  self.entries=[('package/vendor/x86_64-unknown-linux-musl/bin/codex',b'fixture entry',0o755),('package/vendor/x86_64-unknown-linux-musl/bin/codex-code-mode-host',b'fixture host',0o755)]
+  self.hashes={Path(n).name:hashlib.sha256(b).hexdigest() for n,b,_ in self.entries}
+ def check(self,entries,err=None):
+  archive=io.BytesIO()
+  with tarfile.open(fileobj=archive,mode='w:gz') as ar:
+   for n,b,mode in entries:
+    info=tarfile.TarInfo(n);info.mode=mode;info.size=len(b);ar.addfile(info,io.BytesIO(b))
+  with tempfile.TemporaryDirectory() as d,patch.object(stage,'NPM_REQUIRED',self.hashes),contextlib.redirect_stdout(io.StringIO()) as output:
+   if err:
+    with self.assertRaisesRegex(ValueError,err):stage.extract_npm(archive.getvalue(),Path(d)/'native')
+   else:
+    bins,hashes=stage.extract_npm(archive.getvalue(),Path(d)/'native')
+    self.assertEqual(hashes,self.hashes)
+    self.assertEqual({n:Path(v).read_bytes() for n,v in bins.items()},{Path(n).name:b for n,b,_ in self.entries})
+   return output.getvalue()
+ def test_publisher_omits_standalone_and_retains_two_exact_bins(self):
+  self.assertEqual(set(stage.NPM_REQUIRED),{'codex','codex-code-mode-host'})
+  self.assertEqual(stage.NPM_REQUIRED['codex'],'b8c20a7af7f4608bd02dea61981fa42de10e49101ae19bfa9bff1ed6bc400ec0')
+  self.assertEqual(stage.NPM_REQUIRED['codex-code-mode-host'],'9e405bebceecda7cbcdebd5aa42e32528216344eb5cf1dca32adcafba0d64930')
+  out=json.loads(self.check(self.entries+[('package/vendor/x86_64-unknown-linux-musl/codex-path/rg',b'rg fixture',0o755)]))
+  self.assertEqual(out['present'],self.hashes)
+  self.assertEqual(out['unexpectedBinaryCount'],0)
+ def test_standalone_or_unexpected_bins_fail_closed_and_no_paths_leak(self):
+  for n in ('package/vendor/x86_64-unknown-linux-musl/bin/codex-exec-server','package/vendor/x86_64-unknown-linux-musl/bin/unknown','package/decoy/codex','package/codex-decoy'):
+   out=json.loads(self.check(self.entries+[(n,b'synthetic unexpected',0o755)],'unexpected native binary'))
+   self.assertEqual(out['unexpectedBinaryCount'],1)
+   self.assertNotIn(n,json.dumps(out))
+ def test_exact_paths_missing_or_duplicate_fail(self):
+  self.check(self.entries[:1],'layout missing')
+  self.check(self.entries+self.entries[:1],'duplicate native binary')
+  self.check([('package/bin/codex',b'fixture entry',0o755),self.entries[1]],'unexpected native binary')
+ def test_digest_and_executable_fail_closed(self):
+  n,b,m=self.entries[0]
+  self.check([(n,b'altered',m),self.entries[1]],'native binary digest mismatch')
+  self.check([(n,b,0o644),self.entries[1]],'native binary not executable')
 if __name__=='__main__':unittest.main(verbosity=2)
