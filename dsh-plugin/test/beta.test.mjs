@@ -907,7 +907,8 @@ test('task boundaries exclude old same-line bans, ineligible peer turns and quot
   assert.doesNotMatch(result.text,/visitor list/u)
   await h.user('New task: Please summarize the example report.')
   result = await h.execute('panel')
-  assert.doesNotMatch(result.text,/New task: Prepare the inventory/u)
+  assert.match(result.text,/历史参考：.*New task: Prepare the inventory/u)
+  assert.doesNotMatch(result.text,/目标（原话.*New task: Prepare the inventory|visitor list/u)
   assert.equal((await h.execute('read n1-1-2')).kind,'error')
 })
 test('multi-line negative conditions are never shortened into unconditional rules', async t => {
@@ -1139,4 +1140,28 @@ test('manual draft projection excludes known credential/grant and labels uncerta
   assert.match(sections.decisions[1],/已撤回/)
   assert.match(sections.pending[0],/待核验/)
   assert.ok(!sections.constraints.some(row => row.includes('考虑')))
+})
+
+test('suspended task retains only old reference, not ambiguous message or active authority', async t => {
+  const cwd=await project(t); const h=harness(cwd,{autoProbe:false}); t.after(h.close)
+  await h.user('目标：整理公开材料\n我们决定使用 12 个匿名样本\n不要修改 demo.md')
+  const ambiguous=h.session.seq
+  await h.user('我们决定将匿名示例数从 12 改为 8。\n继续，交付一页发布前核验清单。')
+  const panel=(await h.execute('panel')).text
+  assert.match(panel,/上次已确认的任务（历史参考，不是当前目标、最新约束或授权）/u)
+  assert.match(panel,new RegExp('read m'+ambiguous))
+  assert.match(panel,/历史参考：.*12 个匿名样本/u)
+  assert.doesNotMatch(panel,/改为 8/u)
+  assert.match((await h.execute('read m'+ambiguous)).text,/改为 8/u)
+  assert.deepEqual(await h.step(),[])
+  await h.execute('pin 不要开启新发布')
+  assert.doesNotMatch((await h.execute('panel')).text,/历史参考：.*开启新发布/u)
+  const draft=await h.execute('handoff draft')
+  assert.equal(draft.kind,'success')
+  const file=/交接单已写入：\n(.+\.md)/.exec(draft.text)?.[1]
+  const md=await readFile(file,'utf8')
+  assert.match(md,new RegExp('read m'+ambiguous))
+  assert.doesNotMatch(md,/12 个匿名样本|改为 8/u)
+  await h.user('目标：新的隔离任务')
+  assert.doesNotMatch((await h.execute('panel')).text,/公开材料|12 个匿名样本/u)
 })

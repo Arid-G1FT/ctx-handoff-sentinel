@@ -86,7 +86,7 @@ export function captureTaskBoundary(text, existing = false) {
 
 /** Select explicit facts from the owned log. Other text remains available by lookup. */
 export function readSessionCard(session, pins, scope) {
-  const { first = 0, line: firstLine = 0, clause: firstClause = 0 } = scope ?? {}
+  const { first = 0, line: firstLine = 0, clause: firstClause = 0, through = Infinity } = scope ?? {}
   const facts = []
   const items = new Map()
   const requirements = new Map()
@@ -94,6 +94,7 @@ export function readSessionCard(session, pins, scope) {
   let candidateGoal = null
   for (const event of ownEvents(session)) {
     if (event.seq < first) continue
+    if (event.seq > through) break
     const original = userText(event)
     if (!original || containsCredential(original)) continue
     const text = beforeReference(original) || original
@@ -149,7 +150,7 @@ export function readSessionCard(session, pins, scope) {
   // Pins are a separate explicit control; only owned pin receipts may appear.
   const owned = session.inheritedEventCount ?? (session.header?.isSeeded ? session.seq : 0)
   for (const pin of pins) {
-    if (Number.isSafeInteger(owned) && pin.seq >= Math.max(owned, first)) {
+    if (Number.isSafeInteger(owned) && pin.seq >= Math.max(owned, first) && pin.seq <= through) {
       items.set(`p${pin.seq}`, { id: `p${pin.seq}`, seq: pin.seq, kind: 'ban', text: pin.text })
     }
   }
