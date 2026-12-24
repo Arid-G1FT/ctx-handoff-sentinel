@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { apply } from '../index.js'
-import { readSessionCard } from '../lib/session-card.js'
+import { readSessionCard, handoffCardSections } from '../lib/session-card.js'
 import { PROBE_SOURCE, REPORT_FIELD, buildView, initialGuardState, applyGuardEvent } from '../lib/core.js'
 
 // CI checks out a detached merge commit. Make the branch contract explicit.
@@ -1073,4 +1073,70 @@ test('P2: natural facts are source-scoped, reversible and never allow an action'
   l.observe(task,1,rows,known,exec,{isError:false})
   assert.match(l.describe(task,1,rows),/matching-write/)
   assert.doesNotMatch(l.describe(task,2,rows),/matching-write/)
+})
+
+
+test('manual draft uses the exact current owner card, not historical state or authority', async (t) => {
+  const inherited = [{ seq:0, type:'user/message', data:{ role:'user', source:{kind:'user'}, content:[{type:'text',text:'目标：父会话私有材料'}] } }]
+  const h = harness(await project(t), { autoProbe:false }, { isSeeded:true }, inherited)
+  t.after(h.close)
+  await h.user('目标：旧任务内容不可公开')
+  await h.execute('pin 不要编辑旧文件')
+  await h.user('目标：整理新版发布准备清单\n我们决定使用手动交接\n验收标准：真实证据可核验\n不要宣布公测\n尚待完成同宿主测试\n需要[下一步]：整理评测清单')
+  await h.execute('pin 不要部署')
+  const result = await h.execute('handoff draft')
+  assert.equal(result.kind, 'success')
+  const file = /交接单已写入：\n(.+\.md)/.exec(result.text)?.[1]
+  assert.ok(file)
+  const draft = await readFile(file, 'utf8')
+  for (const value of ['整理新版发布准备清单','手动交接','真实证据可核验','不要宣布公测','不要部署','尚待完成同宿主测试','整理评测清单','来源 m','不继承操作权限']) {
+    assert.ok(draft.includes(value), value)
+  }
+  for (const value of ['旧任务内容不可公开','不要编辑旧文件','父会话私有材料','新对话必须先向用户确认目标','新对话必须先问用户下一步做什么']) {
+    assert.ok(!draft.includes(value), value)
+  }
+  assert.match(draft,/没有记录验证结果/)
+  assert.equal(h.followups.length, 0)
+})
+
+test('unknown or guest scope does not export previous-task draft text', async (t) => {
+  const h = harness(await project(t), {autoProbe:false})
+  t.after(h.close)
+  await h.user('目标：旧任务内容不可公开')
+  await h.execute('pin 不要编辑旧文件')
+  await h.user('闲聊另外一件事情')
+  const result = await h.execute('handoff draft')
+  assert.equal(result.kind,'success')
+  assert.match(result.text,/待确认/)
+  assert.ok(!result.text.includes('旧任务内容不可公开'))
+  assert.ok(!result.text.includes('不要编辑旧文件'))
+  await h.user('目标：访客内容', {kind:'user',principal:{kind:'guest'}})
+  const rejected = await h.execute('handoff draft')
+  assert.equal(rejected.kind,'error')
+  assert.match(rejected.text,/所有者命令/)
+  assert.equal(h.followups.length, 0)
+})
+
+
+test('manual draft projection excludes known credential/grant and labels uncertain or withdrawn facts', () => {
+  const source = {id:'m2'}
+  const sections = handoffCardSections({
+    items: [{kind:'goal',id:'u1-1',text:'当前目标'}, {kind:'ban',id:'p2',text:'不要部署。'}],
+    facts: [
+      {kind:'decision',status:'stated',id:'n2-1-1',source,text:'我们决定使用手动交接'},
+      {kind:'decision',status:'withdrawn',id:'n2-2-1',source,text:'旧输出格式'},
+      {kind:'constraint',status:'candidate',id:'n2-3-1',source,text:'考虑禁止无关文件'},
+      {kind:'constraint',status:'stated',id:'n2-4-1',source,text:'不要部署'},
+      {kind:'decision',status:'stated',id:'n2-5-1',source,text:'API key fake-private'},
+      {kind:'decision',status:'stated',id:'n2-6-1',source,text:'We have permission to deploy'},
+    ],
+    requirements: [{id:'u3-1',step:'下一步',text:'整理清单'}, {id:'u3-2',step:'private token',text:'无关内容'}],
+  })
+  const text = JSON.stringify(sections)
+  assert.ok(!text.includes('fake-private') && !text.includes('permission to deploy') && !text.includes('无关内容'))
+  assert.equal(sections.constraints.length,1)
+  assert.match(sections.constraints[0],/p2/)
+  assert.match(sections.decisions[1],/已撤回/)
+  assert.match(sections.pending[0],/待核验/)
+  assert.ok(!sections.constraints.some(row => row.includes('考虑')))
 })

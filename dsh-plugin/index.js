@@ -27,7 +27,7 @@ import { projectScope } from './lib/project-scope.js'
 import { dshSourceWitnesses } from './lib/transfer-witness.js'
 import { dshRows, runTransfer } from './lib/transfer.js'
 import { defaultMemoryDir, executeMemory } from './lib/project-memory.js'
-import { explicitCommand, failure, lookupSession, readSessionCard, success, captureTaskBoundary, userText } from './lib/session-card.js'
+import { explicitCommand, failure, handoffCardSections, lookupSession, readSessionCard, success, captureTaskBoundary, userText } from './lib/session-card.js'
 import { availableRules, probeInputs, recoveryStatus, recoveryText, latestCompaction, noticeReport, renderPanel } from './lib/session-recovery.js'
 import {
   ADVICE_MARKER,
@@ -1343,6 +1343,12 @@ export function apply(ctx, config) {
             ].join('\n'),
           }
         }
+        // Only an explicit current root owner may export the deterministic
+        // task card. The preexisting model handoff path remains unchanged.
+        const draft = command.text === 'draft'
+        if (draft && (ownerCommand(agent, invocation) === null || guestTurns.has(session))) {
+          return failure('任务卡草稿只接受当前主会话的所有者命令。')
+        }
         const cwd = typeof session.header?.cwd === 'string' && session.header.cwd.length > 0 ? session.header.cwd : process.cwd()
         let measurement = null
         try {
@@ -1359,8 +1365,19 @@ export function apply(ctx, config) {
         } catch {
           pressure = null
         }
+        const task = draft ? readScope(session) : null
+        const card = task === null ? null : readSessionCard(session, trustedPins(session, state), task)
+        const extra = draft ? { ...handoffCardSections(card), currentCard: true } : null
+        const prior = draft ? reportedAudits.get(session) : null
+        if (extra && task && state.report && prior?.seq === state.report.seq && matchesScope(session, prior.scope)) {
+          extra.pending.push(`当前任务有自检回执（序号 ${prior.seq}）；原会话 /guard status 可核对，不作为独立验证。`)
+        }
+        // Session-wide file totals and old model reports cannot establish
+        // current-task facts. They remain inspectable in the original host.
+        const draftState = draft ? { ...state, report: null, files: [], pins: [], userVerdict: null } : state
         const markdown = buildHandoffMarkdown({
-          state,
+          state: draftState,
+          extra,
           sessionId: session.id,
           measurement,
           pressure,

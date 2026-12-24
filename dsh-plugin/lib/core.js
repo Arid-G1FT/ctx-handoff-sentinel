@@ -1517,6 +1517,7 @@ export function buildHandoffMarkdown({ state, sessionId, measurement = null, pre
   const nextSteps = pickList(extra?.nextSteps, []).filter((item) => typeof item === 'string' && item.trim().length > 0)
   const acceptance = pickList(extra?.acceptance, []).filter((item) => typeof item === 'string' && item.trim().length > 0)
   const extraConstraints = pickList(extra?.constraints, []).filter((item) => typeof item === 'string' && item.trim().length > 0)
+  const pending = pickList(extra?.pending, [])
   const reportConstraints = report === null ? [] : report.constraints
   const nextStep = fill(report?.nextStep)
 
@@ -1524,6 +1525,7 @@ export function buildHandoffMarkdown({ state, sessionId, measurement = null, pre
   lines.push('')
   lines.push(`- 会话：\`${sessionId}\``)
   lines.push(`- 生成：${now}`)
+  if (extra?.currentCard === true) lines.push('- 本地当前任务卡草稿：用户陈述及来源仅供核对，未独立验证，不继承操作权限；分享前请人工核查。未记录的事项保持未知，可在原会话用 /guard read 核对来源。')
   if (state.request !== null) {
     const window = typeof state.request.contextWindow === 'number' ? ` / 窗口 ${state.request.contextWindow}` : ''
     lines.push(`- 模型：${state.request.provider ?? '?'}/${state.request.model ?? '?'}${window}`)
@@ -1570,12 +1572,12 @@ export function buildHandoffMarkdown({ state, sessionId, measurement = null, pre
   lines.push('## 2. 当前状态')
   lines.push('')
   lines.push('### 已完成')
-  if (done.length === 0) lines.push('- （模型未提供；请对照文件清单与 git 状态补全）')
+  if (done.length === 0) lines.push(extra?.currentCard === true ? '- （当前卡未记录可核验的已完成事项；在原会话核对证据。）' : '- （模型未提供；请对照文件清单与 git 状态补全）')
   else for (const item of done) lines.push(`- ${item}`)
   lines.push('')
   lines.push('### 已验证')
   if (verified.length === 0 && (report === null || report.verify.length === 0)) {
-    lines.push('- （没有记录验证结果；交接前至少跑一遍验证命令）')
+    lines.push(extra?.currentCard === true ? '- （没有记录验证结果；按当前范围核对原始证据。）' : '- （没有记录验证结果；交接前至少跑一遍验证命令）')
   } else if (verified.length === 0) {
     lines.push('- 只有验证命令、没有结果记录：交接后必须先跑一遍再开始改动。')
   } else {
@@ -1616,7 +1618,7 @@ export function buildHandoffMarkdown({ state, sessionId, measurement = null, pre
   lines.push('## 4. 涉及文件清单（路径 + 改了什么 + 为什么）')
   lines.push('')
   if (report === null) {
-    lines.push('- （没有结构化自检报告；以下只有原生写入记录，改动原因需人工补全）')
+    lines.push(extra?.currentCard === true ? '- （当前卡未提供可核验的文件清单；未默认导出会话级历史文件。）' : '- （没有结构化自检报告；以下只有原生写入记录，改动原因需人工补全）')
   } else if (report.files.length === 0) {
     lines.push('- ⚠️ 自检报告没有列出任何文件，但本会话有原生写入记录（见下）。先运行 `/guard check` 重新核对。')
   } else {
@@ -1643,8 +1645,13 @@ export function buildHandoffMarkdown({ state, sessionId, measurement = null, pre
 
   lines.push('## 5. 已知坑与失败尝试')
   lines.push('')
-  if (failed.length === 0) lines.push('- （模型未提供失败尝试；最容易被漏掉，新对话不要盲目重试旧方案。）')
+  if (failed.length === 0) lines.push(extra?.currentCard === true ? '- （当前卡未记录失败尝试；不要根据缺失推断成功。）' : '- （模型未提供失败尝试；最容易被漏掉，新对话不要盲目重试旧方案。）')
   else for (const item of failed) lines.push(`- ⚠️ ${item}`)
+  if (pending.length > 0) {
+    lines.push('')
+    lines.push('未完成与待核验事项：')
+    for (const item of pending) lines.push(`- ${item}`)
+  }
   if (report !== null && report.unknowns.length > 0) {
     lines.push('')
     lines.push('不确定项：')
