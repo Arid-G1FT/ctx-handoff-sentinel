@@ -5,15 +5,15 @@ The DSH plugin market does not have a "publish" button. The market app
 — generated from the **[awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)**
 repository. Getting listed means **one PR adding one YAML file** there.
 
-## What is already done for this repo
+## Historical registry submission checklist
 
 | Requirement | Status |
 | --- | --- |
 | `package.json` declares `dsh.bundle.patch` (not just `dsh.client`) | ✅ `dsh-plugin/package.json` |
 | `cordis.patch.yml` exists next to the package | ✅ `dsh-plugin/cordis.patch.yml` |
-| Real, working code (not a placeholder) | ✅ 27 tests, CI |
+| Real, working code (not a placeholder) | Historical CI record; use current exact-commit CI for release verification |
 | Repo has the `dsh-plugin` topic | ✅ added |
-| Repo at least **1 day old** | ⏳ created `2026-11-02T15:09:14Z` → eligible from **`2026-11-03T15:09:14Z`** |
+| Repo at least **1 day old** | Historical eligibility date: `2026-11-03T15:09:14Z` |
 | Entry YAML prepared | ✅ [`market/Arid-G1FT__ctx-handoff-sentinel--dsh-plugin.yml`](../market/Arid-G1FT__ctx-handoff-sentinel--dsh-plugin.yml) |
 
 ## Submit (after the repo turns 1 day old)
@@ -75,8 +75,6 @@ update checks. To do that:
 The entry YAML does not need an `npm` field — the registry resolves it from the
 package name when the package is published.
 
-## Why we are not listed yet
+## Release verification
 
-The repo was created `2026-11-02T15:09:14Z`. The review gate rejects repos less
-than one day old (it filters out PRs opened minutes after the repo was created).
-Everything else is ready; submit on or after `2026-11-03 23:09` local time.
+The original submission checklist is historical. The repository README records the DSH market listing; check the current registry and the exact installed revision independently before claiming an update or release. Local package builds and CI are not evidence of a clean native GUI install or distribution.

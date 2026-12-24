@@ -6,11 +6,11 @@
 
 [English](README.en.md) · [中文](README.zh-CN.md)
 
-[本地公测候选 · Codex 0.2.0 / DSH 0.4.20 · Quick start](docs/ctx-guard-beta.md)
+[本地公测候选 · 插件版本 Codex 0.2.0 / DSH 0.4.20 · Quick start](docs/ctx-guard-beta.md)
 
 [本地任务卡与接手差异核对 · Offline task cards](skill/references/task-card.md)
 
-[跨宿主交接（须逐项选择、接受） · Same-device Codex ↔ DSH references](docs/51-consented-local-transfer.md)
+[可选同机引用协议（本轮公测自动跨宿主后置） · Optional same-device references](docs/51-consented-local-transfer.md)
 
 [Codex 自动压缩后的恢复检查 · Codex recovery checks](codex-plugin/README.md)
 
@@ -35,14 +35,15 @@ dsh plugin --profile desktop add github:Arid-G1FT/ctx-handoff-sentinel#path:/dsh
 
 ## What it is · 是什么
 
-Two forms of the same check:
+Native adapters and the portable skill:
 
 | | |
 | --- | --- |
 | **DeepSeek Harness plugin** | 原生插件：哨兵条、`/guard check`、fork 子代理后台自检（压缩 / 上下文压力 / 步数触发），判红时主动问是否写交接单 |
+| **Codex native plugin** | 生命周期 Hook、压缩恢复检查、手动任务卡导出；按 [原生插件安装说明](codex-plugin/README.md) 安装与核对信任状态。 |
 | **Portable Agent Skill** | Claude Code / Codex 通用 `SKILL.md` + 两个零依赖 Python 脚本，用 git 工作区做证据核对 |
 
-Both ask the same three questions and grade the answer the same way:
+The common self-check asks three questions; each native adapter documents its own evidence handling:
 
 > **A. Can it recite the immovable constraints?**
 > **B. Can it list the changed files with reasons?**
@@ -54,7 +55,9 @@ yellow.
 
 ## Get it · 获取
 
-**Clone + one-command installer** (macOS / Linux / Windows):
+**Native Codex (automatic lifecycle hooks):** follow the [marketplace build, install and Hook trust instructions](codex-plugin/README.md). The installer below only installs the portable, manually invoked skill; it does not install those hooks.
+
+**Portable skill installer** (macOS / Linux / Windows):
 
 ```sh
 git clone https://github.com/Arid-G1FT/ctx-handoff-sentinel.git
@@ -81,7 +84,7 @@ script; the skill falls back to applying the policy by hand).
 dsh plugin --profile desktop add link:"$PWD/dsh-plugin"
 ```
 
-Requires restarting the app afterwards.
+Requires a full restart afterwards. Check `/guard status`; the default DSH profile has `enabled: true` and `autoProbe: true`. See the [quick start](docs/ctx-guard-beta.md) for manual handoff; no automatic cross-host continuation is claimed.
 
 ## Read more · 详细文档
 

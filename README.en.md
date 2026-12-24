@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [中文](README.zh-CN.md)
 
-[本地公测候选 · Codex 0.2.0 / DSH 0.4.20 · Quick start](docs/ctx-guard-beta.md)
+[Local beta candidate · plugin versions Codex 0.2.0 / DSH 0.4.20 · Quick start](docs/ctx-guard-beta.md)
 
 > **Listed in the DSH plugin market** ([market page](https://awesome-dsh-plugin.com/p/Arid-G1FT/ctx-handoff-sentinel--dsh-plugin/), category `session`):
 >
@@ -15,14 +15,15 @@
 Decide **whether a conversation can still prove itself** before the context rots —
 instead of guessing from turn count, context percentage, or compaction count.
 
-This repository ships the same idea in two forms:
+This repository ships native adapters and a portable skill:
 
 | Form | For | What it is |
 | --- | --- | --- |
 | [`dsh-plugin/`](dsh-plugin) | DeepSeek Harness | Native plugin: watchdog dock, `/guard check`, background self-check in a fork subagent, verdict written back to the conversation |
+| [`codex-plugin/`](codex-plugin) | Codex | Native lifecycle hooks, recovery checks and manual task-card export; see the marketplace install and trust instructions. |
 | [`skill/`](skill) | Claude Code, Codex, any Agent Skills harness | Portable `SKILL.md` + two dependency-free Python scripts that grade the same three tests |
 
-Both follow one rule:
+The common self-check follows one rule; each native adapter documents its own evidence handling:
 
 > The number of compactions is a timestamp. The verdict is behavioral:
 > **A. can it recite the immovable constraints?**
@@ -74,10 +75,11 @@ document itself because only it knows why alternatives were rejected and what wa
 tried and failed. The document follows ten sections (authorization boundaries,
 objective and acceptance, a progress table with evidence, decisions and rejected
 options, files with reasons, traps and failed attempts, current blockers, 3–5
-next steps, constraints, and rerun commands), and the next session reads it
-instead of re-explaining the project.
+next steps, constraints, and rerun commands). Review the draft and manually provide it to the next session; it is a reference, not inherited authority.
 
-### Install the skill (for other people)
+### Install the portable skill (manual checks)
+
+For automatic Codex hooks and `guard card export`, follow the separate [native Codex marketplace installation and Hook trust guide](codex-plugin/README.md). The installer below does not install lifecycle hooks.
 
 Clone and run the installer — it copies `skill/` into the right home for Claude
 Code, Codex, or both:
@@ -97,7 +99,7 @@ install.cmd -Force
 installer from the extracted folder.
 
 **No installer?** Copy `skill/` to `~/.claude/skills/ctx-guard` (Claude Code) or
-`~/.codex/skills/ctx-guard` (Codex). That is the whole install: a folder with
+`~/.codex/skills/ctx-guard` (Codex). That is the whole portable skill install: a folder with
 `SKILL.md` plus scripts. No Node, no npm; Python 3.9+ is optional.
 
 The installer respects `CLAUDE_SKILLS_DIR` and `CODEX_HOME` when you keep skills

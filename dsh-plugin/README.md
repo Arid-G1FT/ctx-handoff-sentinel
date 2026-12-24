@@ -2,7 +2,7 @@
 
 `/guard reconcile final` 可分别核对提交、合并、测试、独立验收、实际部署。见[证据要求与示例](../docs/final-delivery.md)。
 
-[0.4.20 公测候选使用说明](../docs/ctx-guard-beta.md) · 只安装本插件即可。用 `/guard panel` 查看当前任务和待核验步骤。
+[插件 0.4.20 公测候选使用说明](../docs/ctx-guard-beta.md) · 只安装本插件即可。用 `/guard panel` 查看当前任务和待核验步骤。
 
 | 结果 | 判定 | 动作 |
 | --- | --- | --- |
@@ -72,13 +72,17 @@ dsh plugin --profile desktop add link:/path/to/ctx-handoff-sentinel/dsh-plugin
 
 ## 命令
 
-在任意对话里输入：
+安装后完全重启。profile 的 `enabled: true` 和 `autoProbe: true` 默认启用（自动自检可能花费模型调用）。用 `/guard status` 确认插件；用「目标：…」明确任务，压缩后用独立一条「继续」承接已确认任务，不把未知请求或新任务当作继续。
+
+在对话里输入：
 
 | 命令 | 作用 |
 | --- | --- |
 | `/guard check` | 立即做一次三项行为自检，**完成后直接返回完整状态**（判定 + 建议 + 报告 + 理由 + 证据），不需要再跑 `/guard status` |
 | `/guard reconcile` | 在已配置 `taskCardDir` 的本机会话中核对[任务卡与交接差异](../skill/references/task-card.md)。只回报统计，逐项结果留在本地。 |
 | `/guard` 或 `/guard status` | 只读当前状态：判定、压缩记录、自检状态、文件/约束证据（不发起自检） |
+| `/guard panel` / `/guard find <关键词>` / `/guard read <编号>` | 当前所有者核对任务卡及原话；未知任务边界时，面板可能保留上次已确认任务的历史参考，按面板给出的 `/guard read mN` 编号核查，不恢复当前目标、约束或授权。 |
+| `/guard handoff draft` | 写本地确定性草稿，不发起生成或审核模型调用；用户核对后手动交给接收会话。历史任务仅提供核查指针，不自动传输。 |
 | `/guard prompt` | 只打印自检提示词，不发送 |
 | `/guard green` / `yellow` / `red` `[原因]` | 人工记录判定；会覆盖模型的自动核对结果，并给模型注入一条简短的行为约束 |
 | `/guard pin <约束正文>` | 固定一条不可动约束；之后每次自检和交接单都会拿它核对 |
@@ -286,7 +290,7 @@ subagents / session events / client slots）。**DSH 升级后的核对清单、
 - **`/guard` 找不到**：Host 侧代码在应用启动时加载，**必须完全重启 DSH**；只刷新页面不够。
 - **Dock 没出现**：Dock 只在会话里发生过压缩、自检或判定后出现；新会话空白时故意不占位置。先 `/guard status` 或 `/guard check`。如果之前点过 `×`，状态条会一直隐藏，`/guard show` 恢复；**红色交接弹窗不依赖状态条**，隐藏时也会出现。
 - **判红但没看到弹窗**：确认已完全重启 DSH（客户端模块在启动时加载）；判红且助手空闲时，插件会唤醒一个步骤让判定立刻落盘——如果对话里没有出现这次唤醒，说明宿主还是旧版本。仍没有就 `/guard show` 或直接 `/guard handoff`。弹窗本身不依赖 dock 可见性。
-- **自动自检太吵**：把 `autoProbe` 改成 `false`，只保留 `/guard` 手动触发。
+- **自动自检太吵**：把 `autoProbe` 改成 `false`，只保留 `/guard check` 手动触发。
 - **模型没按要求输出 JSON**：Dock 会显示「已回答，待人工判定」，直接用 `/guard green|yellow|red` 记录你的判断即可；插件不会替你猜。
 - **想撤销判定**：`/guard reset` 清空自检/判定，再用 `/guard check` 重测。
 

@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [中文](README.zh-CN.md)
 
-[本地公测候选 · Codex 0.2.0 / DSH 0.4.20 · Quick start](docs/ctx-guard-beta.md)
+[本地公测候选 · 插件版本 Codex 0.2.0 / DSH 0.4.20 · Quick start](docs/ctx-guard-beta.md)
 
 > **已在 DSH 插件市场上架**（[市场页面](https://awesome-dsh-plugin.com/p/Arid-G1FT/ctx-handoff-sentinel--dsh-plugin/)，分类 `session`）：
 >
@@ -15,14 +15,15 @@
 
 在上下文开始腐烂之前，判断**这段对话还能不能自证**——而不是靠轮数、占用率或压缩次数猜。
 
-同一个东西在这里有两种形态：
+原生适配器与通用技能：
 
 | 形态 | 给谁用 | 是什么 |
 | --- | --- | --- |
 | [`dsh-plugin/`](dsh-plugin) | DeepSeek Harness | 原生插件：哨兵条、`/guard check`、压缩后在 fork 子代理里后台自检，只把判定写回对话 |
+| [`codex-plugin/`](codex-plugin) | Codex | 原生生命周期 Hook、压缩恢复检查、手动任务卡导出；按市场安装说明核对信任。 |
 | [`skill/`](skill) | Claude Code、Codex、任何 Agent Skills 宿主 | 通用 `SKILL.md` + 两个零依赖 Python 脚本，用同一套三项测试判分 |
 
-两者遵循同一条规则：
+通用自检遵循以下规则，各原生适配器的证据核对见独立说明：
 
 > 压缩次数只是时间戳，判定必须是行为测试：
 > **A. 还能不能复述不可动约束？**
@@ -58,9 +59,11 @@ dsh plugin --profile desktop add link:"$PWD/dsh-plugin"
 | `/guard show` | 恢复被 `×` 隐藏的哨兵条 |
 | `/guard reset` | 清空当前自检/判定 |
 
-自检也会自动触发：**压缩后**、**下一请求预估达到窗口的 70%（默认）**、或每 N 步（`stepProbeInterval`）。判定为 **🔴** 时，输入框上方会弹出小窗口问是否现在写交接单（是/否按钮，不用敲命令）；选「写」会唤醒模型，由模型写完整文档——因为只有它知道哪些方案被否决、哪些做法失败过。文档按七段框架生成（目标与完成标准、当前状态与已验证命令、关键决策与被否决方案、文件清单与原因、已知坑与失败尝试、下一步 3–5 条、约束），新对话直接读它，不用再重述项目背景。
+自检也会自动触发：**压缩后**、**下一请求预估达到窗口的 70%（默认）**、或每 N 步（`stepProbeInterval`）。判定为 **🔴** 时，输入框上方会弹出小窗口问是否现在写交接单（是/否按钮，不用敲命令）；选「写」会唤醒模型，由模型写完整文档——因为只有它知道哪些方案被否决、哪些做法失败过。文档按十段框架生成（授权边界、目标与验收、进度盘点与证据、关键决策与被否决方案、文件清单与原因、已知坑与失败尝试、当前卡点、下一步 3–5 条、约束、复跑命令），由用户核对并手动提供给新会话；它是参考，不会继承执行授权。
 
-### 别人怎么装（Claude Code / Codex / 任意宿主）
+### 安装通用技能（手动检查）
+
+需要 Codex 自动生命周期 Hook 和 `guard card export` 时，按[原生 Codex 市场安装与信任说明](codex-plugin/README.md)另行安装；下面的技能安装脚本不安装 Hook。
 
 克隆后跑一个安装脚本，它会自动把 `skill/` 放进对应目录（可只装一个，或两个都装）：
 
@@ -90,7 +93,7 @@ install.cmd -Force
 
 ### Codex
 
-Codex 读取 `~/.codex/skills/<name>/SKILL.md`，同一套 Agent Skills 格式。可以显式调用，也可以靠描述自动触发。
+Codex 可手动调用 `~/.codex/skills/<name>/SKILL.md` 的通用技能；自动压缩恢复检查需安装并信任[原生 Hook 插件](codex-plugin/README.md)。
 
 ### 其他宿主
 
