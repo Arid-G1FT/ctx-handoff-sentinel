@@ -136,6 +136,50 @@ class SpontaneousCard(unittest.TestCase):
         for key in keys:
             self.assertIn("未命中", ask("read "+key))
 
+    def test_manual_card_export_owner_scope_and_return(self):
+        name = "manual-export"
+        self.event(name, "SessionStart", source="startup")
+        for turn, text in (
+            ("a1", "New task: README draft"),
+            ("a2", "Write in English. Do not publish."),
+            ("a3", "Local demo witnessed; production acceptance still pending."),
+            ("a4", "Only the native Codex host is in scope."),
+            ("private", "Password: fake-export-secret"),
+            ("invalid#turn", "Unknown-source-excerpt"),
+        ):
+            self.event(name, "UserPromptSubmit", prompt=text, turn_id=turn)
+        before = session_state.load(name, self.root, self.store)
+        card = self.event(name, "UserPromptSubmit", prompt="guard card")
+        pack = self.event(name, "UserPromptSubmit", prompt="guard pack")
+        def export(**kw):
+            return codex_hook.handle(dict(hook_event_name="UserPromptSubmit",
+                session_id=name, prompt="guard card export",
+                cwd=str(kw.pop("cwd", self.root)), **kw), self.store)
+        reply = export()
+        self.assertEqual(set(reply), {"systemMessage"})
+        draft = reply["systemMessage"]
+        self.assertTrue(draft.startswith(card))
+        self.assertIn("Local demo witnessed", draft)
+        self.assertIn("Only the native Codex host", draft)
+        self.assertNotIn("fake-export-secret", draft)
+        self.assertNotIn("Unknown-source-excerpt", draft)
+        self.assertEqual(before, session_state.load(name, self.root, self.store))
+        self.assertEqual(pack, self.event(name, "UserPromptSubmit", prompt="guard pack"))
+        self.assertEqual(export(agent_id="worker"), {})
+        self.assertNotIn("Local demo witnessed", str(export(cwd=self.root.parent)))
+        self.assertNotIn("Local demo witnessed", str(codex_hook.handle(dict(
+            hook_event_name="UserPromptSubmit", cwd=str(self.root),
+            session_id="uninitialized", prompt="guard card export"), self.store)))
+        self.event(name, "UserPromptSubmit", prompt="New task: Study notes", turn_id="b1")
+        self.assertNotIn("Local demo witnessed", str(export()))
+        self.event(name, "UserPromptSubmit", prompt="New task: Return to README", turn_id="a5")
+        self.assertNotIn("Local demo witnessed", str(export()))
+        self.event(name, "UserPromptSubmit", prompt="Do not publish the new draft.", turn_id="a6")
+        self.event(name, "SessionStart", source="compact")
+        self.assertNotIn("Do not publish the new draft", str(export()))
+        self.event(name, "SessionEnd")
+        self.assertNotIn("Do not publish the new draft", str(export()))
+
     def test_uncertain_ban_is_never_an_independent_legacy_rule_in_card_or_recovery(self):
         name = "candidate"
         self.event(name, "SessionStart", source="startup")

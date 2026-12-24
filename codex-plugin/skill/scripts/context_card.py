@@ -263,10 +263,8 @@ def show(state, command, request_filter=None):
     rows = list(entries(state))
     action, _, query = command.partition(" ")
     action, query = action.lower(), query.strip().casefold()
-    if action in ("find", "read"):
-        if not 1 <= len(query) <= 96 or (action == "read" and not re.fullmatch("[0-9a-f]{16}", query)):
-            return "用法 guard find 关键词 或 guard read 16位条目编号"
-        hits = []
+    export = action == "card" and query == "export"
+    if action in ("find", "read") or export:
         # Existing, bounded task-local request excerpts are data, not new facts.
         # Keep them out of entries(), packs, permissions and behavioral checks.
         sources = [dict(kind="请求首行（不保证完整消息）", text=r["text"], source=r["turn"])
@@ -274,6 +272,10 @@ def show(state, command, request_filter=None):
                    if request_filter and isinstance(r, dict)
                    and isinstance(r.get("turn"), str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", r["turn"])
                    and isinstance(r.get("text"), str) and r["text"] and request_filter(r["text"]) == r["text"]]
+    if action in ("find", "read"):
+        if not 1 <= len(query) <= 96 or (action == "read" and not re.fullmatch("[0-9a-f]{16}", query)):
+            return "用法 guard find 关键词 或 guard read 16位条目编号"
+        hits = []
         for row in [*sources, *rows]:
             key = pin_key(row)[:16]
             value = json.dumps(row, ensure_ascii=False)
@@ -284,5 +286,9 @@ def show(state, command, request_filter=None):
                 hits.append(f"[{key}] " + value[:180] + ("… 仅预览，使用 guard read 查看" if len(value) > 180 else ""))
         return NOTICE + "\n" + ("\n".join(hits[:10]) or "当前有效条目未命中") + (
             f"\n另有 {len(hits)-10} 条，请缩小检索范围" if len(hits) > 10 else "")
-    return NOTICE + "\n当前任务卡 · " + (sessions.effective_pins(state)[1]["phase"] or "阶段未确认") + "\n" + (
+    card = NOTICE + "\n当前任务卡 · " + (sessions.effective_pins(state)[1]["phase"] or "阶段未确认") + "\n" + (
         "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) or "缺少任务依据，待核验")
+    if export:
+        card += "\n手动交接草稿：仅当前任务已保留的最多 16 条合格请求首行，并非完整消息或完整历史；请用户核对后手动复制。"
+        card += "".join("\n" + json.dumps(row, ensure_ascii=False) for row in reversed(sources[:16]))
+    return card
