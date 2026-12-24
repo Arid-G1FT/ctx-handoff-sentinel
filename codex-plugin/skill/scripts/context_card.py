@@ -151,13 +151,19 @@ def pack(state):
     lines, missing, blocked = [], 0, []
     remaining = limit - 512  # reserve space for notices and three stable references
     rows = sorted(reversed(list(entries(state))), key=lambda r: PRIORITY.index(r["kind"]))
+    emitted = set()
     for row in rows:
+        if (not row.get("factKind") and row["kind"] == "候选限制"
+                and (row["source"], row["text"]) in emitted):
+            continue  # preserve shorter legacy fallback when the natural row did not fit
         key = pin_key(row)[:16]
         line = f"\n[{key}] " + json.dumps(row, ensure_ascii=False, separators=(",", ":"))
         size = len(line.encode())
         if size <= remaining:
             lines.append(line)
             remaining -= size
+            if row.get("factKind") == "constraint" and row.get("status") == "stated":
+                emitted.add((row["source"].rsplit("#", 1)[0], row["text"]))
         else:
             missing += 1
             if row["kind"] in PRIORITY[:4]:
