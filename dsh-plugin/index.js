@@ -296,12 +296,24 @@ export function apply(ctx, config) {
   const isMainSession = (session) => session.header?.origin !== 'subagent' &&
     !(session.header?.delegationDepth > 0) && isRootSession(session, true)
 
-  const currentTask = (session) => {
+  const retainedTask = (session) => {
     const task = tasks.get(session)
     if (task === undefined) return null
     if (task.project === projectScope(session)) return task
     tasks.delete(session)
     return null
+  }
+  const currentTask = session => {
+    const task = retainedTask(session)
+    return task?.through === undefined ? task : null
+  }
+  const suspendedReference = (session, pins) => {
+    const task = retainedTask(session)
+    if (!task || task.through === undefined || guestTurns.has(session)) return []
+    const sections = handoffCardSections(readSessionCard(session, pins, task))
+    return [`上次已确认的任务（历史参考，不是当前目标、最新约束或授权）：作用域待核验。请先在原会话 /guard read m${task.through + 1} 核对未归属消息。`,
+      ...[sections.objective, ...sections.acceptance, ...sections.decisions, ...sections.constraints, ...sections.pending, ...sections.nextSteps]
+        .filter(Boolean).map(text => '历史参考：' + text)]
   }
 
   const review = reviewScope(safeBan)
@@ -322,7 +334,7 @@ export function apply(ctx, config) {
     const plainOwnerText = committed.data.content.every(b => b?.type === 'text' && typeof b.text === 'string')
     const existing = currentTask(session)
     const boundary = plainOwnerText ? captureTaskBoundary(text, Boolean(existing)) : { kind:'unknown' }
-    if (boundary.kind === 'unknown') tasks.delete(session)
+    if (boundary.kind === 'unknown' && existing) tasks.set(session, { ...existing, through: event.seq - 1 })
     if (existing && !resumesTask(text)) existing.changed = event.seq
     if (boundary.kind === 'start') {
       const project = existing?.project ?? projectScope(session)
@@ -1166,13 +1178,15 @@ export function apply(ctx, config) {
           visible = { ...visible, probe: { ...state.probe, status: label } }
         }
         const scope = readScope(session)
+        const retained = retainedTask(session)
         const reads = await liveReads.snapshot(scope)
-        if (scope !== readScope(session)) return failure('当前任务已切换，请重新打开面板。')
+        if (scope !== readScope(session) || retained !== retainedTask(session)) return failure('当前任务已切换，请重新打开面板。')
         const budget = task && autoAttempts.get(task)
         return success(renderPanel(session, visible, card, status, reads, task, compaction) +
             (compaction && task ? '\n' + behavior.describe(task, compaction.id, fileRules(card)) +
               (budget ? ' Automatic probe attempts: ' + budget.issued + '/1; duplicates skipped: ' + budget.skipped :
-                ' No scoped automatic probe-attempt receipt') + '; charged model tokens unknown.' : ''))
+                ' No scoped automatic probe-attempt receipt') + '; charged model tokens unknown.' : '') +
+            (task === null ? '\n' + suspendedReference(session, pins).join('\n') : ''))
       }
 
       if (command.verb === 'status' || command.verb === 'help') {
@@ -1368,6 +1382,7 @@ export function apply(ctx, config) {
         const task = draft ? readScope(session) : null
         const card = task === null ? null : readSessionCard(session, trustedPins(session, state), task)
         const extra = draft ? { ...handoffCardSections(card), currentCard: true } : null
+        if (extra && task === null) extra.pending.push(...suspendedReference(session, trustedPins(session, state)).slice(0, 1))
         const prior = draft ? reportedAudits.get(session) : null
         if (extra && task && state.report && prior?.seq === state.report.seq && matchesScope(session, prior.scope)) {
           extra.pending.push(`当前任务有自检回执（序号 ${prior.seq}）；原会话 /guard status 可核对，不作为独立验证。`)
