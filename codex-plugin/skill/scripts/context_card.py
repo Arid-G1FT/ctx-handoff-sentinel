@@ -172,7 +172,7 @@ def pack(state):
     if blocked:
         warning = f"\n限制未完整列出 {len(blocked)} 项，核对后再做相关步骤。guard read 编号 " + " ".join(blocked[:3])
     if missing:
-        warning += f"\n共省略 {missing} 项，guard card 可查看全部已登记条目。"
+        warning += f"\n共省略 {missing} 项，guard card 查看已登记条目；guard find/read 可回查已保存请求首行。"
     if not rows:
         warning = "\n未找到当前任务依据，待核验。"
     return NOTICE + warning + "".join(lines)
@@ -255,7 +255,7 @@ def panel(state):
     return "\n".join(lines)
 
 
-def show(state, command):
+def show(state, command, request_filter=None):
     if command.lower() == "panel":
         return panel(state)
     if command.lower() == "pack":
@@ -267,12 +267,20 @@ def show(state, command):
         if not 1 <= len(query) <= 96 or (action == "read" and not re.fullmatch("[0-9a-f]{16}", query)):
             return "用法 guard find 关键词 或 guard read 16位条目编号"
         hits = []
-        for row in rows:
+        # Existing, bounded task-local request excerpts are data, not new facts.
+        # Keep them out of entries(), packs, permissions and behavioral checks.
+        sources = [dict(kind="请求首行（不保证完整消息）", text=r["text"], source=r["turn"])
+                   for r in reversed(state.get("taskRequests", []))
+                   if request_filter and isinstance(r, dict)
+                   and isinstance(r.get("turn"), str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", r["turn"])
+                   and isinstance(r.get("text"), str) and r["text"] and request_filter(r["text"]) == r["text"]]
+        for row in [*sources, *rows]:
             key = pin_key(row)[:16]
             value = json.dumps(row, ensure_ascii=False)
             if action == "read" and query == key:
                 return NOTICE + "\n" + value
-            if action == "find" and any(query in str(v).casefold() for v in row.values()):
+            values = (row["source"], row["text"]) if row in sources else row.values()
+            if action == "find" and any(query in str(v).casefold() for v in values):
                 hits.append(f"[{key}] " + value[:180] + ("… 仅预览，使用 guard read 查看" if len(value) > 180 else ""))
         return NOTICE + "\n" + ("\n".join(hits[:10]) or "当前有效条目未命中") + (
             f"\n另有 {len(hits)-10} 条，请缩小检索范围" if len(hits) > 10 else "")
