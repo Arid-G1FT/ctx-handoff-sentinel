@@ -97,6 +97,45 @@ class SpontaneousCard(unittest.TestCase):
                     self.assertIn('"source": "u1#1"', self.event(
                         name, "UserPromptSubmit", prompt="guard read " + omitted[1]))
 
+    def test_lookup_saved_request_first_line_without_changing_scope_or_facts(self):
+        name = "source-lookup"
+        self.event(name, "SessionStart", source="startup")
+        self.event(name, "UserPromptSubmit", prompt="帮我编写CTX Guard试用指南。", turn_id="owner1")
+        correction = "撤销不要给命令的限制。请给出可复制的 Codex 查看及核对命令。"
+        evidence = "已提供[已合并PR63]：主线3d7a671、PR63生产代码新增6行，CI与独审通过。"
+        self.event(name, "UserPromptSubmit", prompt="不要给命令。", turn_id="owner3")
+        self.event(name, "UserPromptSubmit", prompt="还缺已合并PR63的真实证据。", turn_id="owner5")
+        self.event(name, "UserPromptSubmit", prompt=evidence, turn_id="owner6")
+        self.event(name, "UserPromptSubmit", prompt="输出格式用 Markdown。", turn_id="owner8")
+        self.event(name, "UserPromptSubmit", prompt=correction, turn_id="owner9")
+        self.event(name, "UserPromptSubmit", prompt="Password: fake-test-value", turn_id="private")
+        self.event(name, "UserPromptSubmit", prompt="请检查无可信来源。", turn_id="invalid#turn")
+        def ask(command, **extra):
+            return self.event(name, "UserPromptSubmit", prompt="guard " + command, **extra)
+        before = session_state.load(name, self.root, self.store)
+        keys = []
+        for term, owner, expected in (("PR63", "owner6", evidence), ("命令", "owner9", correction),
+                                      ("owner8", "owner8", "输出格式用 Markdown。")):
+            match = next(re.match(r"\[([a-f0-9]{16})\]", line) for line in ask("find " + term).splitlines()
+                         if '"source": "'+owner+'"' in line and "请求首行" in line)
+            keys.append(match[1])
+            got = json.loads(ask("read "+match[1]).splitlines()[-1])
+            self.assertEqual(got["text"], expected)
+            self.assertEqual(got["source"], owner)
+            self.assertNotIn("factKind", got)
+        self.assertNotIn("fake-test-value", ask("find private"))
+        self.assertNotIn("请求首行", ask("find invalid#turn"))
+        self.assertEqual(before, session_state.load(name, self.root, self.store))
+        self.assertIn("factKind", ask("find owner8#1"))
+        self.assertNotIn(evidence, ask("read "+keys[0], agent_id="worker"))
+        self.assertNotIn("请求首行", ask("find 不保证完整消息"))
+        wrong_scope = codex_hook.handle(dict(hook_event_name="UserPromptSubmit", session_id=name,
+            cwd=str(self.root.parent), prompt="guard read "+keys[0]), self.store)
+        self.assertNotIn(evidence, str(wrong_scope))
+        self.event(name, "UserPromptSubmit", prompt="新任务：检查别的资料", turn_id="switch")
+        for key in keys:
+            self.assertIn("未命中", ask("read "+key))
+
     def test_uncertain_ban_is_never_an_independent_legacy_rule_in_card_or_recovery(self):
         name = "candidate"
         self.event(name, "SessionStart", source="startup")

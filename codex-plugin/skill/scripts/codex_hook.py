@@ -423,7 +423,7 @@ def handle(payload, state_dir=None):
                 return context(event, "先完成首报，再查看当前任务材料。")
             if not state or not context_card.same_scope(state, tool_cwd):
                 return context(event, "任务或分支范围未确认。请在原范围核对，切换任务用 新任务：目标。")
-            answer = context_card.show(state, query[1])
+            answer = context_card.show(state, query[1], request_filter=task_request)
             if query[1] == "panel" and state.get("epoch", 0) > 0:
                 answer += behavior_check.status(state, context_card.entries(state))
             return context(event, answer)
