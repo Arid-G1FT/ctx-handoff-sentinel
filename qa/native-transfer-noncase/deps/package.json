@@ -1,0 +1,1 @@
+{"name":"ctx-official-cli-calibration","version":"1.0.0","private":true,"dependencies":{"@deepseek-ai/dsh":"0.2.2-rc.5","@deepseek-ai/dsh-headless":"0.2.2-rc.5","@deepseek-ai/dsh-base":"0.2.2-rc.5"}}

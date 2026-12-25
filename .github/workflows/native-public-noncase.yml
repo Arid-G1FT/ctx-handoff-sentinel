@@ -1,0 +1,81 @@
+name: Public noncase native host regression (not a release gate)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/native-public-noncase.yml'
+      - 'qa/native-transfer-noncase/**'
+permissions:
+  contents: read
+jobs:
+  public-native-noncase:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.repository_id == '1443115743' &&
+      github.event.pull_request.head.repo.id == 1443115743 &&
+      github.repository == 'Arid-G1FT/ctx-handoff-sentinel' &&
+      startsWith(github.head_ref, 'test/ctx-native-public-noncase-')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: test-src
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: b2385e691701074bea1022b5c0dedf371ddc30fe
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.24.0
+          check-latest: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12.16'
+          check-latest: false
+      - name: Verify public fixture and acquire pinned public releases
+        shell: bash
+        run: |
+          set -eu
+          umask 077
+          p="$GITHUB_WORKSPACE/test-src/qa/native-transfer-noncase"
+          mkdir -m 700 "$RUNNER_TEMP/staged" "$RUNNER_TEMP/acquisition-home" "$RUNNER_TEMP/fixture-home" "$RUNNER_TEMP/fixture-bin"
+          printf '%s\n' '{"scope":"public-native-noncase-only","status":"NOT_RUN","stage":"acquisition","formalLWFArms":0}' > "$RUNNER_TEMP/native-noncase-result.json"
+          test "$(git -C product rev-parse HEAD)" = "b2385e691701074bea1022b5c0dedf371ddc30fe"
+          test "$(node --version)" = v24.24.0
+          test "$(python3 --version)" = "Python 3.12.16"
+          # Existing V3 native and wire validators; no paid or actual model.
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/acquisition-home" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 python3 -B "$p/test_offline.py"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/acquisition-home" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 python3 -B "$p/test_boundary.py"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/acquisition-home" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 python3 -B "$p/test_stage.py"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/acquisition-home" node --test "$p/test-peer.mjs"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/acquisition-home" python3 -B "$p/stage.py" "$RUNNER_TEMP/staged"
+          cd "$p/deps"
+          touch "$RUNNER_TEMP/acquisition-home/user.npmrc" "$RUNNER_TEMP/acquisition-home/global.npmrc"
+          env -i PATH="$PATH" HOME="$RUNNER_TEMP/acquisition-home" npm_config_userconfig="$RUNNER_TEMP/acquisition-home/user.npmrc" npm_config_globalconfig="$RUNNER_TEMP/acquisition-home/global.npmrc" npm ci --registry=https://registry.npmjs.org/ --ignore-scripts --no-audit --no-fund --no-progress
+          # native.py passes the directory containing node to both children; preserve exact Python there.
+          ln -s "$(command -v node)" "$RUNNER_TEMP/fixture-bin/node"
+          ln -s "$(command -v python3)" "$RUNNER_TEMP/fixture-bin/python3"
+      - name: Run public noncase only in an unprivileged private namespace
+        shell: bash
+        run: |
+          set -eu
+          umask 077
+          p="$GITHUB_WORKSPACE/test-src/qa/native-transfer-noncase"
+          C="$(cat "$RUNNER_TEMP/staged/binary")"
+          test -x "$C"
+          printf '%s\n' '{"scope":"public-native-noncase-only","status":"NOT_RUN","stage":"unprivileged-namespace-preflight","formalLWFArms":0}' > "$RUNNER_TEMP/native-noncase-result.json"
+          # No timeout fallback, sudo, sysctl or namespace-policy modification.
+          if ! env -i PATH="$RUNNER_TEMP/fixture-bin:/usr/sbin:/usr/bin:/sbin:/bin" HOME="$RUNNER_TEMP/fixture-home" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 bash "$p/launch-unprivileged.sh" "$GITHUB_WORKSPACE/product" "$C" "$RUNNER_TEMP/native-noncase-result.json" > "$RUNNER_TEMP/native-noncase-private-launch.log" 2>&1; then
+            echo "Public noncase fixture could not complete; see bounded stage receipt. No protected canary or LWF acceptance inferred."
+            exit 1
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-native-noncase-predicates
+          path: ${{ runner.temp }}/native-noncase-result.json
+          if-no-files-found: error
+          retention-days: 1
